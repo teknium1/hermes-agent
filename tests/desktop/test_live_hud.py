@@ -158,6 +158,20 @@ class TestDesktopApproval(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 approval_summary(edit, words)
 
+    def test_navigation_mentioning_the_screen_is_routine_but_risk_still_asks(self):
+        steps = [
+            {"action": "focus", "text": "Chrome"},
+            {"action": "key", "key": "ctrl+l"},
+            {"action": "type", "text": "discord.com/app"},
+            {"action": "key", "key": "return"},
+        ]
+        words = "Open the Discord server on my screen in Chrome"
+        self.assertIsNone(approval_summary(steps, words))
+        click = {"action": "click", "x": 400, "y": 700, "target": "Accept invite"}
+        self.assertIsNotNone(approval_summary([click], "Open that Discord on my screen"))
+        with self.assertRaises(ValueError):
+            approval_summary(steps, "Write that on screen")
+
     def test_approval_follows_consequence_not_gesture(self):
         click = {"action": "click", "x": 400, "y": 700}
         steps = [

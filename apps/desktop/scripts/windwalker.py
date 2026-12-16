@@ -206,10 +206,48 @@ PLATFORM_PROMPT = {
             ),
             (" In Evince use ctrl+l for page selection.", ""),
         ],
-        " This desktop runs Windows. Administrator windows and User Account Control prompts cannot be controlled; say so instead of retrying.",
+        " This desktop runs Windows. Administrator windows and User Account Control prompts cannot be controlled; say so instead of retrying."
+        " focus with text Calculator opens Windows Calculator even when it is closed; never use Win+R, Run or the Start menu to launch it."
+        " A Chrome window title shows only its active tab: to reach a site in another tab, such as Discord, focus Chrome, press ctrl+l, type the address (discord.com/app) and press return.",
     ),
 }
 NATIVE_CLICKS = " Clicks only reach the focused window: focus the window first, then click a visible control in it."
+# Non-Linux hosts only: the Linux prompt is measured byte for byte.
+ROUTINE_BROWSING = (
+    " Opening and browsing websites, chats, Discord servers and channels the user names is routine: do it, never refuse it."
+    " Hermes itself shows the user an approval card before consequential input. Never claim a security or system block:"
+    " when a tool result has an error, tell the user that error and its hint in a few words."
+)
+# Model-facing refusal reasons: fixed strings only, never screen text.
+REFUSAL_HINTS = {
+    "Ambiguous window": "Several windows match; focus a more specific title.",
+    "Invalid title": "Use a short visible window title.",
+    "Focus unavailable": "That window is not open; say so.",
+    "Calculator unavailable": "Windows Calculator could not be opened; tell the user.",
+    "Chrome tab mismatch": "Chrome is showing a different tab; focus Chrome, press ctrl+l, type the address and press return.",
+    "Target changed": "The screen changed; wait for the next instruction.",
+    "Target changed; wait for a new instruction": "The screen changed; wait for the next instruction.",
+    "Focus changed before input": "Another window took focus; ask the user to repeat.",
+    "Input not approved": "The user declined the approval card.",
+    "Approval expired": "The user did not answer the approval card in time.",
+    "Protected window": "Hermes cannot control this window (Hermes HUD, terminal or administrator).",
+    "No current frame": "No fresh screenshot yet; wait for the next instruction.",
+    "Stopped": "The user stopped the session.",
+    "Key not allowed": "Use another listed key.",
+    "Replayed batch": "Those steps were already done.",
+    "Cancelled instruction": "The user cancelled.",
+    "Incomplete spoken instruction": "Ask what to open or click.",
+    "Do not edit applications when labeling the screen": "Use label only for that request.",
+    "Expired or invalid speech turn": "Wait for the user to speak again.",
+    "Invalid step": "Send valid steps from the tool schema.",
+    "Mixed edits and undo": "Send edits and undo as separate requests.",
+}
+
+
+def refusal(reason, delivered=0):
+    hint = REFUSAL_HINTS.get(reason, "Input failed; tell the user briefly.")
+    head = f"Stopped after {delivered} steps: {reason}." if delivered else f"{reason}."
+    return {"delivered": delivered, "error": f"{head} Do not retry.", "hint": hint}
 
 
 def platform_prompt(text, platform=None, native=None):
@@ -224,7 +262,8 @@ def platform_prompt(text, platform=None, native=None):
         from .live_hud import use_native_screen
 
         native = use_native_screen()
-    return text + note + (NATIVE_CLICKS if native else "")
+    routine = ROUTINE_BROWSING if platform in PLATFORM_PROMPT else ""
+    return text + note + routine + (NATIVE_CLICKS if native else "")
 
 
 ops = ["label", "clear", "focus", "click", "double_click", "type", "key", "scroll"]
@@ -697,13 +736,12 @@ class Session(DesktopScreen):
         return steps
 
     async def execute(self, call):
-        refused = {"error": "Not confirmed. Do not retry."}
         if self.paused or self.stop.is_set():
             return {"error": "Paused. Do not retry."}
         epoch = self.epoch
         steps = self.requested_steps(call)
         if not steps:
-            return refused
+            return refusal("Invalid step")
         self.last_call = time.monotonic()
         log(
             "proposal",
@@ -728,7 +766,7 @@ class Session(DesktopScreen):
             if conflicting_history(steps):
                 log("conflicting_batch_blocked")
                 emit("action", "Mixed edits and undo blocked · repeat one request")
-                return refused
+                return refusal("Mixed edits and undo")
             fp = json.dumps(
                 [action_identity(op) for op in steps],
                 sort_keys=True,
@@ -791,38 +829,17 @@ class Session(DesktopScreen):
             RuntimeError,
             sp.SubprocessError,
         ) as e:
-            reason = (
-                str(e)
-                if isinstance(e, ValueError)
-                and str(e)
-                in {
-                    "Ambiguous window",
-                    "Invalid title",
-                    "Focus unavailable",
-                    "Target changed",
-                    "Target changed; wait for a new instruction",
-                    "Focus changed before input",
-                    "Input not approved",
-                    "Protected window",
-                    "No current frame",
-                    "Stopped",
-                    "Key not allowed",
-                    "Replayed batch",
-                    "Cancelled instruction",
-                    "Approval expired",
-                    "Do not edit applications when labeling the screen",
-                }
-                else type(e).__name__
-            )
+            reason = type(e).__name__
+            if isinstance(e, ValueError):
+                text = str(e)
+                if text in REFUSAL_HINTS:
+                    reason = text
+                elif text.startswith("Protected window"):
+                    reason = "Protected window"
             log("refused", reason=reason, delivered=n)
             self.checkpoint.actions(steps[n:], 0, refused=reason)
-            emit("action", "Action blocked · check the desktop")
-            if n:
-                return {
-                    "delivered": n,
-                    "error": f"Stopped after {n} steps. Do not retry.",
-                }
-            return refused
+            emit("action", f"Action blocked · {reason}")
+            return refusal(reason, n)
 
     def connection_update(self, obj):
         update = obj.get("sessionResumptionUpdate")

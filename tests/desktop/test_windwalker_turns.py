@@ -171,7 +171,10 @@ class Turns(Base):
     async def test_stale_speech_refused(self):
         self.speak()
         self.s.heard_at -= 9
-        self.assertIn("error", await self.s.execute(call("a", [LABEL])))
+        result = await self.s.execute(call("a", [LABEL]))
+        # The model is told the real reason, so it cannot invent a security block.
+        self.assertIn("Expired or invalid speech turn", result["error"])
+        self.assertTrue(result["hint"])
 
     async def test_denied(self):
         self.speak()

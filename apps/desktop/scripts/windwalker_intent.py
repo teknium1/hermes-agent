@@ -11,6 +11,11 @@ _DRAW = re.compile(
     r"show me where|draw|on (?:my |the )?screen|caption\w*)\b",
     re.IGNORECASE,
 )
+# "Open the Discord server on my screen" is navigation, not a drawing request.
+_NAVIGATE = re.compile(
+    r"^(?:please |can you |could you |now )*(?:open|go to|navigate|browse|switch to|visit|scroll|search)\b",
+    re.IGNORECASE,
+)
 # Confirmation follows the consequence, not the gesture used to trigger it.
 _RISKS = (
     (
@@ -91,7 +96,9 @@ def approval_summary(steps, transcript):
         raise ValueError("Incomplete spoken instruction")
     if actions <= {"label", "clear"}:
         return None
-    if actions & {"label", "clear"} or _DRAW.search(transcript):
+    if actions & {"label", "clear"} or (
+        _DRAW.search(transcript) and not _NAVIGATE.search(transcript)
+    ):
         raise ValueError("Do not edit applications when labeling the screen")
     if actions <= {"focus", "scroll"}:
         return None
