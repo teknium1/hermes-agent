@@ -90,6 +90,8 @@ class Fake(DesktopScreen):
         return ""
 
     def run_cmd(self, *argv):
+        if argv[0] == "xrandr":
+            return f"Screen 0: current {W} x {H}, maximum 32767 x 32767\nA connected primary {W}x{H}+0+0"
         if argv[0] == "wmctrl":
             return "\n".join(self.rows) + "\n"
         if argv[:2] == ("xprop", "-root"):
@@ -131,6 +133,38 @@ CALC = row(0x30, 300, 600, 0, 400, 500, "calc.Calc", "Calculator")
 
 @mock.patch.dict(os.environ, {"HUD_OWNER_PID": OWNER})
 class Screen(unittest.TestCase):
+    def test_virtual_root_not_primary_and_gap_is_not_a_target(self):
+        s = Fake([EDITOR], [0x10])
+        original = s.run_cmd
+
+        def query(*args):
+            if args[0] == "xrandr":
+                return (
+                    "Screen 0: current 1000 x 500, maximum 32767 x 32767\n"
+                    "A connected 500x500+0+0\nB connected primary 500x400+500+100"
+                )
+            return original(*args)
+
+        s.run_cmd = query
+        s.see()
+        self.assertEqual(s.layout[0], (1000, 500))
+        self.assertRaisesRegex(
+            ValueError,
+            "Outside active displays",
+            s.act,
+            {"action": "click", "x": 750, "y": 50},
+            0,
+        )
+        s.act({"action": "click", "x": 750, "y": 500}, 0)
+
+    def test_terminal_redacted_without_stopping_other_windows(self):
+        s = Fake([EDITOR, TERM], [0x10, 0x20])
+        s.screen.paste((250, 250, 250), (0, 0, W, H))
+        encoded, _, _ = s.private_frame()
+        frame = Image.open(io.BytesIO(base64.b64decode(encoded)))
+        self.assertLess(max(frame.getpixel((100, 100))), 40)
+        self.assertGreater(min(frame.getpixel((800, 100))), 230)
+
     def test_coordinates_clamped_inclusive(self):
         self.assertEqual(number(1000), 1000)
         self.assertEqual(number(500.0), 500)

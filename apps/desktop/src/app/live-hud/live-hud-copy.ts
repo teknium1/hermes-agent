@@ -25,7 +25,7 @@ const en = {
     'Choose how it replies, then continue. Hermes asks you to confirm in a system dialog before anything is shared.',
   shares:
     'Your microphone and your entire desktop go directly to Google (Gemini Live) using a temporary token from Nous while the session runs.',
-  acts: 'Windwalker asks before clicking, typing or changing files across apps. Notifications and anything else on screen are shared too.',
+  acts: 'Navigation and literal dictation can run immediately. Clicks, pastes and multi-step edits need approval. Visible notifications are shared too.',
   cost: (perMinute: string) => `Costs ${perMinute}/min of Nous credits, minimum 1 minute.`,
   cap: (limit: string) => `Private preview: each session ends automatically after ${limit}.`,
   pauseStop: 'Pause stops sharing but billing continues. Stop (or Ctrl+Alt+Esc) ends the session.',

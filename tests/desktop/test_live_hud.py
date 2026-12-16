@@ -83,6 +83,24 @@ class TestDesktopApproval(unittest.IsolatedAsyncioTestCase):
                 key, approval_summary([{"action": "key", "key": key}], "do that")
             )
 
+    def test_direct_speech_does_not_authorize_an_extra_step(self):
+        edit = {"action": "type", "text": "green apple"}
+        self.assertIsNone(approval_summary([edit], "Type the words green apple."))
+        self.assertIsNone(
+            approval_summary([{"action": "key", "key": "pagedown"}], "Page down.")
+        )
+        for words in (
+            "Do not type green apple",
+            "Type red apple",
+            "Type green apple into Notes",
+        ):
+            self.assertIsNotNone(approval_summary([edit], words))
+        self.assertIsNotNone(
+            approval_summary(
+                [edit, {"action": "key", "key": "return"}], "Type green apple."
+            )
+        )
+
     async def test_approval_is_single_use_and_cannot_cross_turns(self):
         class Gate(IntentGate):
             def guard(self, epoch):

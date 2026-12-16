@@ -125,6 +125,7 @@ class DesktopScreen:
                     "-id",
                     wid,
                     "_NET_WM_STATE",
+                    "_NET_FRAME_EXTENTS",
                     "_NET_WM_PID",
                     "WM_TRANSIENT_FOR",
                     "_NET_WM_NAME",
@@ -170,8 +171,24 @@ class DesktopScreen:
             w = rows.get(wid)
             if w is None or w[1] not in (desk, "-1"):
                 continue
-            if "_NET_WM_STATE_HIDDEN" in self.props(wid).get("_NET_WM_STATE", ""):
+            props = self.props(wid)
+            if "_NET_WM_STATE_HIDDEN" in props.get("_NET_WM_STATE", ""):
                 continue
+            # wmctrl adds the frame offset twice for reparented clients. Include
+            # the whole decorated window in hit tests and privacy masks.
+            frame = re.findall(r"\d+", props.get("_NET_FRAME_EXTENTS", ""))
+            if len(frame) == 4:
+                left, right, top, bottom = map(int, frame)
+                x, y, width, height = map(int, w[3:7])
+                w[3:7] = map(
+                    str,
+                    (
+                        x - 2 * left,
+                        y - 2 * top,
+                        width + left + right,
+                        height + top + bottom,
+                    ),
+                )
             result.append(w)
         return result
 
@@ -248,12 +265,40 @@ class DesktopScreen:
         raise ValueError("Focus changed before input")
 
     # ----- frames ---------------------------------------------------------
+    def display_layout(self):
+        # xdotool getdisplaygeometry returns just the monitor under the pointer.
+        # RandR reports the X root in the same pixels as TryCUA's desktop image.
+        output = self.run_cmd("xrandr", "--query")
+        root = re.search(r"current (\d+) x (\d+)", output)
+        monitors = tuple(
+            sorted(
+                tuple(map(int, m))
+                for m in re.findall(
+                    r" connected (?:primary )?(\d+)x(\d+)\+(\d+)\+(\d+)", output
+                )
+            )
+        )
+        if not root or not monitors:
+            raise ValueError("Display layout unavailable")
+        return tuple(map(int, root.groups())), monitors
+
     def grab(self):
+        layout = self.display_layout()
         c = self.b.capture(mode="vision", app="screen")
+        if not c.png_b64:
+            raise ValueError("Empty screen capture")
         im = Image.open(io.BytesIO(base64.b64decode(c.png_b64))).convert("RGB")
-        self.size = im.size
-        if self.size != tuple(map(int, self.rt().xd("getdisplaygeometry").split())):
+        if (
+            layout[0] != im.size
+            or self.display_layout() != layout
+            or getattr(self, "layout", layout) != layout
+        ):
+            self.layout = layout
+            self.shots = []
+            self.recent = []
             raise ValueError("Display changed")
+        self.layout = layout
+        self.size = im.size
         im.thumbnail((1600, 1000))
         self.last = im.copy()
         buf = io.BytesIO()
@@ -267,18 +312,47 @@ class DesktopScreen:
         ]
         return tuple(self.labels)
 
+    def privacy_regions(self):
+        regions = []
+        for row in self.visible():
+            if self.sensitive(row):
+                return None
+            if PROTECTED.search(row[7]):
+                x, y, w, h = map(int, row[3:7])
+                if w <= 0 or h <= 0:
+                    return None
+                regions.append((x - 8, y - 8, x + w + 8, y + h + 8))
+        return regions
+
     def private_frame(self):
-        """Capture only when no credential/authorisation surface is visible before AND after."""
-        if self.sensitive_visible() or any(
-            PROTECTED.search(w[7]) for w in self.visible()
-        ):
+        """Hold for credentials. Black out terminals, even if another window covers them."""
+        before = self.privacy_regions()
+        if before is None:
             return None
         data = self.grab()
-        image, active = self.last, self.rt().xd("getactivewindow")
-        if self.sensitive_visible() or any(
-            PROTECTED.search(w[7]) for w in self.visible()
-        ):
+        image = self.last
+        try:
+            active = self.rt().xd("getactivewindow")
+        except sp.CalledProcessError:
+            active = None
+        after = self.privacy_regions()
+        if before != after:
             return None
+        if before:
+            sx, sy = image.width / self.size[0], image.height / self.size[1]
+            for left, top, right, bottom in before:
+                image.paste(
+                    (20, 24, 30),
+                    (
+                        int(left * sx),
+                        int(top * sy),
+                        int(right * sx) + 1,
+                        int(bottom * sy) + 1,
+                    ),
+                )
+            buf = io.BytesIO()
+            image.save(buf, "JPEG", quality=90)
+            data = base64.b64encode(buf.getvalue()).decode()
         return data, image, active
 
     async def video(self):
@@ -508,9 +582,16 @@ class DesktopScreen:
         if self.changed(op):
             raise ValueError("Target changed")
         x, y = self.point(op, self.size)
+        if not any(
+            left <= x < left + width and top <= y < top + height
+            for width, height, left, top in self.layout[1]
+        ):
+            raise ValueError("Outside active displays")
         w = self.target(x, y)
         if w is not None and self.blocked(w):
             raise ValueError("Protected control")
+        if self.display_layout() != self.layout:
+            raise ValueError("Display changed")
         self.guard(epoch)
         self.mark()
         self.rt().xd(

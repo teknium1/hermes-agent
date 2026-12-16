@@ -11,11 +11,47 @@ _DRAW = re.compile(
     r"show me where|draw|on (?:my |the )?screen|caption\w*)\b",
     re.IGNORECASE,
 )
-# Only these non-mutating requests can proceed without a native confirmation.
-_MOVE = re.compile(
-    r"\b(?:focus|switch to|bring up|show|go to|activate)\b", re.IGNORECASE
-)
-_SCROLL = re.compile(r"\bscroll\b", re.IGNORECASE)
+# Match the actual utterance, never merely the presence of a verb.
+_NAVIGATION = {
+    "pageup": "page up",
+    "pagedown": "page down",
+    "up": "up",
+    "down": "down",
+    "left": "left",
+    "right": "right",
+    "ctrl+home": "go to the top",
+    "ctrl+end": "go to the bottom",
+}
+
+
+def routine_request(step, transcript):
+    """Allow a single grounded operation. Never grant an accompanying action."""
+    words = re.sub(r"^please\s+", "", transcript.strip(), flags=re.IGNORECASE).removesuffix(".")
+    op = step["action"]
+    if op == "focus":
+        return bool(
+            re.fullmatch(
+                r"(?:focus|switch to|bring up|show|go to|activate) (?:the )?"
+                + re.escape(step["text"]),
+                words,
+                re.IGNORECASE,
+            )
+        )
+    if op == "scroll":
+        return words.casefold() == "scroll " + step["direction"]
+    if op == "key":
+        return words.casefold() == _NAVIGATION.get(step["key"])
+    if op == "type":
+        # Literal dictation only. No substitutions, newlines, destination changes or submission.
+        match = re.fullmatch(
+            r"(?:type|dictate) (?:the words |the word )?(.+)", words, re.IGNORECASE
+        )
+        return bool(
+            match
+            and match[1] == step["text"]
+            and re.fullmatch(r"[\w ,.'!?-]+", step["text"])
+        )
+    return False
 
 
 def operation_summary(step):
@@ -40,21 +76,8 @@ def approval_summary(steps, transcript):
         return None
     if actions & {"label", "clear"} or _DRAW.search(transcript):
         raise ValueError("Do not edit applications when labeling the screen")
-    if len(steps) == 1:
-        if (
-            actions == {"focus"}
-            and _MOVE.search(transcript)
-            and steps[0]["text"].casefold() in transcript.casefold()
-        ):
-            return None
-        if (
-            actions == {"scroll"}
-            and _SCROLL.search(transcript)
-            and re.search(
-                rf"\b{re.escape(steps[0]['direction'])}\b", transcript, re.IGNORECASE
-            )
-        ):
-            return None
+    if len(steps) == 1 and routine_request(steps[0], transcript):
+        return None
     return "\n".join(
         f"{i}. {operation_summary(step)}" for i, step in enumerate(steps, 1)
     )

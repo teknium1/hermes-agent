@@ -119,7 +119,9 @@ def supported_seat():
         and os.getenv("DISPLAY", "") != ""
         and os.getenv("XDG_SESSION_TYPE") == "x11"
         and not os.getenv("WAYLAND_DISPLAY")
-        and all(shutil.which(binary) for binary in ("wmctrl", "xdotool", "xprop"))
+        and all(
+            shutil.which(binary) for binary in ("wmctrl", "xdotool", "xprop", "xrandr")
+        )
     )
 
 
