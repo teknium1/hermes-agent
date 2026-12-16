@@ -1,7 +1,7 @@
 // Runs in the isolated preload only. No page API for PCM or session ids.
 import { ipcRenderer } from 'electron'
 
-import { type AudioOpen, audioOpenMode, PlaybackReference } from './windwalker-echo'
+import { type AudioOpen, audioOpenMode, BargeDetector, PlaybackReference } from './windwalker-echo'
 
 const channel = 'hermes:windwalker:audio'
 // The raw barge-in tap is optional; never let a stuck second capture request
@@ -23,8 +23,7 @@ class Duplex {
   private nodes: AudioNode[] = []
   private sources = new Set<AudioBufferSourceNode>()
   private until = 0
-  private loud = 0
-  private floor = 0.002
+  private barge = new BargeDetector()
   private paused = false
   private speak = true
   constructor(
@@ -166,14 +165,9 @@ class Duplex {
     }
     const level = Math.sqrt(power / samples.length)
     const playing = this.ctx.currentTime < this.until
-    if (!playing && level < 0.015) {
-      this.floor = 0.95 * this.floor + 0.05 * level
-    }
     // Silence queued speech locally, without waiting for a round trip. The
     // original audio (including the first syllable) already went to Live.
-    const strong = Math.sqrt(localPower / samples.length) > Math.max(0.025, this.floor * 6)
-    this.loud = playing && (strong || level > Math.max(0.016, this.floor * 4)) ? this.loud + (strong ? 2 : 1) : 0
-    if (this.loud >= 4) {
+    if (this.barge.frame(playing, level, Math.sqrt(localPower / samples.length))) {
       this.flush()
       this.send(this.id, 'barge')
     }
@@ -221,7 +215,7 @@ class Duplex {
   }
   flush() {
     this.until = 0
-    this.loud = 0
+    this.barge.reset()
     for (const source of this.sources) {
       source.onended = null
       try {

@@ -9,6 +9,31 @@ export function audioOpenMode(data: unknown): AudioOpen {
   return { privateSeat: tokens.includes('private'), speak: !tokens.includes('silent') }
 }
 
+// Local barge-in decision per 32 ms frame. The raw tap has no echo
+// cancellation, so on loudspeakers it hears the reply itself; tap energy alone
+// must never stop playback. Only frames where the AEC mic also carries speech
+// count, the tap merely speeds up a confirmed interruption.
+export class BargeDetector {
+  private run = 0
+  floor = 0.002
+  frame(playing: boolean, level: number, tapLevel: number) {
+    if (!playing && level < 0.015) {
+      this.floor = 0.95 * this.floor + 0.05 * level
+    }
+    const voiced = playing && level > Math.max(0.016, this.floor * 4)
+    const strong = tapLevel > Math.max(0.025, this.floor * 6)
+    this.run = voiced ? this.run + (strong ? 2 : 1) : 0
+    if (this.run >= 6) {
+      this.run = 0
+      return true
+    }
+    return false
+  }
+  reset() {
+    this.run = 0
+  }
+}
+
 // Secondary residual-echo check after Chromium AEC. Use rendered audio,
 // never future network chunks. Compare at every delay up to 480 ms, sampling
 // one point in four for a bounded cost. A loud independent voice breaks the match.

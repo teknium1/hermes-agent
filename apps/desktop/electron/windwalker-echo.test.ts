@@ -1,6 +1,30 @@
 import { expect, test } from 'vitest'
 
-import { audioOpenMode, PlaybackReference } from './windwalker-echo'
+import { audioOpenMode, BargeDetector, PlaybackReference } from './windwalker-echo'
+
+const rms = (x: Float32Array) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length)
+// 32 ms frames at 16 kHz: reply bleed is loud on the raw tap, AEC leaves a residue.
+const frames = (n: number, amp: number, f: number) =>
+  Array.from({ length: n }, (_, k) => Float32Array.from({ length: 512 }, (_, i) => amp * Math.sin((k * 512 + i) * f)))
+
+test('loud speaker bleed on the raw tap never cuts the reply off', () => {
+  const d = new BargeDetector()
+  const tap = frames(60, 0.2, 0.11) // reply heard through the speakers, no AEC
+  const aec = frames(60, 0.004, 0.11) // residual echo after AEC
+  expect(tap.some((t, i) => d.frame(true, rms(aec[i]!), rms(t)))).toBe(false)
+})
+
+test('real speech over the reply still interrupts fast, and the tail is not a barge', () => {
+  const d = new BargeDetector()
+  const voice = frames(10, 0.08, 0.05)
+  const fired = voice.findIndex(v => d.frame(true, rms(v), rms(v) * 1.5))
+  expect(fired).toBeGreaterThanOrEqual(0)
+  expect(fired).toBeLessThan(4) // under ~130 ms with the tap
+  const slow = new BargeDetector()
+  expect(voice.findIndex(v => slow.frame(true, rms(v), 0))).toBe(5) // AEC-only: ~190 ms
+  const after = new BargeDetector()
+  expect(voice.some(v => after.frame(false, rms(v), rms(v)))).toBe(false)
+})
 
 test('delayed speaker bleed is suppressed, independent overlapping speech survives', () => {
   const ref = new PlaybackReference()
