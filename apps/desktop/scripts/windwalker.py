@@ -779,10 +779,10 @@ class Session(DesktopScreen):
                 emit("error", "Microphone unavailable · check desktop permissions")
             return
         deadline = time.monotonic() + live_transport.LIMIT
-        idem = str(uuid.uuid4())
+        self.create_request = {"idem": str(uuid.uuid4()), "json": session_spec()}
         for attempt in range(2):
             try:
-                r = await a.to_thread(api, "POST", idem=idem, json=session_spec())
+                r = await a.to_thread(api, "POST", **self.create_request)
                 break
             except OSError as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", 0)

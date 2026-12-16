@@ -114,6 +114,12 @@ async def pump(session, window, deadline):
                 raise RuntimeError("Live connection ended")
             return False
         return True
+    except websockets.ConnectionClosedError as exc:
+        # Google sometimes retires a connection without GoAway. Never retry
+        # policy or protocol refusals. The gateway caps re-mints per segment.
+        if exc.rcvd is not None and exc.rcvd.code not in (1011, 1012, 1013):
+            raise
+        return not session.stop.is_set()
     finally:
         session.live = False
         session.epoch += 1
@@ -134,9 +140,14 @@ async def renew(session, path, window, api):
         if session.stop.is_set() or session.paused or getattr(session, "held", False):
             return None
         try:
-            result = await a.to_thread(
-                api, "POST", path + "/renew", json={"segment": number}
-            )
+            # The gateway's renew schema starts at 2. Segment one uses
+            # replayCreate: identical key AND payload, no second hold.
+            if number == 1:
+                result = await a.to_thread(api, "POST", **session.create_request)
+            else:
+                result = await a.to_thread(
+                    api, "POST", path + "/renew", json={"segment": number}
+                )
             break
         except OSError as exc:
             status = getattr(getattr(exc, "response", None), "status_code", 0)
@@ -152,6 +163,7 @@ async def renew(session, path, window, api):
 async def stream(session, path, response, deadline, api, emit, log):
     window = Window.parse(response["session"], path[1:], 1)
     resumed = False
+    remints = 0
     while not session.stop.is_set():
         session.go_away.clear()
         async with connect(response) as ws:
@@ -189,11 +201,17 @@ async def stream(session, path, response, deadline, api, emit, log):
             return
         if session.inflight and not session.inflight.done():
             raise RuntimeError("Action pending at reconnect")
+        if remints >= 2 and time.monotonic() < window.renew:
+            raise RuntimeError("Connection unstable")
         emit("status", "Reconnecting…")
         renewed = await renew(session, path, window, api)
         if not renewed or session.paused:
             if not session.stop.is_set():
                 emit("error", "Sharing was paused at renewal · session ended")
             return
-        response, window = renewed
+        response, following = renewed
+        remints = remints + 1 if following.number == window.number else 0
+        if remints > 2:
+            raise RuntimeError("Connection unstable")
+        window = following
         resumed = True

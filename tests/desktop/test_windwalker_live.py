@@ -66,6 +66,9 @@ class Transport(unittest.IsolatedAsyncioTestCase):
                     }
                 )
             )
+            if len(setups) == 3:
+                await socket.close(1011, "early retirement")
+                return
             await socket.send(json.dumps({"goAway": {"timeLeft": "5s"}}))
             await socket.wait_closed()
 
@@ -111,6 +114,34 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.live)
         self.assertFalse(session.turn_text)
         self.assertTrue(session.queue.empty())
+
+    async def test_first_window_remint_reuses_original_create(self):
+        session = Bench()
+        session.create_request = {
+            "idem": "same-key",
+            "json": {"model": "gemini-4-live"},
+        }
+        start = datetime.now(UTC)
+
+        def api(method, path="", **kwargs):
+            self.assertEqual(
+                (method, path, kwargs), ("POST", "", session.create_request)
+            )
+            return {
+                "session": {
+                    "id": "gls_local",
+                    "segment": 1,
+                    "expires_at": (start + timedelta(seconds=500)).isoformat(),
+                    "renew_from": (start + timedelta(seconds=440)).isoformat(),
+                }
+            }
+
+        await live.renew(
+            session,
+            "/gls_local",
+            live.Window(1, time.monotonic() + 440, time.monotonic() + 500),
+            api,
+        )
 
     async def test_paused_during_entitlement_read_cannot_renew(self):
         session = Bench()
