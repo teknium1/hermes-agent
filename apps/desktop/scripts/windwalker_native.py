@@ -564,7 +564,10 @@ class NativeScreen(DesktopScreen):
         if sys.platform == "win32" and want in {"calculator", "calc", "windows calculator"}:
             rows = [w for w in available if self.calculator_window(w)]
             if not rows:
-                return self.open_calculator(epoch)
+                try:
+                    return self.open_calculator(epoch)
+                except OSError as exc:
+                    raise ValueError("Calculator unavailable") from exc
             # A generic request for Calculator means the frontmost existing instance.
             # Windows hosts several copies under the same ApplicationFrameHost PID.
             rows = rows[:1]

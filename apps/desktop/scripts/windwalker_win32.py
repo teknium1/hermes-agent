@@ -8,9 +8,12 @@ UIA remains responsible for control selection and input via the desktop driver.
 import ctypes as c
 from ctypes import wintypes as wt
 import ntpath
+import sys
 
 
 def desktop_windows():
+    if sys.platform != "win32":
+        raise OSError("Windows desktop required")
     user = c.WinDLL("user32", use_last_error=True)
     kernel = c.WinDLL("kernel32", use_last_error=True)
     dwm = c.WinDLL("dwmapi", use_last_error=True)

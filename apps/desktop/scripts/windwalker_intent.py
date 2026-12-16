@@ -201,7 +201,7 @@ class IntentGate:
                 await self.confirm(summary, epoch)
                 self._confirmed_reason = summary.splitlines()[0]
         except TimeoutError as exc:
-            raise ValueError("Approval expired") from exc
+            raise ValueError("HUD not ready") from exc
         finally:
             self._request = self._decision = self._cleared = None
 

@@ -208,28 +208,37 @@ PLATFORM_PROMPT = {
         ],
         " This desktop runs Windows. Administrator windows and User Account Control prompts cannot be controlled; say so instead of retrying."
         " focus with text Calculator opens Windows Calculator even when it is closed; never use Win+R, Run or the Start menu to launch it."
-        " A Chrome window title shows only its active tab: to reach a site in another tab, such as Discord, focus Chrome, press ctrl+l, type the address (discord.com/app) and press return.",
+        " Discord may be a Chrome tab, not a separate app. To switch tabs, click the requested visible tab with its title and the word tab in target. Use ctrl+Page_Down or ctrl+Page_Up for next or previous tab. Do not navigate away or type an address to switch tabs.",
     ),
 }
 NATIVE_CLICKS = " Clicks only reach the focused window: focus the window first, then click a visible control in it."
 # Non-Linux hosts only: the Linux prompt is measured byte for byte.
 ROUTINE_BROWSING = (
-    " Opening and browsing websites, chats, Discord servers and channels the user names is routine: do it, never refuse it."
+    " Browsing visible websites, chats and Discord servers or channels at the user’s request is routine. For a general tour start with the visible list; do not require exact names. Do not send messages or join servers unless asked."
     " Hermes itself shows the user an approval card before consequential input. Never claim a security or system block:"
     " when a tool result has an error, tell the user that error and its hint in a few words."
 )
 # Model-facing refusal reasons: fixed strings only, never screen text.
 REFUSAL_HINTS = {
-    "Ambiguous window": "Several windows match; focus a more specific title.",
+    "Ambiguous window": "No unique window matched; ask which window.",
     "Invalid title": "Use a short visible window title.",
-    "Focus unavailable": "That window is not open; say so.",
+    "Focus unavailable": "The requested window did not get focus.",
+    "No window": "No matching window was visible.",
+    "No expected window": "Click the intended app to give it focus.",
+    "Focus changed": "Focus changed during the action; check the result.",
+    "No target": "No accessible control found at that spot.",
+    "Ambiguous target": "Overlapping controls; ask which tab or button.",
+    "Frame too old": "The screen preview was stale.",
+    "Sensitive window open": "Hide sensitive windows before continuing.",
+    "Timed out": "Desktop response timed out; check whether the action landed.",
+    "Input unavailable": "Desktop input failed; the cause is unknown.",
+    "HUD not ready": "The overlay did not clear in time. No approval was requested.",
     "Calculator unavailable": "Windows Calculator could not be opened; tell the user.",
-    "Chrome tab mismatch": "Chrome is showing a different tab; focus Chrome, press ctrl+l, type the address and press return.",
     "Target changed": "The screen changed; wait for the next instruction.",
     "Target changed; wait for a new instruction": "The screen changed; wait for the next instruction.",
     "Focus changed before input": "Another window took focus; ask the user to repeat.",
-    "Input not approved": "The user declined the approval card.",
-    "Approval expired": "The user did not answer the approval card in time.",
+    "Input not approved": "The action was not approved.",
+    "Approval expired": "The approval request timed out.",
     "Protected window": "Hermes cannot control this window (Hermes HUD, terminal or administrator).",
     "No current frame": "No fresh screenshot yet; wait for the next instruction.",
     "Stopped": "The user stopped the session.",
@@ -242,6 +251,16 @@ REFUSAL_HINTS = {
     "Invalid step": "Send valid steps from the tool schema.",
     "Mixed edits and undo": "Send edits and undo as separate requests.",
 }
+
+
+def refusal_reason(exc):
+    if isinstance(exc, ValueError):
+        text = str(exc)
+        if text in REFUSAL_HINTS:
+            return text
+        if text.startswith("Protected window"):
+            return "Protected window"
+    return type(exc).__name__
 
 
 def refusal(reason, delivered=0):
@@ -829,13 +848,7 @@ class Session(DesktopScreen):
             RuntimeError,
             sp.SubprocessError,
         ) as e:
-            reason = type(e).__name__
-            if isinstance(e, ValueError):
-                text = str(e)
-                if text in REFUSAL_HINTS:
-                    reason = text
-                elif text.startswith("Protected window"):
-                    reason = "Protected window"
+            reason = refusal_reason(e)
             log("refused", reason=reason, delivered=n)
             self.checkpoint.actions(steps[n:], 0, refused=reason)
             emit("action", f"Action blocked · {reason}")
