@@ -219,6 +219,10 @@ class Native(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.act({"action": "focus", "text": "Calculator && input"}, 0)
             start.assert_called_once()
+            s.wins.extend([win(i, 42, "Calculator", "ApplicationFrameHost.exe", i) for i in (14, 15)])
+            s.act({"action": "focus", "text": "Calculator"}, 0)
+            self.assertEqual(s.expected, "15")
+            start.assert_called_once()
 
     def test_click_resolves_one_element(self):
         # Button nested inside its toolbar: the innermost wins. Native point (500,250) for (500,500).

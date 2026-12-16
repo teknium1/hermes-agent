@@ -565,6 +565,9 @@ class NativeScreen(DesktopScreen):
             rows = [w for w in available if self.calculator_window(w)]
             if not rows:
                 return self.open_calculator(epoch)
+            # A generic request for Calculator means the frontmost existing instance.
+            # Windows hosts several copies under the same ApplicationFrameHost PID.
+            rows = rows[:1]
         else:
             app = {"google chrome": "chrome", "microsoft edge": "msedge", "edge": "msedge"}.get(want, want)
             rows = [w for w in available if w.get("app_name", "").casefold().removesuffix(".exe") == app]
