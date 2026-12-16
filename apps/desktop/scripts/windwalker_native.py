@@ -46,7 +46,7 @@ PROTECTED = re.compile(
 )
 # Hermes surfaces by identity: its app name, or a window title Hermes itself sets ("Hermes",
 # "Hermes — quick check", "Hermes Agent - Dashboard"). A document or tab that merely mentions
-# hermes ("hermes.md - Notepad", "NousResearch/hermes-agent") is an ordinary window.
+# hermes in a document name or repository path is an ordinary window.
 HERMES_APP = re.compile(r"^hermes\b", re.IGNORECASE)
 HERMES_TITLE = re.compile(r"^\s*hermes(?:\s+agent)?(?:$|\s*[—–:|-]\s|\s+update\b)", re.IGNORECASE)
 
@@ -99,7 +99,7 @@ _BASE_KEYS = {
 }
 _MAC_OVERRIDES = {
     "ctrl+y": "cmd+shift+z",  # macOS redo
-    "ctrl+Page_Down": "ctrl+tab",  # next tab (Safari/Chrome/Finder)
+    "ctrl+Page_Down": "ctrl+tab",  # next tab
     "ctrl+Page_Up": "ctrl+shift+tab",
     "ctrl+home": "cmd+up",
     "ctrl+end": "cmd+down",
@@ -532,20 +532,20 @@ class NativeScreen(DesktopScreen):
             time.sleep(0.05)
         raise ValueError("Focus unavailable")
 
-    @staticmethod
-    def calculator_window(row):
-        app = row.get("app_name", "").casefold()
-        return app in {"calculatorapp.exe", "calculator.exe"} or (
-            app == "applicationframehost.exe" and row.get("title", "").casefold() == "calculator"
-        )
+    def open_app(self, op, epoch):
+        from .windwalker_win32 import installed_apps, launch, owns_window, resolve_app
 
-    def open_calculator(self, epoch):
-        # Fixed Windows app ID only. Never interpolate a model-supplied command or URI.
+        app = resolve_app(op["text"], installed_apps())
+        if is_hermes({"app_name": app.name}) or PROTECTED.search(f"{app.name} {app.identity} {app.executable}"):
+            raise ValueError("Protected window")
+        rows = [row for row in self.visible() if owns_window(app, row)]
         self.guard(epoch)
+        if rows:
+            if self.blocked(rows[0]):
+                raise ValueError("Protected window")
+            return self.activate_window(rows[0], epoch)
         self.mark()
-        if sys.platform != "win32":
-            raise ValueError("Focus unavailable")
-        os.startfile(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+        launch(app)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             self.guard(epoch)
@@ -554,38 +554,27 @@ class NativeScreen(DesktopScreen):
                 row = self.frontmost()
             except ValueError:
                 continue
-            if self.calculator_window(row) and not self.blocked(row):
+            if owns_window(app, row) and not self.blocked(row):
                 return int(row["window_id"])
         raise ValueError("Focus unavailable")
 
     def focus(self, op, epoch):
+        if op["action"] == "open_app":
+            return self.open_app(op, epoch)
         want = op["text"].strip().casefold()
         available = [w for w in self.visible() if not self.blocked(w)]
-        if sys.platform == "win32" and want in {"calculator", "calc", "windows calculator"}:
-            rows = [w for w in available if self.calculator_window(w)]
-            if not rows:
-                try:
-                    return self.open_calculator(epoch)
-                except OSError as exc:
-                    raise ValueError("Calculator unavailable") from exc
-            # A generic request for Calculator means the frontmost existing instance.
-            # Windows hosts several copies under the same ApplicationFrameHost PID.
-            rows = rows[:1]
-        else:
-            app = {"google chrome": "chrome", "microsoft edge": "msedge", "edge": "msedge"}.get(want, want)
-            rows = [w for w in available if w.get("app_name", "").casefold().removesuffix(".exe") == app]
-            if not rows:
-                rows = [w for w in available if want in str(w.get("title", "")).casefold()]
-        if len(rows) > 1:
-            focus = self.focused() or {}
-            active = [w for w in rows if w.get("window_id") == focus.get("window_id")]
-            if active and want in {"chrome", "google chrome", "edge", "microsoft edge", "calculator"}:
-                return int(active[0]["window_id"])
+        for row in available:
+            if row.get("app_name", "").casefold().removesuffix(".exe") == want:
+                return self.activate_window(row, epoch)
+        rows = [w for w in available if want in str(w.get("title", "")).casefold()]
         exact = [w for w in rows if str(w.get("title", "")).strip().casefold() == want]
         matches = exact if len(exact) == 1 else rows
         if len(matches) != 1:
             raise ValueError("Ambiguous window")
-        wid, pid = int(matches[0]["window_id"]), int(matches[0]["pid"])
+        return self.activate_window(matches[0], epoch)
+
+    def activate_window(self, row, epoch):
+        wid, pid = int(row["window_id"]), int(row["pid"])
         self.guard(epoch)
         self.mark()
         r = self.b.bring_to_front(pid=pid, window_id=wid)

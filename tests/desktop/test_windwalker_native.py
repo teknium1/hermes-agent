@@ -194,8 +194,8 @@ class Native(unittest.TestCase):
             s.act({"action": "focus", "text": "Calc"}, 0)
 
     def test_browser_focus_uses_app_and_tab_targets_do_not_close_tabs(self):
-        s = Fake([win(10, 100, "Discord | Community", "chrome.exe", 4), win(11, 101, "Chrome instructions", "Notes", 2)])
-        s.act({"action": "focus", "text": "Google Chrome"}, 0)
+        s = Fake([win(10, 100, "Workspace", "browser.exe", 4), win(11, 101, "Chrome instructions", "Notes", 2)])
+        s.act({"action": "focus", "text": "Browser"}, 0)
         self.assertEqual(s.expected, "10")
         s.seed()
         tab = el(2, 400, 5, 120, 30)
@@ -209,20 +209,17 @@ class Native(unittest.TestCase):
             s.align_tab(dict(op, target="switch tab"), [tab, close], 508, 19)
         self.assertEqual(s.align_tab(dict(op, target="Close tab"), [tab, close], 508, 19), (508, 19))
 
-    def test_calculator_launch_is_fixed_and_verified(self):
-        s = Fake([win(10, 100, "Calculator - Google Chrome", "chrome.exe", 2)])
-        with mock.patch("sys.platform", "win32"), mock.patch.object(s, "open_calculator") as start:
-            start.return_value = 44
-            s.act({"action": "focus", "text": "Calculator"}, 0)
-            self.assertEqual(s.expected, "44")
-            start.assert_called_once_with(0)
+    def test_app_resolution_uses_catalog_not_title_or_freeform_input(self):
+        from apps.desktop.scripts.windwalker_win32 import InstalledApp, resolve_app
+
+        apps = [InstalledApp("North Star", "North_123!App", ""), InstalledApp("Other", "Other", r"C:\Tools\Other.exe")]
+        self.assertEqual(resolve_app("north star", apps), apps[0])
+        self.assertEqual(resolve_app("Other", apps), apps[1])
+        for name in ("north", "north star && input", "https://example.org", "unknown"):
             with self.assertRaises(ValueError):
-                s.act({"action": "focus", "text": "Calculator && input"}, 0)
-            start.assert_called_once()
-            s.wins.extend([win(i, 42, "Calculator", "ApplicationFrameHost.exe", i) for i in (14, 15)])
-            s.act({"action": "focus", "text": "Calculator"}, 0)
-            self.assertEqual(s.expected, "15")
-            start.assert_called_once()
+                resolve_app(name, apps)
+        with self.assertRaises(ValueError):
+            resolve_app("Other", [*apps, InstalledApp("Other", "Other_1!App", "")])
 
     def test_click_resolves_one_element(self):
         # Button nested inside its toolbar: the innermost wins. Native point (500,250) for (500,500).

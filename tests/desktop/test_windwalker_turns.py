@@ -644,14 +644,15 @@ class Parent(Base):
                 return W.session_spec()["system_instruction"]
 
         linux = prompt("linux")
-        self.assertIn("Evince", linux)
+        self.assertIn("Linux", linux)
         self.assertNotIn(W.NATIVE_CLICKS, linux)
         self.assertIn(W.NATIVE_CLICKS, prompt("linux", "wayland-0"))
         mac, windows = prompt("darwin"), prompt("win32")
         for text, name in ((mac, "macOS"), (windows, "Windows")):
             self.assertIn(name, text)
             self.assertIn(W.NATIVE_CLICKS, text)
-            self.assertNotRegex(text, "Evince|gedit")
+        for text in (linux, mac, windows):
+            self.assertNotRegex(text, "(?i)Evince|gedit|calculator|discord|chrome|edge|notepad|finder")
         self.assertIn("Command", mac)
 
 

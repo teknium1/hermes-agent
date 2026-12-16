@@ -719,7 +719,7 @@ class DesktopScreen:
                 raise ValueError("Invalid screen label")
         if name == "key" and op.get("key") not in rt.keys:
             raise ValueError("Key not allowed")
-        if name == "focus" and not (
+        if name in ("focus", "open_app") and not (
             isinstance(op.get("text"), str) and 2 <= len(op["text"].strip()) <= 100
         ):
             raise ValueError("Invalid title")
@@ -751,18 +751,10 @@ class DesktopScreen:
         rows = [w for w in candidates if want in w[9].casefold()]
         if not rows:
             # Resolve generic application requests only against a unique unprotected client.
-            names = {
-                "pdf viewer": "evince",
-                "document viewer": "evince",
-                "pdf report": "evince",
-                "spreadsheet": "libreoffice-calc",
-                "calc": "libreoffice-calc",
-                "libreoffice calc": "libreoffice-calc",
-                "text editor": "gedit",
-                "file manager": "nautilus",
-            }
-            app = names.get(want, want)
-            rows = [w for w in candidates if app in w[7].casefold().split(".")]
+            app = re.sub(r"[\s_-]+", "", want)
+            rows = [w for w in candidates if app in {
+                re.sub(r"[\s_-]+", "", part) for part in w[7].casefold().split(".")
+            }]
         exact = [w for w in rows if w[9].strip().casefold() == want]
         matches = exact if len(exact) == 1 else rows
         if len(matches) != 1:
@@ -824,7 +816,7 @@ class DesktopScreen:
             raise ValueError("Approval pending")
         if name != "focus" and self.sensitive_visible():
             raise ValueError("Sensitive window open")
-        if name == "focus":
+        if name in ("focus", "open_app"):
             self.expected_parent = None
             self.expected = str(self.focus(op, epoch))
         elif name in ("click", "double_click"):

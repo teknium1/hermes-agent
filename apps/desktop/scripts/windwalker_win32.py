@@ -9,6 +9,85 @@ import ctypes as c
 from ctypes import wintypes as wt
 import ntpath
 import sys
+from typing import NamedTuple
+
+
+class InstalledApp(NamedTuple):
+    name: str
+    identity: str
+    executable: str
+
+
+def installed_apps():
+    # Shell objects stay in their COM apartment. Only local metadata leaves this call.
+    import pythoncom
+    import win32com.client
+
+    pythoncom.CoInitialize()
+    try:
+        folder = win32com.client.Dispatch("Shell.Application").NameSpace("shell:AppsFolder")
+        return [InstalledApp(item.Name, item.Path, item.ExtendedProperty("System.Link.TargetParsingPath") or "")
+                for item in folder.Items() if item.Name and item.Path]
+    except (pythoncom.com_error, AttributeError) as exc:
+        raise ValueError("App catalog unavailable") from exc
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def resolve_app(name, apps):
+    key = name.casefold().strip()
+    exact = {app for app in apps if app.name.casefold() == key}
+    matches = exact or {app for app in apps if app.executable and
+                        ntpath.basename(app.executable).casefold().removesuffix(".exe") == key}
+    if len(matches) != 1:
+        raise ValueError("Ambiguous app" if matches else "App not found")
+    return matches.pop()
+
+
+def _matches_process(pid, app):
+    if sys.platform != "win32":
+        return False
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wt.HANDLE
+    handle = wt.HANDLE(kernel.OpenProcess(0x1000, False, pid))
+    if not handle:
+        return False
+    try:
+        buf = c.create_unicode_buffer(32768)
+        size = wt.DWORD(len(buf))
+        if kernel.GetApplicationUserModelId(handle, c.byref(size), buf) == 0 and buf.value == app.identity:
+            return True
+        size.value = len(buf)
+        return bool(app.executable and kernel.QueryFullProcessImageNameW(handle, 0, buf, c.byref(size))
+                    and ntpath.normcase(buf.value) == ntpath.normcase(app.executable))
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def owns_window(app, row):
+    # Packaged apps can share a host PID: verify the actual child identity, never the title.
+    import win32gui
+    import win32process
+
+    if _matches_process(row["pid"], app):
+        return True
+    if row["app_name"].casefold() != "applicationframehost.exe":
+        return False
+    children = set()
+    win32gui.EnumChildWindows(row["window_id"], lambda h, _: children.add(win32process.GetWindowThreadProcessId(h)[1]) or True, None)
+    return any(_matches_process(pid, app) for pid in children)
+
+
+def launch(app):
+    import os
+
+    # Activate a catalog entry by its registered ID, never a model-supplied path or arguments.
+    if sys.platform != "win32" or any(ch in app.identity for ch in ("/", "\\", ":")):
+        raise ValueError("App unavailable")
+    try:
+        os.startfile("shell:AppsFolder\\" + app.identity)
+    except OSError as exc:
+        raise ValueError("App unavailable") from exc
 
 
 def desktop_windows():

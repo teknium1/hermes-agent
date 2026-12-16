@@ -11,7 +11,7 @@ _DRAW = re.compile(
     r"show me where|draw|on (?:my |the )?screen|caption\w*)\b",
     re.IGNORECASE,
 )
-# "Open the Discord server on my screen" is navigation, not a drawing request.
+# A navigation request may mention the screen without asking for an overlay.
 _NAVIGATE = re.compile(
     r"^(?:please |can you |could you |now )*(?:open|go to|navigate|browse|switch to|visit|scroll|search)\b",
     re.IGNORECASE,
@@ -70,6 +70,8 @@ def operation_summary(step):
         return f"Press {step['key']}"
     if name == "type":
         return f"Type {json.dumps(step['text'], ensure_ascii=False)}"
+    if name == "open_app":
+        return f"Open {json.dumps(step['text'], ensure_ascii=False)}"
     if name == "focus":
         return f"Switch to {json.dumps(step['text'], ensure_ascii=False)}"
     if name == "scroll":
@@ -100,6 +102,11 @@ def approval_summary(steps, transcript):
         _DRAW.search(transcript) and not _NAVIGATE.search(transcript)
     ):
         raise ValueError("Do not edit applications when labeling the screen")
+    for op in steps:
+        if op["action"] == "open_app" and not re.search(
+            r"(?<!\w)" + re.escape(op["text"].strip()) + r"(?!\w)", transcript, re.IGNORECASE
+        ):
+            raise ValueError("App name required")
     if actions <= {"focus", "scroll"}:
         return None
     reason = risk_reason(transcript)
