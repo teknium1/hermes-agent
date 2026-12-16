@@ -25,7 +25,7 @@ LOCAL_FAILURES = {
 def failure_message(exc):
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(exc, PermissionError):
-        return "Could not confirm your paid Nous subscription · session ended"
+        return "Could not verify Nous account access · session ended"
     if type(exc) is RuntimeError and str(exc) in LOCAL_FAILURES:
         # Not a network fault: sending the user to their router hides the cause.
         return LOCAL_FAILURES[str(exc)]
@@ -33,7 +33,7 @@ def failure_message(exc):
         return "Live service unavailable · try again later"
     return {
         402: "Not enough Nous credits · check your balance",
-        403: "Access declined · check your paid Nous subscription",
+        403: "Access declined · check your Nous plan or credits",
         401: "Sign in to Nous again to continue",
         429: "Live session limit reached · try again later",
     }.get(status, "Live connection ended · check your network and start again")

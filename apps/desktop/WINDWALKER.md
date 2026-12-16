@@ -31,7 +31,7 @@ $env:HUD_WINDWALKER_DEV = '1'
 pnpm --dir apps/desktop run dev
 ```
 
-Sign in with a paid, active Nous subscription. A credit balance alone is not sufficient. `python -m apps.desktop.scripts.live_hud --check` checks entitlement from the activated checkout without starting a stream (0 eligible, 42 not verified). Use the same profile as Desktop.
+Select a personal or team organization with an active paid plan or usable credits approved by Nous Portal. `python -m apps.desktop.scripts.live_hud --check` checks entitlement from the activated checkout without starting a stream (0 eligible, 42 not verified). Use the same profile as Desktop.
 
 - Allow the microphone and screen/control permissions for the app. macOS needs Screen Recording and Accessibility; restart after changing permissions. Use non-elevated target apps on Windows. On Linux prefer X11 with `wmctrl`, `xdotool`, `xprop`, `xrandr` and the managed computer-use driver. Wayland is experimental and requires a supported driver and compositor.
 - Choose **HUD → Hermes Windwalker**, optionally enable **Speak back**, then **Continue → Share and start**. Ordinary HUD chat is separate. Start with a blank editor and Calculator.

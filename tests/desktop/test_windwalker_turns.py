@@ -496,7 +496,7 @@ class Billing(Base):
         with self.gateway():
             path, _, _ = await self.s.begin()
         self.assertEqual((path, self.calls), ("/gls_x", [("POST", "")]))
-        self.assertEqual(self.kinds(), ["audio-open", "billable"])
+        self.assertEqual(self.kinds(), ["audio-open", "status", "status", "billable"])
 
     async def test_stop_during_create_closes_the_session_it_bought(self):
         release = threading.Event()

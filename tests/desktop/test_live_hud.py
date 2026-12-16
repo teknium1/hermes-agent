@@ -15,7 +15,7 @@ from apps.desktop.scripts.live_hud import eligible, driver_settings
 
 
 class LiveHUD(unittest.TestCase):
-    def test_subscription_not_balance(self):
+    def test_subscription_or_portal_approved_credits(self):
         access = NousPaidServiceAccessInfo(
             allowed=True, has_active_subscription=True, active_subscription_is_paid=True
         )
@@ -28,7 +28,21 @@ class LiveHUD(unittest.TestCase):
             portal_base_url="https://portal.nousresearch.com",
         )
         self.assertTrue(eligible(paid))
+        credits = replace(
+            access,
+            has_active_subscription=False,
+            active_subscription_is_paid=False,
+            reason="usable_credits",
+        )
+        self.assertTrue(eligible(replace(paid, paid_service_access_info=credits)))
         for change in [
+            dict(paid_service_access_info=replace(credits, allowed=False)),
+            dict(
+                paid_service_access_info=replace(
+                    credits, member_spend_cap_exceeded=True
+                )
+            ),
+            dict(paid_service_access=False, paid_service_access_info=credits),
             dict(fresh=False),
             dict(logged_in=False),
             dict(source="jwt"),

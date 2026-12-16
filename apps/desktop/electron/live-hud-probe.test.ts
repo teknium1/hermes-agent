@@ -91,6 +91,7 @@ test('packaged builds enable only when the internal flag was baked in, on suppor
 
 test('consent states the per-minute billing, renewal cap and paused billing', () => {
   const detail = consentDetail(false)
+  assert.doesNotMatch(detail, /Google|Gemini/i)
   assert.match(detail, /\$0\.023 per minute/)
   assert.match(detail, /1 minute minimum/)
   assert.match(detail, /auto-renews for up to 2 hours/)
@@ -236,6 +237,24 @@ test('stop during consent aborts the dialog and the start', async () => {
   h.shortcuts.get('Control+Alt+Escape')!()
   await assert.rejects(p)
   assert.equal(h.spawn.mock.calls.length, 0)
+})
+
+test('after consent, startup advances and a stalled worker stops with the last step', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const s = setup()
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const pending = h.handlers.get('hermes:live-hud:start')!(s.ev, true)
+  const failed = assert.rejects(pending, /Starting microphone/)
+  await flush()
+  assert.equal(s.snaps().at(-1).status, 'Checking Nous account…')
+  s.child.stdout.write(JSON.stringify({ kind: 'audio-open', text: '' }) + '\n')
+  await flush()
+  assert.equal(s.snaps().at(-1).status, 'Starting microphone…')
+  await vi.advanceTimersByTimeAsync(90000)
+  assert.ok(s.written.includes('stop'))
+  s.child.emit('close', 0, null)
+  await failed
+  assert.equal(s.snaps().at(-1).phase, 'error')
 })
 
 test('live run: replay, clear->cleared, approvals, pause, graceful stop escalation', async () => {

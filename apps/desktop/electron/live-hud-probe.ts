@@ -200,7 +200,7 @@ function workerExitError(opts: {
     return 'Live session close not confirmed · check usage'
   }
   if (opts.code === 42) {
-    return 'Live HUD requires a verified paid Nous Portal subscription.'
+    return 'Windwalker needs a paid plan or usable Nous credits. Check the selected organization in Nous Portal.'
   }
   if (opts.code === 2) {
     return 'Windwalker cannot run on this display or desktop configuration.'
@@ -269,11 +269,11 @@ export function liveHudArgs(): string[] {
 export const isApprovalId = (id: unknown): id is string => typeof id === 'string' && APPROVAL_ID.test(id)
 
 export const LIVE_HUD_CONSENT_TITLE = 'Start Windwalker?'
-export const LIVE_HUD_CONSENT_MESSAGE = 'Share your full screen and microphone with Google?'
+export const LIVE_HUD_CONSENT_MESSAGE = 'Share your full screen and microphone with Hermes Windwalker?'
 export const LIVE_HUD_CONSENT_DETAIL =
-  'Windwalker streams your full screen and microphone audio directly to Google (Gemini Live), authorised with ' +
-  'a temporary token from Nous. Visible notifications are shared too. Windwalker can click and type across apps.\n\n' +
-  'Billing: $0.023 per minute from your Nous subscription, 1 minute minimum per billing window, including early renewals. The session auto-renews for up to ' +
+  'Your screen and microphone audio stream to a third-party cloud service for live processing. ' +
+  'Visible notifications are shared too. Windwalker can click and type across apps.\n\n' +
+  'Billing: $0.023 per minute from your Nous credits, 1 minute minimum per billing window, including early renewals. The session auto-renews for up to ' +
   '2 hours. Pause keeps billing but does not auto-renew while paused. Stop ends the session.'
 export const LIVE_HUD_CONSENT_BUTTONS = ['Cancel', 'Share and start'] as const
 export const LIVE_HUD_APPROVAL_TITLE = 'Windwalker wants to act'
@@ -472,6 +472,7 @@ export function registerLiveHud(
   const workerAudio = (current: Run, kind: string, text: unknown) => {
     if (kind === 'audio-open' && state.phase === 'starting') {
       const mode = text === 'speak' || text === 'silent' ? text : state.speak ? 'speak' : 'silent'
+      set({ status: 'Starting microphone…' })
       acquireAudioHold(current)
       audio(current, 'open', process.env.HUD_QA ? `private ${mode}` : mode)
     }
@@ -723,9 +724,22 @@ export function registerLiveHud(
     }
     current.child = child
     current.stopLockWatch = watchLinuxScreenLock(onLock)
-    set({ status: 'Connecting', startedAt: 0 })
+    set({ status: 'Checking Nous account…', startedAt: 0 })
+    // Bound the worker startup, never the user's time in the consent dialog.
+    current.timers.push(
+      setTimeout(() => {
+        if (run !== current || state.phase !== 'starting') {
+          return
+        }
+        const error = `Windwalker timed out · ${state.status}`
+        stop()
+        set({ phase: 'error', error })
+        current.settle(new Error(error))
+      }, 90000)
+    )
     child.stdin.on('error', () => {})
     child.stderr.pipe(process.stderr, { end: false })
+    child.once('close', () => child.stderr.unpipe(process.stderr))
     // Independent of stdout traffic: the worker exits if this stops arriving.
     current.heartbeat = setInterval(() => write(current, 'heartbeat'), LIVE_HUD_HEARTBEAT_MS)
     child.once('error', error => finish(current, spawnErrorMessage(error)))

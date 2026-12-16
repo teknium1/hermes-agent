@@ -178,13 +178,14 @@ function LiveControls({ phase, paused }: { phase: string; paused: boolean }) {
 }
 
 function stripStatus(live: ReturnType<typeof $liveHud.get>, copy: ReturnType<typeof useLiveHudCopy>) {
+  if (live.phase === 'starting') {
+    return live.status === 'Waiting for consent' ? copy.consentPending : live.status || copy.connecting
+  }
   return live.phase === 'error'
     ? live.error || copy.failed
-    : live.phase === 'starting'
-      ? copy.connecting
-      : live.phase === 'stopping'
-        ? copy.stopping
-        : /sharing held|ends in|renew|reconnect/i.test(live.status)
-          ? live.status
-          : copy.sharing(live.speak ? copy.speakMode : copy.actionsOnly)
+    : live.phase === 'stopping'
+      ? copy.stopping
+      : /sharing held|ends in|renew|reconnect/i.test(live.status)
+        ? live.status
+        : copy.sharing(live.speak ? copy.speakMode : copy.actionsOnly)
 }

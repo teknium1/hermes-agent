@@ -1130,12 +1130,14 @@ class Session(DesktopScreen):
             if not self.stop.is_set():
                 fail("Microphone unavailable · check desktop permissions")
             return None
+        emit("status", "Checking screen access…")
         if not await self.preflight():
             return None
         if not self.duplex.flowing():
             fail("Microphone stopped · check desktop permissions")
             return None
         deadline = time.monotonic() + live_transport.LIMIT
+        emit("status", "Opening Windwalker session…")
         r = await self.create()
         if r is None:
             return None
@@ -1233,6 +1235,7 @@ def run(start_driver):
 
     session = LiveSession()
     try:
+        emit("status", "Starting desktop control…")
         session.b = start_driver()
     except (OSError, RuntimeError, ValueError, ImportError, sp.SubprocessError) as e:
         from .live_hud import driver_failure

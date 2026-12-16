@@ -95,8 +95,8 @@ describe('Hermes Windwalker (HUD host)', () => {
     })
     expect(dialog).toBeTruthy()
     const text = container.textContent ?? ''
-    expect(text).toMatch(/entire desktop go directly to Google/)
-    expect(text).toMatch(/temporary token from Nous/)
+    expect(text).toMatch(/entire desktop and microphone audio/)
+    expect(text).not.toMatch(/Google|Gemini/i)
     expect(text).toMatch(/\$0\.023\/min/)
     expect(text).toMatch(/minimum 1 minute/)
     expect(text).toMatch(/up to 2 hours/)
@@ -118,6 +118,11 @@ describe('Hermes Windwalker (HUD host)', () => {
     // Connecting shows the strip, never the idle launcher.
     expect(container.querySelector('[data-live-phase="starting"]')).toBeTruthy()
     expect(launchButton()).toBeNull()
+    await emit({ kind: 'status', text: 'Waiting for consent' })
+    expect(container.textContent).toContain('Confirm sharing')
+    await emit({ kind: 'status', text: 'Checking Nous account…' })
+    expect(container.textContent).toContain('Checking Nous account…')
+    expect(container.textContent).not.toContain('Confirm sharing')
   })
 
   it('remembers only Speak back; every launch shows setup again', async () => {

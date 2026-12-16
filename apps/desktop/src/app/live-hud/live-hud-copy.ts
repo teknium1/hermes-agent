@@ -18,14 +18,14 @@ const en = {
   isOn: 'Hermes Windwalker is on',
   stopName: 'Stop Hermes Windwalker',
   stopHint: 'Ends the session and returns to the normal HUD.',
-  menuHint: 'Control your desktop by voice with Gemini Live. Billed to Nous credits.',
+  menuHint: 'Control your desktop by voice. Billed to Nous credits.',
   launchLabel: 'Start Hermes Windwalker',
   launchTitle: 'Hermes Windwalker — control your desktop by voice',
   setupTitle: 'Set up Hermes Windwalker',
   setupDescription:
     'Choose how it replies, then continue. Hermes asks you to confirm in a system dialog before anything is shared.',
   shares:
-    'Your microphone and your entire desktop go directly to Google (Gemini Live) using a temporary token from Nous while the session runs.',
+    'Windwalker streams your entire desktop and microphone audio to a third-party cloud service for live processing.',
   acts: 'Windwalker can click, paste and edit without asking. It asks if it detects a sign-in or access grant, but can miss one. Hide private content and notifications. Nearby voices and media can trigger actions.',
   cost: (perMinute: string, maxCost: string) =>
     `Billed to Nous credits at ${perMinute}/min, minimum 1 minute per billing window, including early renewals (about ${maxCost} for a full session).`,
@@ -43,7 +43,8 @@ const en = {
   phasePaused: 'Paused',
   phaseStopping: 'Stopping',
   phaseError: 'Error',
-  connecting: 'Waiting for your confirmation, then connecting…',
+  connecting: 'Starting Windwalker…',
+  consentPending: 'Confirm sharing in the system dialog.',
   stopping: 'Ending the session…',
   sharing: (mode: string) => `Mic + entire desktop · ${mode}`,
   speakMode: 'Speak back',

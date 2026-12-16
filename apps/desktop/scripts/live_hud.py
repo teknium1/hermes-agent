@@ -10,7 +10,7 @@ from hermes_cli.nous_account import NousPortalAccountInfo, get_nous_portal_accou
 
 
 def eligible(account: NousPortalAccountInfo) -> bool:
-    # Account login, JWT claims and prepaid credits alone are not subscriptions.
+    # Portal decides whether this organisation’s credits are usable, not a raw balance.
     access = account.paid_service_access_info
     return (
         account.logged_in
@@ -22,8 +22,12 @@ def eligible(account: NousPortalAccountInfo) -> bool:
         == "https://portal.nousresearch.com"
         and account.is_paid
         and access is not None
-        and access.has_active_subscription is True
-        and access.active_subscription_is_paid is True
+        and access.allowed is True
+        and not access.member_spend_cap_exceeded
+        and (
+            access.reason == "usable_credits"
+            or (access.has_active_subscription is True and access.active_subscription_is_paid is True)
+        )
     )
 
 
@@ -41,8 +45,25 @@ def driver_settings(
     return {}, {}
 
 
+def prepare_windows_driver():
+    # Desktop can launch the base interpreter with the managed venv on PYTHONPATH.
+    # That finds MCP but skips pywin32.pth, so MCP dies before it can signal ready.
+    import importlib.util
+    import site
+    from importlib.metadata import PackageNotFoundError, distribution
+
+    if importlib.util.find_spec("pywintypes") is None:
+        try:
+            site.addsitedir(str(distribution("pywin32").locate_file("")))
+        except PackageNotFoundError as exc:
+            raise ImportError("Missing pywin32", name="pywin32") from exc
+    import pywintypes
+
+
 def start_driver():
     # Only for the private worker with independent effects/focus verification.
+    if sys.platform == "win32":
+        prepare_windows_driver()
     from tools.computer_use.cua_backend import CuaDriverBackend
 
     environment, motion = driver_settings(
