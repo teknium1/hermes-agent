@@ -143,6 +143,19 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // HUD mode: the chrome-free floating chat. A full app renderer (own gateway)
   // sized as a floating bar, so it mounts the real composer. Main owns the
   // window; `onChanged` keeps every window's toggle truthful.
+  ...(ipcRenderer.sendSync('hermes:live-hud:enabled') === true ? {
+    liveHud: {
+      start: (speak = false) => ipcRenderer.invoke('hermes:live-hud:start', speak),
+      stop: () => ipcRenderer.send('hermes:live-hud:stop'),
+      pause: (paused: boolean) => ipcRenderer.send('hermes:live-hud:pause', paused),
+      onEvent: (fn: (data: {kind: string; text: string}) => void) => {
+        const listener = (_event: Electron.IpcRendererEvent, data: {kind: string; text: string}) => fn(data)
+        ipcRenderer.on('hermes:live-hud:event', listener)
+        ipcRenderer.send('hermes:live-hud:subscribe')
+        return () => { ipcRenderer.removeListener('hermes:live-hud:event', listener) }
+      }
+    }
+  } : {}),
   hud: {
     nativeDrag: hudNativeDrag,
     windowing: {

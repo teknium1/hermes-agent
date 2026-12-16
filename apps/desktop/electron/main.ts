@@ -359,6 +359,7 @@ import { notifyLauncherWindowRevealed } from './linux-launcher-ready'
 import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia-egl-fallback'
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
+import { registerLiveHud } from './live-hud-probe'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { isLaunchableLocalPath } from './local-filesystem-path'
 import { localProfileIsLive } from './local-profile-liveness'
@@ -13532,6 +13533,12 @@ registerPetOverlayIpc({
 })
 
 // --- HUD mode (chrome-free floating chat) — see hud-ipc.ts. ---------------
+registerLiveHud(() => mainWindow, () => hudWindow, SOURCE_REPO_ROOT, HERMES_HOME, id => {
+  const route = windowConnectionRoutes.get(id)
+  return !!route && (route.profile ?? primaryProfileKey()) === 'default' &&
+    primaryProfileKey() === 'default' && !primaryBackendIsRemote() &&
+    (!route.connectionId || route.connectionId === LOCAL_CONNECTION_ID)
+})
 const hudIpc = registerHudIpc({
   isMac: IS_MAC,
   getTranslucencyState: () => translucencyState,

@@ -98,6 +98,7 @@ import { useGatewayRequest } from '../gateway/hooks/use-gateway-request'
 import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { useKeybinds } from '../hooks/use-keybinds'
 import { useHudHandoff } from '../hud/handoff'
+import { LiveHudButton } from '../live-hud/live-hud-button'
 import { ModelPickerOverlay } from '../model-picker-overlay'
 import { ModelVisibilityOverlay } from '../model-visibility-overlay'
 import {
@@ -272,6 +273,7 @@ function useStatusbarSurfaces(
         <SimplifiedNavigationSurface
           footer={
             <>
+              <LiveHudButton />
               <NotificationBell />
               <NewVersionNotice />
               <PortalFreeTierSignIn />

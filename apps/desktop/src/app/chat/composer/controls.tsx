@@ -12,6 +12,7 @@ import { Ear, EarOff, iconSize, Layers3, Loader2, Square } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 import { $hudMode, closeHud, resetHudLayout } from '@/store/hud'
+import { $windwalkerSlot, canUseLiveHud } from '@/store/live-hud'
 import { $signUpRequired } from '@/store/visitor-access'
 import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
@@ -401,11 +402,14 @@ function renderSteerButton(
   ) : null
 }
 
+function setWindwalkerSlot(el: HTMLSpanElement | null) { $windwalkerSlot.set(el) }
+
 function HudWindowButtons() {
   const { t } = useI18n()
 
   return (
     <>
+      {canUseLiveHud() && <span className="inline-flex" ref={setWindwalkerSlot} />}
       <Tip label={t.titlebar.resetHudLayout} placement="toolbar">
         <Button
           aria-label={t.titlebar.resetHudLayout}

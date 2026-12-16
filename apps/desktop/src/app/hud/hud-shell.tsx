@@ -10,6 +10,7 @@ import { $busy, $messages } from '@/store/session'
 
 import { RICH_INPUT_SLOT } from '../chat/composer/rich-editor'
 import { WiredPane } from '../contrib/wiring'
+import { LiveHudPanel } from '../live-hud/live-hud-panel'
 
 import { useHudClickThrough } from './click-through'
 import { useHudGameOverlay } from './game-overlay'
@@ -350,6 +351,8 @@ export function HudShell() {
           without the app's chat surface having to know about it. FIRST child so
           it paints behind the transcript. */}
       <div aria-hidden data-hud-glass />
+
+      <LiveHudPanel />
 
       <WiredPane part="chatRoutes" />
 
