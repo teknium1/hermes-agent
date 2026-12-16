@@ -8,17 +8,20 @@ const h = vi.hoisted(() => {
   const handlers = new Map<string, (...a: any[]) => any>()
   return {
     handlers,
+    app: { isPackaged: false, on: () => {}, whenReady: () => Promise.resolve() },
     dialog: { showMessageBox: vi.fn() },
     spawn: vi.fn(),
-    shortcuts: new Map<string, () => void>()
+    shortcuts: new Map<string, () => void>(),
+    power: new Map<string, () => void>()
   }
 })
 
 vi.mock('electron', () => ({
-  app: { isPackaged: false, on: vi.fn() },
+  app: h.app,
   BrowserWindow: Object.assign(vi.fn(), { fromWebContents: () => null }),
   screen: { getAllDisplays: () => [], getDisplayNearestPoint: () => ({ bounds: { x: 0, y: 0, width: 1, height: 1 } }) },
   dialog: h.dialog,
+  powerMonitor: { on: (k: string, f: () => void) => h.power.set(k, f) },
   globalShortcut: {
     register: (k: string, f: () => void) => (h.shortcuts.set(k, f), true),
     unregister: (k: string) => h.shortcuts.delete(k)
@@ -30,7 +33,14 @@ vi.mock('electron', () => ({
 }))
 vi.mock('node:child_process', () => ({ spawn: h.spawn }))
 
-import { isApprovalId, liveHudEnabled, registerLiveHud } from './live-hud-probe'
+import {
+  consentDetail,
+  isApprovalId,
+  LIVE_HUD_TERM_MS,
+  liveHudEnabled,
+  liveHudRuntimeFrom,
+  registerLiveHud
+} from './live-hud-probe'
 import { labelPoint } from './windwalker-labels'
 
 const seat = { HUD_QA: '1', HUD_QA_SEAT: ':5', DISPLAY: ':5', HERMES_DESKTOP_PYTHON: '/py' }
@@ -44,6 +54,30 @@ test('enablement fails closed without an explicit matching QA seat', () => {
   assert.equal(liveHudEnabled({ ...seat, DISPLAY: ':0' }, false, 'linux'), false)
   assert.equal(liveHudEnabled({ ...seat, HUD_QA: 'yes' }, false, 'linux'), false)
   assert.equal(liveHudEnabled({ ...seat, WAYLAND_DISPLAY: 'wayland-0' }, false, 'linux'), false)
+})
+
+test('packaged builds enable only when the internal flag was baked in, on supported seats', () => {
+  const x11 = { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }
+  // Public packaged build: off everywhere, whatever the environment says.
+  for (const platform of ['win32', 'darwin', 'linux'] as const) {
+    assert.equal(liveHudEnabled({ ...x11, HUD_WINDWALKER_DEV: '1', HERMES_DESKTOP_PYTHON: '/py' }, true, platform, false), false)
+  }
+  assert.equal(liveHudEnabled({}, true, 'win32', true), true)
+  assert.equal(liveHudEnabled({}, true, 'darwin', true), true)
+  assert.equal(liveHudEnabled(x11, true, 'linux', true), true)
+  assert.equal(liveHudEnabled({ WAYLAND_DISPLAY: 'wayland-0' }, true, 'linux', true), false)
+  assert.equal(liveHudEnabled({ WAYLAND_DISPLAY: 'wayland-0', CUA_DRIVER_RS_ENABLE_WAYLAND: '1' }, true, 'linux', true), true)
+  assert.equal(liveHudEnabled({}, true, 'linux', true), false) // headless
+  assert.equal(liveHudEnabled({}, true, 'freebsd', true), false)
+  assert.equal(liveHudEnabled({ ...x11, ...seat }, true, 'linux', true), false) // QA rig env never on packaged
+})
+
+test('consent states the per-minute billing, renewal cap and paused billing', () => {
+  const detail = consentDetail(false)
+  assert.match(detail, /\$0\.023 per minute/)
+  assert.match(detail, /1 minute minimum/)
+  assert.match(detail, /auto-renews for up to 2 hours/)
+  assert.match(detail, /Pause keeps billing but does not auto-renew while paused/)
 })
 
 test('approval ids are hex UUIDs only', () => {
@@ -100,6 +134,7 @@ function setup() {
 const flush = () => new Promise(r => setImmediate(r))
 
 beforeEach(() => {
+  h.app.isPackaged = false
   Object.assign(process.env, seat)
   vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
   h.handlers.clear()
@@ -175,7 +210,9 @@ test('live run: replay, clear->cleared, approvals, pause, graceful stop escalati
   h.handlers.get('hermes:live-hud:stop')!(s.ev)
   assert.equal(s.snaps().at(-1).phase, 'stopping')
   await assert.rejects(h.handlers.get('hermes:live-hud:start')!(s.ev, false), /still stopping/)
-  vi.advanceTimersByTime(4000)
+  vi.advanceTimersByTime(LIVE_HUD_TERM_MS - 1)
+  assert.equal(s.child.kill.mock.calls.length, 0) // gateway settlement (12 s HTTP) gets its window
+  vi.advanceTimersByTime(1)
   assert.deepEqual(s.child.kill.mock.calls[0], ['SIGTERM'])
   vi.advanceTimersByTime(2000)
   assert.deepEqual(s.child.kill.mock.calls[1], ['SIGKILL'])
@@ -196,4 +233,118 @@ test('heartbeat runs independently every 2s', async () => {
   assert.equal(s.written.filter(l => l === 'heartbeat').length, 2)
   s.child.emit('exit', 1)
   assert.equal(s.snaps().at(-1).phase, 'error')
+})
+test('status lines Reconnecting… and Listening pass through as status', async () => {
+  const s = setup()
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  await flush()
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p
+  s.child.stdout.write(JSON.stringify({ kind: 'status', text: 'Reconnecting…' }) + '\n')
+  await flush()
+  assert.equal(s.snaps().at(-1).status, 'Reconnecting…')
+  assert.equal(s.snaps().at(-1).phase, 'live')
+  s.child.stdout.write(JSON.stringify({ kind: 'status', text: 'Listening' }) + '\n')
+  await flush()
+  assert.equal(s.snaps().at(-1).status, 'Listening')
+  s.child.emit('exit', 0)
+})
+
+test('a public packaged bundle registers no Windwalker handlers', async () => {
+  h.app.isPackaged = true
+  const wc = sender()
+  const win: any = Object.assign(new EventEmitter(), { webContents: wc, isDestroyed: () => false })
+  const env = { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11', HUD_QA: '' }
+  const saved = { ...process.env }
+  Object.assign(process.env, env)
+  delete process.env.HUD_QA
+  try {
+    // A public bundle (no baked flag) registers nothing at all.
+    registerLiveHud(() => win, () => null, '/r', '/h', () => true, async () => ({ python: '/p', root: '/x', env: {} }))
+    assert.equal(h.handlers.size, 0)
+  } finally {
+    process.env = saved
+  }
+})
+
+test('internal packaged bundle spawns the resolved payload runtime after consent', async () => {
+  h.app.isPackaged = true
+  vi.stubGlobal('__HERMES_WINDWALKER_INTERNAL__', true)
+  vi.resetModules()
+  const saved = { ...process.env }
+  delete process.env.HUD_QA
+  Object.assign(process.env, { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' })
+  try {
+    const mod = await import('./live-hud-probe')
+    const wc = sender()
+    const win: any = Object.assign(new EventEmitter(), { webContents: wc, isDestroyed: () => false })
+    const ev = { sender: wc, senderFrame: wc.mainFrame }
+    let runtime: any = null
+    mod.registerLiveHud(() => win, () => null, '/r', '/h', () => true, async () => runtime)
+    await assert.rejects(h.handlers.get('hermes:live-hud:start')!(ev, false), /not available/)
+    assert.equal(h.dialog.showMessageBox.mock.calls.length, 0) // no consent asked for a missing worker
+    runtime = { python: '/payload/python', root: '/payload/repo', env: { PYTHONPATH: '/payload/repo' } }
+    const child: any = new EventEmitter()
+    Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() })
+    h.spawn.mockReturnValue(child)
+    h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+    const p = h.handlers.get('hermes:live-hud:start')!(ev, false)
+    await flush()
+    await flush()
+    const [python, args, options] = h.spawn.mock.calls[0]!
+    assert.equal(python, '/payload/python')
+    assert.deepEqual(args, ['-u', '-m', 'apps.desktop.scripts.live_hud', '--desktop'])
+    assert.equal(options.cwd, '/payload/repo')
+    assert.equal(options.env.PYTHONPATH, '/payload/repo')
+    assert.equal(options.env.HUD_WINDWALKER, '1')
+    assert.equal(options.env.HERMES_HOME, '/h')
+    child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+    await p
+    child.emit('exit', 0)
+  } finally {
+    process.env = saved
+    vi.unstubAllGlobals()
+  }
+})
+
+for (const trigger of ['suspend', 'lock-screen', 'render-process-gone', 'did-start-loading'] as const) {
+  test(`${trigger} stops the live run and never respawns`, async () => {
+    const s = setup()
+    h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+    const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+    await flush()
+    s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+    await p
+    if (trigger === 'suspend' || trigger === 'lock-screen') {
+      h.power.get(trigger)!()
+    } else {
+      s.wc.emit(trigger)
+    }
+    assert.ok(s.written.includes('stop'))
+    assert.equal(s.snaps().at(-1).phase, 'stopping')
+    s.child.emit('exit', 0)
+    assert.equal(s.snaps().at(-1).phase, 'idle')
+    assert.equal(h.spawn.mock.calls.length, 1)
+  })
+}
+
+test('packaged runtime: payload python or source python, never a launcher or a payload without the worker', () => {
+  const yes = () => true
+  const base = { env: { A: '1' }, bootstrap: false }
+  const bundled = {
+    ...base, kind: 'python', command: '/res/agent-payload/bin/hermes', args: [], root: '/res/agent-payload/repo',
+    ticketCommand: '/res/agent-payload/python/bin/python3', ticketEnv: { PYTHONPATH: '/res/agent-payload/repo:/sp' }
+  }
+  assert.deepEqual(liveHudRuntimeFrom(bundled, yes), {
+    python: '/res/agent-payload/python/bin/python3', root: '/res/agent-payload/repo',
+    env: { A: '1', PYTHONPATH: '/res/agent-payload/repo:/sp' }
+  })
+  const source = { ...base, kind: 'python', command: '/h/hermes-agent/venv/bin/python', args: ['-m', 'hermes_cli.main'], root: '/h/hermes-agent' }
+  assert.equal(liveHudRuntimeFrom(source, yes)?.python, '/h/hermes-agent/venv/bin/python')
+  assert.equal(liveHudRuntimeFrom({ ...source, args: ['gateway'] }, yes), null) // launcher, not an interpreter
+  assert.equal(liveHudRuntimeFrom({ ...source, bootstrap: true }, yes), null)
+  const seen: string[] = []
+  assert.equal(liveHudRuntimeFrom(bundled, f => (seen.push(f), false)), null) // public payload: no worker
+  assert.match(seen[0]!.replaceAll('\\', '/'), /agent-payload\/repo\/apps\/desktop\/scripts\/live_hud\.py$/)
 })

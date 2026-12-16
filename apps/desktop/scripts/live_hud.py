@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import sys
 
-from hermes_cli.nous_account import NousPortalAccountInfo, stored_token_account_info
+from hermes_cli.nous_account import NousPortalAccountInfo, get_nous_portal_account_info
 
 
 def eligible(account: NousPortalAccountInfo) -> bool:
@@ -108,7 +108,8 @@ def supported_seat():
             and Path(os.getenv("XAUTHORITY", "")).resolve() == authority
             and os.getenv("HUD_CUA", "") != ""
         )
-    if os.getenv("HUD_WINDWALKER_DEV") != "1":
+    # Electron sets HUD_WINDWALKER only after its internal-build gate and native consent.
+    if "1" not in (os.getenv("HUD_WINDWALKER_DEV"), os.getenv("HUD_WINDWALKER")):
         return False
     if use_native_screen():
         return (
@@ -131,7 +132,9 @@ def main() -> int:
         sys.argv[1:] != ["--desktop"] or not supported_seat()
     ):
         return 2
-    account = stored_token_account_info()
+    # Fresh /api/oauth/account read; refreshes an expired stored access token first,
+    # so a subscriber is not refused just because the last token lapsed.
+    account = get_nous_portal_account_info(force_fresh=True)
     if account is None or not eligible(account):
         return 42
     if sys.argv[1:] == ["--check"]:

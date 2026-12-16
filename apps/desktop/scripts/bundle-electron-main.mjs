@@ -68,6 +68,8 @@ export async function bundleElectronMain({ source, out, stamp, dev = false }) {
     define['process.env.HERMES_DESKTOP_IS_PACKAGED'] = JSON.stringify(true)
     define.__HERMES_INSTALL_STAMP__ = raw
     define.__HERMES_PRODUCT_IDENTITY__ = productIdentity(source, metadata)
+    // Internal-only Windwalker: a compile-time constant, never a runtime env switch.
+    define.__HERMES_WINDWALKER_INTERNAL__ = JSON.stringify(process.env.HERMES_DESKTOP_WINDWALKER_INTERNAL === '1')
   }
   mkdirSync(out, { recursive: true })
   if (existsSync(out)) {

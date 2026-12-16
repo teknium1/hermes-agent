@@ -1,15 +1,18 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
 import { createInterface } from 'node:readline'
 
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, powerMonitor } from 'electron'
 
 import { windwalkerLabels } from './windwalker-labels'
 
 const ESCAPE = 'Control+Alt+Escape'
 const ARG = '--hermes-live-hud'
+const WORKER_FILE = ['apps', 'desktop', 'scripts', 'live_hud.py']
 export const LIVE_HUD_HEARTBEAT_MS = 2000
-export const LIVE_HUD_TERM_MS = 4000
+// Stop lets the worker settle the gateway session (12 s HTTP timeout) before SIGTERM.
+export const LIVE_HUD_TERM_MS = 15000
 export const LIVE_HUD_KILL_MS = 2000
 // Answers faster than a human can read the dialog are treated as injected input and denied.
 export const LIVE_HUD_APPROVAL_MIN_MS = 1200
@@ -18,22 +21,32 @@ const APPROVAL_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-
 export type LiveHudPhase = 'starting' | 'live' | 'stopping' | 'idle' | 'error'
 type Sender = Electron.IpcMainEvent | Electron.IpcMainInvokeEvent
 
-// Fail closed: dev builds on Linux, explicitly opted into a declared private QA seat
-// (HUD_QA=1 + HUD_QA_SEAT naming the X display we are actually on). No display is hard-coded.
+declare const __HERMES_WINDWALKER_INTERNAL__: boolean | undefined
+
+// Baked at bundle time (HERMES_DESKTOP_WINDWALKER_INTERNAL=1); no runtime env can turn it on.
+export const WINDWALKER_INTERNAL_BUILD =
+  typeof __HERMES_WINDWALKER_INTERNAL__ !== 'undefined' && __HERMES_WINDWALKER_INTERNAL__ === true
+
+const supportedSeat = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) =>
+  platform === 'win32' ||
+  platform === 'darwin' ||
+  (platform === 'linux' &&
+    (env.WAYLAND_DISPLAY ? env.CUA_DRIVER_RS_ENABLE_WAYLAND === '1' : !!env.DISPLAY && env.XDG_SESSION_TYPE === 'x11'))
+
+// Fail closed: internal packaged builds (flag baked into the bundle), dev builds explicitly
+// opted in, or a declared private QA seat (HUD_QA=1 + HUD_QA_SEAT naming the X display we
+// are actually on). No display is hard-coded. Entitlement is checked again by the worker.
 export function liveHudEnabled(
   env: NodeJS.ProcessEnv = process.env,
   packaged = app.isPackaged,
-  platform: NodeJS.Platform = process.platform
+  platform: NodeJS.Platform = process.platform,
+  internal = WINDWALKER_INTERNAL_BUILD
 ) {
-  if (!packaged && !env.HUD_QA && env.HUD_WINDWALKER_DEV === '1' && env.HERMES_DESKTOP_PYTHON) {
-    return (
-      platform === 'win32' ||
-      platform === 'darwin' ||
-      (platform === 'linux' &&
-        (env.WAYLAND_DISPLAY
-          ? env.CUA_DRIVER_RS_ENABLE_WAYLAND === '1'
-          : !!env.DISPLAY && env.XDG_SESSION_TYPE === 'x11'))
-    )
+  if (packaged) {
+    return internal && !env.HUD_QA && supportedSeat(env, platform)
+  }
+  if (!env.HUD_QA && env.HUD_WINDWALKER_DEV === '1' && env.HERMES_DESKTOP_PYTHON) {
+    return supportedSeat(env, platform)
   }
   return (
     !packaged &&
@@ -58,7 +71,9 @@ export const LIVE_HUD_CONSENT_TITLE = 'Start Windwalker?'
 export const LIVE_HUD_CONSENT_MESSAGE = 'Share your full screen and microphone with Google?'
 export const LIVE_HUD_CONSENT_DETAIL =
   'Windwalker streams your full screen and microphone audio directly to Google (Gemini Live), authorised with ' +
-  'a temporary token from Nous. Visible notifications are shared too. Windwalker can click and type across apps. Pause still uses Nous credits. Stop ends the session.'
+  'a temporary token from Nous. Visible notifications are shared too. Windwalker can click and type across apps.\n\n' +
+  'Billing: $0.023 per minute from your Nous subscription, 1 minute minimum. The session auto-renews for up to ' +
+  '2 hours. Pause keeps billing but does not auto-renew while paused. Stop ends the session.'
 export const LIVE_HUD_CONSENT_BUTTONS = ['Cancel', 'Share and start'] as const
 export const LIVE_HUD_APPROVAL_TITLE = 'Windwalker wants to act'
 export const LIVE_HUD_APPROVAL_MESSAGE = 'Allow this Windwalker operation?'
@@ -67,17 +82,68 @@ export const LIVE_HUD_APPROVAL_BUTTONS = ['Deny', 'Allow'] as const
 export const consentDetail = (speak: boolean) =>
   `${LIVE_HUD_CONSENT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n` + 'Stop at any time with Ctrl+Alt+Esc.'
 
+const RENDERER_EXITS = ['did-start-loading', 'destroyed', 'render-process-gone'] as const
+const WINDOW_EXITS = ['closed', 'hide'] as const
+
+// Navigation, crash or teardown of the owner or overlay renderer, or the overlay window
+// closing/hiding, stops the run. Nothing restarts it. Returns the detach.
+function guard(sender: Electron.WebContents, watched: BrowserWindow[], gone: () => void, end: () => void) {
+  const renderers = [...new Set([sender, ...watched.map(w => w.webContents)])]
+  renderers.forEach(wc => RENDERER_EXITS.forEach(name => wc.once(name as 'destroyed', gone)))
+  watched.forEach(w => WINDOW_EXITS.forEach(name => w.once(name as 'closed', end)))
+  return () => {
+    renderers
+      .filter(wc => !wc.isDestroyed())
+      .forEach(wc => RENDERER_EXITS.forEach(name => wc.removeListener(name as 'destroyed', gone)))
+    watched
+      .filter(w => !w.isDestroyed())
+      .forEach(w => WINDOW_EXITS.forEach(name => w.removeListener(name as 'closed', end)))
+  }
+}
+
+/** Interpreter + import root that runs `apps.desktop.scripts.live_hud`, or null when absent. */
+export type LiveHudRuntime = { python: string; root: string; env: NodeJS.ProcessEnv }
+
+type BackendShape = {
+  kind: string
+  command: string | null
+  args: string[]
+  env: NodeJS.ProcessEnv
+  bootstrap: boolean
+  root?: string
+  ticketCommand?: string
+  ticketEnv?: NodeJS.ProcessEnv
+}
+
+/**
+ * Packaged worker runtime = the local backend's own interpreter and import closure:
+ * the bundled payload python (ticketCommand + PYTHONPATH), or a source install's python.
+ * Null when the install has no runnable worker module (public payloads omit it).
+ */
+export function liveHudRuntimeFrom(backend: BackendShape, exists: (file: string) => boolean): LiveHudRuntime | null {
+  const sourcePython = backend.kind === 'python' && backend.args[0] === '-m' && backend.args[1] === 'hermes_cli.main'
+  const python = backend.ticketCommand ?? (sourcePython ? backend.command : null)
+  if (backend.bootstrap || !python || !backend.root || !exists(path.join(backend.root, ...WORKER_FILE))) {
+    return null
+  }
+  return { python, root: backend.root, env: { ...backend.env, ...backend.ticketEnv } }
+}
+
 export function registerLiveHud(
   main: () => BrowserWindow | null,
   hud: () => BrowserWindow | null,
   root: string,
   home: string,
-  local: (id: number) => boolean
+  local: (id: number) => boolean,
+  packagedRuntime: () => Promise<LiveHudRuntime | null> = async () => null
 ) {
-  const python = process.env.HERMES_DESKTOP_PYTHON
-  if (!liveHudEnabled() || !python) {
-    return // no handlers at all for packaged/web/unsupported hosts
+  const devPython = process.env.HERMES_DESKTOP_PYTHON
+  const packaged = app.isPackaged
+  if (!liveHudEnabled() || (!packaged && !devPython)) {
+    return // no handlers at all for public/web/unsupported hosts
   }
+  const resolveRuntime = async (): Promise<LiveHudRuntime | null> =>
+    packaged ? packagedRuntime().catch(() => null) : { python: devPython!, root, env: {} }
   const labels = windwalkerLabels()
   const state = { startedAt: 0, phase: 'idle' as LiveHudPhase, paused: false, speak: false, status: '', error: '' }
   type Run = {
@@ -258,6 +324,11 @@ export function registerLiveHud(
     if (!trusted(e)) {
       throw new Error('Live HUD unavailable')
     }
+    // Resolved before any state changes; a run started meanwhile still wins below.
+    const runtime = await resolveRuntime()
+    if (!runtime) {
+      throw new Error('Windwalker is not available in this install.')
+    }
     if (run) {
       throw new Error(state.phase === 'stopping' ? 'Windwalker is still stopping.' : 'Windwalker is already running.')
     }
@@ -296,26 +367,7 @@ export function registerLiveHud(
         stop()
       }
     }
-    e.sender.once('did-start-loading', gone)
-    e.sender.once('destroyed', gone)
-    e.sender.once('render-process-gone', gone)
-    for (const w of watched) {
-      w.once('closed', end)
-      w.once('hide', end)
-    }
-    current.detach = () => {
-      if (!e.sender.isDestroyed()) {
-        e.sender.removeListener('did-start-loading', gone)
-        e.sender.removeListener('destroyed', gone)
-        e.sender.removeListener('render-process-gone', gone)
-      }
-      for (const w of watched) {
-        if (!w.isDestroyed()) {
-          w.removeListener('closed', end)
-          w.removeListener('hide', end)
-        }
-      }
-    }
+    current.detach = guard(e.sender, watched, gone, end)
     set({ startedAt: 0, phase: 'starting', paused: false, speak: wantSpeak, status: 'Waiting for consent', error: '' })
 
     // Native consent is authoritative, asked on every launch, deliberately unparented.
@@ -342,10 +394,9 @@ export function registerLiveHud(
     }
     if (run === current && !overlay && hud() && hud() !== owner) {
       owner?.removeListener('hide', end)
-      const late = hud()!
-      watched.push(late)
-      late.once('closed', end)
-      late.once('hide', end)
+      const detach = current.detach
+      const late = guard(hud()!.webContents, [hud()!], gone, end)
+      current.detach = () => (detach(), late())
     }
     if (run !== current || consent !== 1 || !trusted(e)) {
       finish(current)
@@ -354,10 +405,12 @@ export function registerLiveHud(
 
     let child: ChildProcessWithoutNullStreams
     try {
-      child = spawn(python, ['-u', '-m', 'apps.desktop.scripts.live_hud', '--desktop'], {
-        cwd: root,
+      child = spawn(runtime.python, ['-u', '-m', 'apps.desktop.scripts.live_hud', '--desktop'], {
+        cwd: runtime.root,
         env: {
           ...process.env,
+          ...runtime.env,
+          ...(packaged ? { HUD_WINDWALKER: '1' } : {}),
           HERMES_HOME: process.env.HUD_QA ? process.env.HUD_AUTH_HOME || home : home,
           HUD_SPEAK: wantSpeak ? '1' : '0',
           HUD_OWNER_PID: String(process.pid)
@@ -490,4 +543,9 @@ export function registerLiveHud(
     }
   })
   app.on('before-quit', stop)
+  // Suspend or lock ends the session (billing must not run unattended); it never auto-restarts.
+  void app.whenReady().then(() => {
+    powerMonitor.on('suspend', stop)
+    powerMonitor.on('lock-screen', stop)
+  })
 }

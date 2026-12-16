@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import shutil
@@ -32,6 +33,20 @@ INERT_SNAPSHOT_DIRS = (
 # The WhatsApp adapter reads scripts/whatsapp-bridge/bridge.js at runtime.
 # The rest of scripts/ stays out; this tree is archived back in after the exclude.
 SNAPSHOT_RUNTIME_TREES = ("scripts/whatsapp-bridge",)
+# Internal Desktop builds (HERMES_DESKTOP_WINDWALKER_INTERNAL=1) also carry the
+# Windwalker worker: Electron runs `apps.desktop.scripts.live_hud` with the payload
+# python. Public builds never ship it.
+WINDWALKER_RUNTIME_GLOBS = ("apps/desktop/scripts/live_hud.py", "apps/desktop/scripts/windwalker*.py")
+
+
+def _windwalker_files(repo: Path, ref: str, exclude: tuple[str, ...]) -> list[str]:
+    if os.environ.get("HERMES_DESKTOP_WINDWALKER_INTERNAL") != "1" or not {"apps", "apps/desktop"} & set(exclude):
+        return []
+    listed = subprocess.run(
+        ["git", "ls-tree", "--name-only", ref, "--", "apps/desktop/scripts/"],
+        cwd=repo, check=True, timeout=60, capture_output=True, text=True, encoding="utf-8")
+    return sorted(name for name in listed.stdout.splitlines()
+                  if any(fnmatch.fnmatchcase(name, pattern) for pattern in WINDWALKER_RUNTIME_GLOBS))
 
 
 def _runtime_trees_hidden_by(exclude: tuple[str, ...]) -> tuple[str, ...]:
@@ -85,6 +100,13 @@ def snapshot(repo: Path, ref: str, destination: Path, exclude: tuple[str, ...] =
                 continue
             runtime = temp_dir / f"runtime-{index}.tar"
             _write_git_archive(repo, ref, runtime, [tree])
+            _extract_archive(runtime, destination)
+        windwalker = _windwalker_files(repo, ref, exclude)
+        if windwalker:
+            if "apps/desktop/scripts/live_hud.py" not in windwalker:
+                raise ValueError("internal Windwalker build: live_hud.py missing at " + ref)
+            runtime = temp_dir / "windwalker.tar"
+            _write_git_archive(repo, ref, runtime, windwalker)
             _extract_archive(runtime, destination)
 
 

@@ -360,7 +360,7 @@ import { notifyLauncherWindowRevealed } from './linux-launcher-ready'
 import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia-egl-fallback'
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
-import { liveHudArgs, registerLiveHud } from './live-hud-probe'
+import { liveHudArgs, liveHudRuntimeFrom, registerLiveHud } from './live-hud-probe'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { isLaunchableLocalPath } from './local-filesystem-path'
 import { localProfileIsLive } from './local-profile-liveness'
@@ -13522,7 +13522,7 @@ registerLiveHud(() => mainWindow, () => hudWindow, SOURCE_REPO_ROOT, HERMES_HOME
   return !!route && (route.profile ?? primaryProfileKey()) === 'default' &&
     primaryProfileKey() === 'default' && !primaryBackendIsRemote() &&
     (!route.connectionId || route.connectionId === LOCAL_CONNECTION_ID)
-})
+}, async () => liveHudRuntimeFrom(await resolveHermesBackend([]), fileExists))
 const hudIpc = registerHudIpc({
   isMac: IS_MAC,
   getTranslucencyState: () => translucencyState,
