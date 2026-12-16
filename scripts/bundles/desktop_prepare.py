@@ -86,6 +86,17 @@ def validate_channel_request(value: dict) -> dict:
     return deepcopy(value)
 
 
+def _internal_build(enabled: bool | None, channel: dict | None, variant: str, tag: str | None) -> bool:
+    from scripts.bundles.payload import windwalker_internal
+    from scripts.termux.deb_version import channel_for_tag
+
+    if enabled is None:
+        enabled = windwalker_internal(os.environ)
+    if enabled and (channel is not None or variant == "store" or (tag and channel_for_tag(tag) == "stable")):
+        raise ValueError("internal Windwalker builds are never stable, Store or channel releases")
+    return enabled
+
+
 @dataclass(frozen=True)
 class BuildRequest:
     source: Path
@@ -110,16 +121,11 @@ class BuildRequest:
                windwalker_internal: bool | None = None) -> BuildRequest:
         from pm.store import current_target
         from scripts.bundles.desktop import release_version
-        from scripts.bundles.payload import windwalker_internal as internal_requested
         from scripts.releases.bundle_env import validate
         from scripts.releases.commit_build import require_commit, version_at
         from scripts.termux.deb_version import channel_for_tag
 
-        if windwalker_internal is None:
-            windwalker_internal = internal_requested(os.environ)
-        if windwalker_internal and (channel_request is not None or variant == "store"
-                                    or (tag and channel_for_tag(tag) == "stable")):
-            raise ValueError("internal Windwalker builds are never stable, Store or channel releases")
+        windwalker_internal = _internal_build(windwalker_internal, channel_request, variant, tag)
 
         if channel_request is not None:
             channel_request = validate_channel_request(channel_request)
@@ -199,7 +205,10 @@ class BuildRequest:
 
     @classmethod
     def from_data(cls, data: dict) -> BuildRequest:
-        request = cls(**{**deepcopy(data), **{name: Path(data[name]) for name in ("source", "work", "cache")}})
+        fields = deepcopy(data)
+        for name in ("source", "work", "cache"):
+            fields[name] = Path(data[name])
+        request = cls(**fields)
         request.validate_channel()
         return request
 

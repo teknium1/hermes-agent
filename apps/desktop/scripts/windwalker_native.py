@@ -164,7 +164,9 @@ def _focused_win() -> Optional[dict[str, int]]:
     import ctypes as c
     from ctypes import wintypes as wt
 
-    user32 = c.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined]
+    if sys.platform != "win32":
+        return None
+    user32 = c.WinDLL("user32", use_last_error=True)
     user32.GetForegroundWindow.restype = wt.HWND
     user32.GetWindowThreadProcessId.argtypes = [wt.HWND, c.POINTER(wt.DWORD)]
     hwnd = user32.GetForegroundWindow()

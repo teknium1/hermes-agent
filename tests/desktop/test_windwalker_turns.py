@@ -9,6 +9,7 @@ from PIL import Image
 
 from apps.desktop.scripts import windwalker as W
 from datetime import UTC
+from tests.waiting import async_wait_until
 
 
 class Gate:
@@ -452,7 +453,7 @@ class Billing(Base):
         return [text for kind, text in self.events if kind == "error"]
 
     async def serve(self, opened):
-        watchdog = a.create_task(a.sleep(30))
+        watchdog = a.create_task(a.Event().wait())
         try:
             await self.s.serve(*opened, watchdog)
         finally:
@@ -491,11 +492,9 @@ class Billing(Base):
 
         with self.gateway(create):
             task = a.create_task(self.s.begin())
-            async with a.timeout(2):
-                while not self.calls:
-                    await a.sleep(0.01)
+            await async_wait_until(lambda: bool(self.calls), timeout=2)
             self.s.halt("stop")
-            await a.sleep(0.05)
+            await a.sleep(0)
             self.assertFalse(task.done())  # an in-flight create is never abandoned at once
             release.set()
             await self.serve(await task)
@@ -510,9 +509,7 @@ class Billing(Base):
             patch.object(W, "CREATE_GRACE", 0.1),
         ):
             task = a.create_task(self.s.begin())
-            async with a.timeout(2):
-                while not self.calls:
-                    await a.sleep(0.01)
+            await async_wait_until(lambda: bool(self.calls), timeout=2)
             self.s.halt("stop")
             self.assertIsNone(await a.wait_for(task, 2))
             release.set()
@@ -611,9 +608,7 @@ class Parent(Base):
         )
         reader.start()
         os.write(w, b"pause\n")
-        async with a.timeout(2):
-            while not self.s.paused:
-                await a.sleep(0.01)
+        await async_wait_until(lambda: self.s.paused, timeout=2)
         self.assertFalse(self.s.stop.is_set())
         os.close(w)
         await a.wait_for(self.s.stop.wait(), 2)
