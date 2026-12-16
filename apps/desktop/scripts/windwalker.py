@@ -1006,7 +1006,12 @@ class Session(DesktopScreen):
             fail(capture_failure())
             return False
         if shot is None:
-            fail("Hide sensitive windows before sharing your desktop.")
+            name = await a.to_thread(self.hold_name)
+            fail(
+                f"Hide or minimize {name} before sharing your desktop."
+                if name
+                else "Hide sensitive windows before sharing your desktop."
+            )
             return False
         try:
             data, image, _ = shot
