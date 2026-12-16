@@ -65,14 +65,15 @@ class DuplexAudio:
 
     def end_gap(self, keep):
         if self.gap is None:
-            return
+            return False
         stale = self.gap and time.monotonic() - self.gap[0][0] > GAP_SECONDS
         if not keep or stale or self.overflowed:
             self.close_gap()
-            return
+            return False
         # Replay waits until the new stream listens; later frames join the
         # same buffer so the stream hears one ordered utterance.
         self.replaying = True
+        return True
 
     def close_gap(self):
         self.gap = None

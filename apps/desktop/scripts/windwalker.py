@@ -376,7 +376,7 @@ class Session(DesktopScreen):
         self.stopped_at = None
         # Session-only history for a replacement stream (parent reads text()).
         self.checkpoint = Checkpoint()
-        self.turn_logged = False
+        self.pending_transcript = ""
         # One worker serves one session: start its error record clean.
         reported.clear()
 
@@ -418,7 +418,7 @@ class Session(DesktopScreen):
 
     def end_gap(self, resumed):
         # Only a resumed context may hear it; a reset discards it unheard.
-        self.duplex.end_gap(resumed and self.holdable())
+        return self.duplex.end_gap(resumed and self.holdable())
 
     async def audio(self):
         while True:
@@ -442,16 +442,16 @@ class Session(DesktopScreen):
     async def send(self, **obj):
         await self.ws.send(json.dumps(obj))
 
-    def interrupt(self):
+    def interrupt(self, *, rotating=False):
         # Invalidate queued actions immediately; reopening requires fresh speech.
-        self.checkpoint.reply = ""
+        self.checkpoint.reply = self.pending_transcript = ""
         self.epoch += 1
         self.intent_reset()
         self.turn_text = ""
         self.turn_open = False
         self.heard_at = 0.0
         self.used = True
-        self.duplex.flush(discard_input=not self.listening())
+        self.duplex.flush(discard_input=not (self.listening() or rotating and self.holdable()))
 
     def new_turn(self):
         self.epoch += 1
@@ -459,7 +459,7 @@ class Session(DesktopScreen):
         self.used = False
         self.turn_text = ""
         self.turn_open = True
-        self.turn_logged = False
+        self.pending_transcript = ""
         self.intent_reset()
         log("voice")
 
@@ -471,6 +471,7 @@ class Session(DesktopScreen):
         self.last_chunk = now
         self.turn_open = True
         self.turn_text = (self.turn_text + tx)[-2000:]
+        self.pending_transcript = (self.pending_transcript + tx)[-2000:]
         if len(re.findall(r"\w", self.turn_text)) >= 2:
             self.heard_at = now
         if re.fullmatch(
@@ -486,6 +487,7 @@ class Session(DesktopScreen):
     def pause(self, state):
         self.epoch += 1
         self.paused = state
+        self.checkpoint.reply = self.pending_transcript = ""
         self.await_speech = True
         self.used = True
         self.sent = []
@@ -625,6 +627,7 @@ class Session(DesktopScreen):
         try:
             result = await self.execute(call)
         except a.CancelledError:
+            self.answered.add(call["id"])
             raise
         if result is not None:
             await self.respond(call, result)
@@ -756,15 +759,20 @@ class Session(DesktopScreen):
                             await check_target(op, epoch)
                         if op["action"] in ("click", "double_click"):
                             await self.refresh_target(op, epoch)
-                        await self.step(op, epoch)
+                        try:
+                            await self.step(op, epoch)
+                        except (a.CancelledError, ValueError):
+                            if self.inflight is not None:
+                                self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
+                            raise
+                    n += 1
+                    self.checkpoint.actions([requested], 1)
+                    if not annotations:
+                        self.last_batch = (fp, time.monotonic())
                     self.guard(epoch)
                     self.sent.append(action_identity(requested))
-                    n += 1
                     emit("action", op.get("key") or op.get("text") or op["action"])
                     await a.sleep(0.12)
-            if not annotations:
-                self.last_batch = (fp, time.monotonic())
-            self.checkpoint.actions(steps, n)
             return {
                 "delivered": n,
                 "note": "Do not repeat completed steps. If the same speech continued with more instructions, send ONLY the remaining steps. Otherwise wait.",
@@ -803,7 +811,7 @@ class Session(DesktopScreen):
                 else type(e).__name__
             )
             log("refused", reason=reason, delivered=n)
-            self.checkpoint.actions(steps, n, refused=reason)
+            self.checkpoint.actions(steps[n:], 0, refused=reason)
             emit("action", "Action blocked · check the desktop")
             if n:
                 return {
@@ -911,9 +919,8 @@ class Session(DesktopScreen):
                 self.turn_open = False
                 # Only finalized turns: one user entry per spoken turn, even
                 # when the model completes several turns answering it.
-                said = "" if self.turn_logged else self.turn_text
-                self.turn_logged = self.turn_logged or bool(said)
-                self.checkpoint.turn(said)
+                self.checkpoint.turn(self.pending_transcript)
+                self.pending_transcript = ""
                 if (
                     not self.used
                     and self.queue.empty()

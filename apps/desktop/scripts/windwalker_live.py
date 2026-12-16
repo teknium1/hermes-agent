@@ -101,8 +101,7 @@ async def until_rotation(session, window, deadline):
     except TimeoutError:
         pass
     # Leave time to detach, but let a sentence or desktop operation finish.
-    cutoff = min(window.end - 5, deadline, session.retire_at)
-    while time.monotonic() < cutoff and (
+    while time.monotonic() < min(window.end - 5, deadline, session.retire_at) and (
         getattr(session, "approval_pending", False)
         or session.inflight
         and not session.inflight.done()
@@ -113,20 +112,27 @@ async def until_rotation(session, window, deadline):
 
 
 async def pump(session, window, deadline, log):
+    receiver = a.create_task(session.receive())
     tasks = [
-        a.create_task(fn())
-        for fn in (session.video, session.audio, session.receive, session.actions)
+        a.create_task(fn()) for fn in (session.video, session.audio, session.actions)
     ]
+    tasks.append(receiver)
     rotate = a.create_task(until_rotation(session, window, deadline))
     try:
         done, _ = await a.wait([*tasks, rotate], return_when=a.FIRST_COMPLETED)
         for task in done:
             task.result()
+        if done == {receiver} and session.go_away.is_set():
+            return not session.stop.is_set()
         if rotate not in done:
             if not session.stop.is_set():
                 raise RuntimeError("Live connection ended")
             return False
         return True
+    except websockets.ConnectionClosedOK:
+        if not session.go_away.is_set():
+            raise
+        return not session.stop.is_set()
     except websockets.ConnectionClosedError as exc:
         log("socket_lost", code=exc.rcvd.code if exc.rcvd else None)
         # Google sometimes retires a connection without GoAway. Never retry
@@ -235,7 +241,7 @@ async def open_stream(stack, session, response, log):
 
 
 def retire(session):
-    session.interrupt()
+    session.interrupt(rotating=True)
     session.await_speech = True
     session.queue = a.Queue()
     session.shots, session.recent, session.active = [], [], None
@@ -250,6 +256,7 @@ async def connected(session, ws, window, resumed, emit, log):
     native = bool(session.resume_handle)
     session.resume_handle = None
     if resumed:
+        history = ""
         if not native:
             history = session.checkpoint.text()
             if history:
@@ -261,17 +268,26 @@ async def connected(session, ws, window, resumed, emit, log):
                         "turnComplete": False,
                     }
                 )
-            emit(
-                "action",
-                "Restored recent context · repeat unfinished instructions"
-                if history
-                else "Context reset · repeat your instruction",
-            )
+        restored = bool(history)
+        session.on_shared = lambda: announce(session, native, restored, emit)
         log("reconnected", segment=window.number, handle=native)
-        emit("status", "Listening")
     await a.sleep(0.28)
-    if resumed:
-        session.end_gap(native)
+
+
+def announce(session, native, restored, emit):
+    kept = session.end_gap(native)
+    if not session.listening():
+        return
+    emit("status", "Listening")
+    if not native:
+        emit(
+            "action",
+            "Restored recent context · repeat unfinished instructions"
+            if restored
+            else "Context reset · repeat your instruction",
+        )
+    elif not kept:
+        emit("action", "Audio interrupted · repeat your instruction")
 
 
 def at_limit(window, deadline):

@@ -115,7 +115,21 @@ def parse_xprop(out):
 class DesktopScreen:
     if TYPE_CHECKING:
 
-        def interrupt(self) -> None: ...
+        paused: bool
+        epoch: int
+        stop: a.Event
+        live: bool
+        frame: int
+        recent: list
+        lock: a.Lock
+        active: Any
+        expected: Any
+        def interrupt(self, *, rotating: bool = False) -> None: ...
+        def pause(self, state: bool) -> None: ...
+        async def send(self, **obj) -> None: ...
+        def intent_heard(self, transcript: str) -> None: ...
+        def intent_reply(self, line: str) -> bool: ...
+        async def authorize(self, steps, epoch) -> None: ...
         def intent_reset(self) -> None: ...
 
     b: Any
@@ -559,8 +573,14 @@ class DesktopScreen:
             self.frame += 1
             rt.log("frame", n=self.frame)
             if not self.live:
+                if self.paused or epoch != self.epoch or self.stop.is_set():
+                    continue
                 self.live = True
                 rt.emit("ready", "Sharing entire desktop")
+                callback = getattr(self, "on_shared", None)
+                if callback:
+                    self.on_shared = None
+                    callback()
             await a.sleep(1.01)
 
     def hold_name(self):

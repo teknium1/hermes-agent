@@ -266,6 +266,21 @@ class Receive(Base):
         await self.run_receive([{"toolCall": {"functionCalls": [call("p", [LABEL])]}}])
         self.assertEqual([r["id"] for r in self.responses()], ["p"])
 
+    async def test_retirement_after_delivery_never_repeats_the_call(self):
+        self.speak()
+        delivered = a.Event()
+        self.s.show_label = lambda op: delivered.set()
+        request = call("confirmed", [LABEL])
+        task = a.create_task(self.s.handle_call(request))
+        await a.wait_for(delivered.wait(), 3)
+        task.cancel()
+        await a.gather(task, return_exceptions=True)
+        self.assertIn("completed: label", self.s.checkpoint.text())
+        self.assertIn("confirmed", self.s.answered)
+        delivered.clear()
+        await self.s.handle_call(request)
+        self.assertFalse(delivered.is_set())
+
     async def test_cancel_during_batch(self):
         self.speak()
         gate = a.Event()

@@ -65,15 +65,14 @@ class Gap(unittest.IsolatedAsyncioTestCase):
     def reconnect_gap(self):
         # What the stream loop does when a pump ends: socket gone, reset.
         self.s.live = False
-        self.s.begin_gap()
-        self.s.interrupt()
-        self.s.await_speech = True
+        W.live_transport.retire(self.s)
 
     async def test_resumed_gap_replays_once_in_order_before_live_audio(self):
         self.mic(1, 2)
         self.assertEqual(await self.pump_audio(2), [1, 2])
+        self.mic(3)
         self.reconnect_gap()
-        self.mic(3, 4, 5)
+        self.mic(4, 5)
         self.s.ws = FakeWS()  # the replacement socket
         self.s.end_gap(True)
         # Not listening until the new pump shares its first frame: hold, keep order.

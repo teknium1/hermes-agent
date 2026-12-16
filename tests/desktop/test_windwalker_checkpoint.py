@@ -66,10 +66,18 @@ def test_finalized_turns_recorded_from_live_stream_without_partials():
         assert s.checkpoint.text() == ""
         s.ws = FakeWS([{"serverContent": {"turnComplete": True}}])
         await s.receive()
+        s.ws = FakeWS([{"serverContent": {"inputTranscription": {"text": "no, stop"}, "turnComplete": True}}])
+        await s.receive()
+        s.checkpoint.heard_reply("discard partial")
+        s.pause(True)
+        s.pause(False)
+        s.checkpoint.turn("new request")
         return s
 
     s = a.run(go())
     text = s.checkpoint.text()
+    assert "user: no, stop" in text
+    assert "discard partial" not in text
     assert "user: open the settings app" in text
     assert "assistant: Opening Settings." in text
     assert "Initial goal: open the settings app" in text

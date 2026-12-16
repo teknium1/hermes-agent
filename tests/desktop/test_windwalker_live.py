@@ -92,6 +92,12 @@ class Transport(unittest.IsolatedAsyncioTestCase):
                     }
                 )
             )
+            if len(setups) == 2:
+                session.duplex.last_speech = time.monotonic()
+                await socket.send('{"goAway":{"timeLeft":"10s"}}')
+                await asyncio.wait_for(session.go_away.wait(), 3)
+                await socket.close(1000)
+                return
             if len(setups) == 3:
                 await socket.close(1011, "early retirement")
                 return
@@ -151,6 +157,9 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         session.actions_seen = []
         session.create_request = {"idem": "one", "json": {"model": "gemini-4-live"}}
         session.checkpoint.turn("Remember the blue lighthouse")
+        session.checkpoint.turn("my password is: CrabBerry", "Noted CrabBerry")
+        session.checkpoint.turn("my passphrase is clear sky near water", "sky near water")
+        session.checkpoint.turn("code is 482 913")
         attempts, requests, history = [], [], []
         now = datetime.now(UTC)
 
@@ -210,6 +219,8 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempts, [None, "gone", "gone", None])
         self.assertEqual(requests, [("POST", "", session.create_request)])
         self.assertIn("blue lighthouse", history[0])
+        for private in ("CrabBerry", "sky near water", "913"):
+            self.assertNotIn(private, history[0])
         self.assertTrue(session.await_speech)
         self.assertFalse(session.actions_seen)
 
@@ -226,8 +237,9 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         )
         await asyncio.sleep(0)
         self.assertFalse(rotation.done())
-        session.duplex.last_speech = 0
+        session.connection_update({"goAway": {"timeLeft": "0s"}})
         await asyncio.wait_for(rotation, 3)
+        self.assertLess(time.monotonic() - now, 1)
         from websockets.frames import Close
 
         for reason in (
