@@ -14,16 +14,16 @@ import { $liveHud, canUseLiveHud, connectLiveHud, stopLiveHud } from '@/store/li
 import { $widthClass } from '../redesign/breakpoints'
 import { useRailMenuCollisionPadding } from '../redesign/portal-status-menu'
 
-import { useWindwalkerLaunch, WINDWALKER, WindwalkerConsentDialog } from './live-hud-consent'
+import { useWindwalkerLaunch, WindwalkerSetupDialog } from './live-hud-consent'
+import { useLiveHudCopy } from './live-hud-copy'
 import { LiveHudPanel } from './live-hud-panel'
-
-const LABEL = 'HUD'
 
 /**
  * Rail row directly above the notifications bell — the discoverable way into
  * the regular, model-agnostic HUD. Its menu offers "Open HUD" whenever the
  * shell has a HUD, and "Hermes Windwalker" only when main exposes the native
  * liveHud bridge. Renders nothing on the web (neither exists there).
+ * Launching opens the in-app setup step; main then asks for consent natively.
  */
 export function LiveHudButton() {
   const hud = canUseHud()
@@ -36,6 +36,7 @@ export function LiveHudButton() {
   const collisionPadding = useRailMenuCollisionPadding()
   const [open, setOpen] = useState(false)
   const flow = useWindwalkerLaunch()
+  const copy = useLiveHudCopy()
 
   useEffect(() => (windwalker ? connectLiveHud() : undefined), [windwalker])
 
@@ -43,8 +44,10 @@ export function LiveHudButton() {
     return null
   }
 
+  // Starting counts as on: Stop must be reachable while it connects.
   const active = windwalker && live.phase !== 'idle'
-  const label = active ? `${WINDWALKER} is on` : LABEL
+  const LABEL = copy.hud
+  const label = active ? copy.isOn : LABEL
 
   const run = (fn: () => void) => () => {
     setOpen(false)
@@ -90,8 +93,8 @@ export function LiveHudButton() {
             >
               <Codicon name="comment-discussion" />
               <span>
-                <strong>{hudOpen ? 'Close HUD' : 'Open HUD'}</strong>
-                <small>Floating chat over any app. Uses your current model.</small>
+                <strong>{hudOpen ? copy.closeHud : copy.openHud}</strong>
+                <small>{copy.hudHint}</small>
               </span>
             </button>
           )}
@@ -104,18 +107,14 @@ export function LiveHudButton() {
             >
               <Codicon name={active ? 'debug-stop' : 'broadcast'} />
               <span>
-                <strong>{active ? `Stop ${WINDWALKER}` : WINDWALKER}</strong>
-                <small>
-                  {active
-                    ? 'Ends the session and returns to the normal HUD.'
-                    : 'Control your desktop by voice. Uses Gemini Live and Nous credits.'}
-                </small>
+                <strong>{active ? copy.stopName : copy.name}</strong>
+                <small>{active ? copy.stopHint : copy.menuHint}</small>
               </span>
             </button>
           )}
         </PopoverContent>
       </Popover>
-      {windwalker && <WindwalkerConsentDialog flow={flow} />}
+      {windwalker && <WindwalkerSetupDialog flow={flow} />}
       {/* No HUD shell to host the strip: the main window hosts it. */}
       {windwalker && !hud && <LiveHudPanel host="main" />}
     </>

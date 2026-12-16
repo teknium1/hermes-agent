@@ -1,31 +1,10 @@
-/* Hermes Windwalker: rail menu, consent, launcher chip and live strip in the HUD. */
-
-.live-hud-consent {
-  display: grid;
-  gap: 0.5rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 0.8125rem;
-  line-height: 1.4;
-}
-
-.live-hud-consent li {
-  display: flex;
-  gap: 0.5rem;
-  align-items: flex-start;
-}
-
-.live-hud-consent .codicon {
-  flex: none;
-  margin-top: 0.125rem;
-  opacity: 0.7;
-}
+/* Hermes Windwalker: rail menu, setup step, launcher chip and live strip in the HUD. */
 
 [data-nav-spot='live-hud'] [data-tone='live'] {
   background: var(--color-destructive, #e5484d);
 }
 
+/* ── live strip (base: main-window host) ───────────────────────────────── */
 .live-hud-panel {
   position: relative;
   z-index: 5;
@@ -43,6 +22,14 @@
   line-height: 1.35;
   pointer-events: auto;
   animation: live-hud-in 180ms ease-out;
+}
+
+.live-hud-panel[data-live-host='main'] {
+  position: fixed;
+  z-index: 50;
+  right: 1rem;
+  bottom: 1rem;
+  width: min(28rem, calc(100vw - 2rem));
 }
 
 .live-hud-row {
@@ -64,7 +51,8 @@
   animation: live-hud-pulse 1.6s ease-in-out infinite;
 }
 
-[data-live-phase='starting'] .live-hud-dot {
+[data-live-phase='starting'] .live-hud-dot,
+[data-live-phase='stopping'] .live-hud-dot {
   background: #d29922;
   animation: live-hud-pulse 0.9s ease-in-out infinite;
 }
@@ -85,10 +73,7 @@
 .live-hud-status {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
   opacity: 0.65;
-  text-overflow: ellipsis;
-  white-space: normal;
   overflow-wrap: anywhere;
 }
 
@@ -122,8 +107,38 @@
   opacity: 1;
 }
 
+.live-hud-btn:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
 .live-hud-btn[data-tone='stop']:hover {
   color: #e5484d;
+}
+
+.live-hud-btn.live-hud-btn-text {
+  width: auto;
+  display: inline-flex;
+  gap: 0.25rem;
+  padding: 0 0.5rem;
+}
+
+.live-hud-billing {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+
+.live-hud-paused {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, #d29922 18%, transparent);
+  color: #f0c36b;
+  font-weight: 600;
 }
 
 .live-hud-transcript {
@@ -148,6 +163,273 @@
   font-size: 0.6875rem;
   opacity: 0.8;
   animation: live-hud-flash 900ms ease-out;
+}
+
+/* ── live strip inside the HUD window: full-width overlay over the glass ── */
+[data-hud-shell]:has(.live-hud-panel) > :is([data-hud-glass], .absolute.inset-0) {
+  display: none !important;
+}
+
+[data-hud-shell] .live-hud-panel {
+  position: absolute;
+  bottom: 44px;
+  left: 6px;
+  right: 6px;
+  margin: 0;
+  padding: 15px 21px;
+  gap: 10px;
+  border-color: #ffffff2e;
+  border-radius: 22px;
+  background: rgba(19, 24, 36, 0.97);
+  box-shadow: 0 10px 28px #070c1566;
+  color: #f3f5fe;
+  font-size: 15px;
+}
+
+[data-hud-shell] .live-hud-transcript {
+  font-size: 20px;
+  line-height: 1.4;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+}
+
+[data-hud-shell] .live-hud-action {
+  font-size: 17px;
+  color: #92f6d0;
+  font-weight: 600;
+  letter-spacing: 2px;
+}
+
+[data-hud-shell] .live-hud-billing,
+[data-hud-shell] .live-hud-paused {
+  font-size: 13px;
+}
+
+[data-hud-shell] .live-hud-controls {
+  gap: 8px;
+}
+
+[data-hud-shell] .live-hud-btn {
+  width: 34px;
+  height: 32px;
+  background: #ffffff14;
+  opacity: 1;
+}
+
+[data-hud-shell] .live-hud-btn.live-hud-btn-text {
+  width: auto;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+[data-hud-shell] .live-hud-btn[data-tone='stop'] {
+  color: #ffa3ad;
+  background: #f455631e;
+}
+
+/* ── rail menu ─────────────────────────────────────────────────────────── */
+.live-hud-menu {
+  display: grid;
+  gap: 2px;
+  padding: 4px;
+  min-width: 16rem;
+  max-width: 20rem;
+}
+
+.live-hud-menu-item {
+  display: flex;
+  gap: 0.625rem;
+  align-items: flex-start;
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  border-radius: 0.375rem;
+  text-align: left;
+  color: inherit;
+}
+
+.live-hud-menu-item:hover,
+.live-hud-menu-item:focus-visible {
+  background: var(--chrome-action-hover, color-mix(in srgb, currentColor 10%, transparent));
+}
+
+.live-hud-menu-item > .codicon {
+  flex: none;
+  margin-top: 0.125rem;
+}
+
+.live-hud-menu-item > span {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.live-hud-menu-item strong {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.live-hud-menu-item small {
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  opacity: 0.65;
+}
+
+/* ── setup step (dialog body and HUD card) ─────────────────────────────── */
+.windwalker-setup {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.windwalker-disclosure {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.windwalker-disclosure li,
+.windwalker-next {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+
+.windwalker-disclosure li > span,
+.windwalker-next > span {
+  min-width: 0;
+}
+
+.windwalker-disclosure .codicon,
+.windwalker-next .codicon {
+  flex: none;
+  margin-top: 0.125rem;
+  opacity: 0.7;
+}
+
+.windwalker-next {
+  margin: 0;
+  font-size: 0.75rem;
+  opacity: 0.75;
+}
+
+.windwalker-speak {
+  display: flex;
+  gap: 0.625rem;
+  align-items: flex-start;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 0.5rem;
+  cursor: pointer;
+  font-size: 0.8125rem;
+}
+
+.windwalker-speak [role='checkbox'] {
+  flex: none;
+  margin-top: 0.125rem;
+  border: 1px solid currentColor;
+}
+
+.windwalker-speak > span {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.windwalker-speak-hint {
+  font-size: 0.75rem;
+  opacity: 0.65;
+}
+
+/* Compact HUD card: title / scrolling body / actions — three rows, three children. */
+[data-hud-shell] .windwalker-setup-card {
+  top: 6px;
+  bottom: 6px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  align-content: stretch;
+  gap: 7px;
+  padding: 12px 18px;
+  overflow: hidden;
+}
+
+.windwalker-setup-title {
+  font-size: 16px;
+}
+
+.windwalker-setup-card .windwalker-setup {
+  align-content: start;
+  gap: 7px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.windwalker-setup-card .windwalker-disclosure {
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+.windwalker-setup-card .windwalker-speak {
+  align-items: center;
+  padding: 5px 8px;
+  font-size: 13px;
+}
+
+.windwalker-setup-card .windwalker-speak [role='checkbox'] {
+  margin-top: 0;
+}
+
+.windwalker-setup-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.windwalker-setup-card [data-windwalker-cancel] {
+  border: 1px solid #72809b;
+  background: #354057;
+  color: #fff;
+}
+
+.windwalker-setup-card [data-windwalker-cancel]:hover {
+  background: #465574;
+}
+
+/* ── HUD launcher chip (idle): small, out of the transcript's way ──────── */
+.windwalker-launcher {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  gap: 0.375rem;
+  align-items: center;
+  padding: 0.1875rem 0.5rem;
+  border: 1px solid #ffffff2e;
+  border-radius: 999px;
+  background: rgba(19, 24, 36, 0.82);
+  color: #f3f5fe;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  pointer-events: auto;
+  opacity: 0.94;
+  transition: opacity 120ms;
+}
+
+.windwalker-launcher:hover,
+.windwalker-launcher:focus-visible {
+  opacity: 1;
+}
+
+@media (max-width: 680px) {
+  .windwalker-launcher {
+    padding: 4px;
+  }
+
+  .windwalker-launcher > span:not(.codicon) {
+    display: none;
+  }
 }
 
 @keyframes live-hud-in {
@@ -175,241 +457,5 @@
   .live-hud-dot,
   .live-hud-action {
     animation: none !important;
-  }
-}
-[data-hud-shell]:has(.live-hud-panel) > :is([data-hud-glass], .absolute.inset-0) {
-  display: none !important;
-}
-[data-hud-shell] .live-hud-panel {
-  position: absolute;
-  bottom: 44px;
-  left: 6px;
-  right: 6px;
-  background: rgba(19, 24, 36, 0.97);
-  color: #f3f5fe;
-  border-radius: 22px;
-  padding: 15px 21px;
-  gap: 10px;
-  font-size: 15px;
-  border-color: #ffffff2e;
-  box-shadow: 0 10px 28px #070c1566;
-  pointer-events: auto;
-}
-.live-hud-panel .live-hud-transcript {
-  font-size: 20px;
-  line-height: 1.4;
-  font-weight: 500;
-  letter-spacing: -0.025em;
-}
-.live-hud-panel .live-hud-action {
-  font-size: 17px;
-  color: #92f6d0;
-  font-weight: 600;
-  letter-spacing: 2px;
-}
-.live-hud-panel .live-hud-btn {
-  width: 34px;
-  height: 32px;
-  background: #ffffff14;
-  pointer-events: auto;
-  opacity: 1;
-}
-.live-hud-panel .live-hud-controls {
-  gap: 8px;
-}
-.live-hud-panel .live-hud-btn[data-tone='stop'] {
-  color: #ffa3ad;
-  background: #f455631e;
-}
-
-/* ── rail menu ─────────────────────────────────────────────────────────── */
-.live-hud-menu {
-  display: grid;
-  gap: 2px;
-  padding: 4px;
-  min-width: 16rem;
-  max-width: 20rem;
-}
-.live-hud-menu-item {
-  display: flex;
-  gap: 0.625rem;
-  align-items: flex-start;
-  width: 100%;
-  padding: 0.5rem 0.625rem;
-  border-radius: 0.375rem;
-  text-align: left;
-  color: inherit;
-}
-.live-hud-menu-item:hover,
-.live-hud-menu-item:focus-visible {
-  background: var(--chrome-action-hover, color-mix(in srgb, currentColor 10%, transparent));
-}
-.live-hud-menu-item > .codicon {
-  flex: none;
-  margin-top: 0.125rem;
-}
-.live-hud-menu-item > span {
-  display: grid;
-  gap: 0.125rem;
-  min-width: 0;
-}
-.live-hud-menu-item strong {
-  font-size: 0.8125rem;
-  font-weight: 600;
-}
-.live-hud-menu-item small {
-  font-size: 0.6875rem;
-  line-height: 1.35;
-  opacity: 0.65;
-}
-
-/* ── consent ───────────────────────────────────────────────────────────── */
-.windwalker-consent {
-  display: grid;
-  gap: 0.75rem;
-}
-.live-hud-consent li > span {
-  min-width: 0;
-}
-.windwalker-speak {
-  display: flex;
-  gap: 0.625rem;
-  align-items: flex-start;
-  padding: 0.5rem 0.625rem;
-  border-radius: 0.5rem;
-  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  cursor: pointer;
-  font-size: 0.8125rem;
-}
-.windwalker-speak [data-slot='checkbox'] {
-  margin-top: 0.125rem;
-}
-.windwalker-speak > span {
-  display: grid;
-  gap: 0.125rem;
-}
-.windwalker-speak-hint {
-  font-size: 0.75rem;
-  opacity: 0.65;
-}
-[data-hud-shell] .windwalker-consent-card {
-  top: 6px;
-  bottom: 6px;
-  overflow-y: auto;
-  align-content: start;
-}
-.windwalker-consent-title {
-  font-size: 16px;
-}
-.windwalker-consent-card .live-hud-consent {
-  font-size: 13px;
-}
-.windwalker-consent-card .windwalker-speak {
-  font-size: 13px;
-}
-.windwalker-consent-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-/* ── HUD launcher chip (idle): small, out of the transcript's way ──────── */
-.windwalker-launcher {
-  position: relative;
-  flex: none;
-  display: inline-flex;
-  gap: 0.375rem;
-  align-items: center;
-  padding: 0.1875rem 0.5rem;
-  border-radius: 999px;
-  border: 1px solid #ffffff2e;
-  background: rgba(19, 24, 36, 0.82);
-  color: #f3f5fe;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  pointer-events: auto;
-  opacity: 0.94;
-  transition: opacity 120ms;
-}
-.windwalker-launcher:hover,
-.windwalker-launcher:focus-visible {
-  opacity: 1;
-}
-
-/* ── strip extras ──────────────────────────────────────────────────────── */
-.live-hud-panel .live-hud-btn.live-hud-btn-text {
-  width: auto;
-  display: inline-flex;
-  gap: 6px;
-  padding: 0 10px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.live-hud-btn.live-hud-btn-text {
-  width: auto;
-  display: inline-flex;
-  gap: 0.25rem;
-  padding: 0 0.5rem;
-}
-.live-hud-panel[data-live-host='main'] {
-  position: fixed;
-  z-index: 50;
-  right: 1rem;
-  bottom: 1rem;
-  width: min(28rem, calc(100vw - 2rem));
-}
-[data-hud-shell] .windwalker-consent-card {
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
-  padding: 12px 18px;
-  gap: 7px;
-  margin: 0;
-  overflow: hidden;
-}
-.windwalker-consent-card [data-windwalker-cancel] {
-  background: #354057;
-  color: #fff;
-  border: 1px solid #72809b;
-}
-.windwalker-consent-card [data-windwalker-cancel]:hover {
-  background: #465574;
-}
-.windwalker-consent-card .windwalker-consent {
-  overflow-y: auto;
-  gap: 7px;
-}
-.windwalker-consent-card .live-hud-consent {
-  gap: 4px;
-  line-height: 1.25;
-}
-.windwalker-consent-card label:has(select) {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 10px;
-}
-.windwalker-consent-card select {
-  min-width: 0;
-  flex: 1;
-  color: #f5f5ff;
-  background: #252c3a;
-}
-.windwalker-consent-card .windwalker-speak {
-  padding: 5px 8px;
-  align-items: center;
-}
-.windwalker-consent-card .windwalker-speak > span {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.windwalker-speak [role='checkbox'] {
-  border: 1px solid currentColor;
-}
-@media (max-width: 680px) {
-  .windwalker-launcher > span:not(.codicon) {
-    display: none;
-  }
-  .windwalker-launcher {
-    padding: 4px;
   }
 }

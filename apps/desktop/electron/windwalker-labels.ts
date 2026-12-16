@@ -1,5 +1,30 @@
 import { BrowserWindow, screen } from 'electron'
 
+type Rect = { x: number; y: number; width: number; height: number }
+
+// Worker coordinates are 0..1000 over the captured virtual desktop. Electron's display
+// bounds are DIP; on X11 one global scale factor applies, so mapping over the DIP union
+// is exact. Result is always inside a real display (gaps snap to the nearest one).
+export function labelPoint(x: number, y: number, displays: Rect[]) {
+  const left = Math.min(...displays.map(d => d.x))
+  const top = Math.min(...displays.map(d => d.y))
+  const right = Math.max(...displays.map(d => d.x + d.width))
+  const bottom = Math.max(...displays.map(d => d.y + d.height))
+  const px = left + Math.round((x * (right - left - 1)) / 1000)
+  const py = top + Math.round((y * (bottom - top - 1)) / 1000)
+  const inside = displays.find(d => px >= d.x && px < d.x + d.width && py >= d.y && py < d.y + d.height)
+  if (inside) {
+    return { x: px, y: py }
+  }
+  const dist = (d: Rect) =>
+    Math.hypot(Math.max(d.x - px, 0, px - (d.x + d.width - 1)), Math.max(d.y - py, 0, py - (d.y + d.height - 1)))
+  const d = displays.reduce((a, b) => (dist(b) < dist(a) ? b : a))
+  return {
+    x: Math.min(d.x + d.width - 1, Math.max(d.x, px)),
+    y: Math.min(d.y + d.height - 1, Math.max(d.y, py))
+  }
+}
+
 // A label is never a Hermes renderer. No preload, permissions, scripts, links or focus.
 export function windwalkerLabels() {
   const labels = new Map<BrowserWindow, ReturnType<typeof setTimeout>>()
@@ -31,10 +56,10 @@ export function windwalkerLabels() {
       return
     }
     const displays = screen.getAllDisplays().map(d => d.bounds)
-    const left = Math.min(...displays.map(d => d.x))
-    const top = Math.min(...displays.map(d => d.y))
-    const px = left + Math.round((x * (Math.max(...displays.map(d => d.x + d.width)) - left - 1)) / 1000)
-    const py = top + Math.round((y * (Math.max(...displays.map(d => d.y + d.height)) - top - 1)) / 1000)
+    if (!displays.length) {
+      return
+    }
+    const { x: px, y: py } = labelPoint(x, y, displays)
     const b = screen.getDisplayNearestPoint({ x: px, y: py }).bounds
     const width = Math.min(b.width, 352)
     const height = Math.min(b.height, 172)
@@ -57,8 +82,23 @@ export function windwalkerLabels() {
       skipTaskbar: true,
       hasShadow: false,
       alwaysOnTop: true,
-      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false }
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      closable: false,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        javascript: false,
+        devTools: false,
+        spellcheck: false,
+        partition: 'windwalker-labels' // in-memory; never the app session
+      }
     })
+    win.webContents.session.setPermissionRequestHandler((_wc, _p, cb) => cb(false))
+    win.webContents.session.setPermissionCheckHandler(() => false)
+    win.webContents.on('will-navigate', e => e.preventDefault())
     win.setIgnoreMouseEvents(true)
     win.setAlwaysOnTop(true, 'floating')
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

@@ -1,0 +1,474 @@
+"""Portable (macOS / Windows) desktop backend for Windwalker via the shared TryCUA driver.
+
+``NativeScreen(DesktopScreen)`` overrides only the X11-specific primitives of
+``windwalker_screen.DesktopScreen`` (window model, ``current``, ``grab``, ``private_frame``, ``settle``,
+``focus``, ``click``, ``act``); frame freshness, label masking, ``changed``, ``validate``, ``guard`` and
+``video`` stay shared. Host contract is DesktopScreen's: self.b (started TryCUA backend), self.lock,
+self.paused, self.epoch, self.stop, self.recent, self.active, self.expected, self.frame, self.live,
+self.send(), self.pause(), optional self.approval_pending. Windows are dicts from TryCUA
+``list_windows`` (app_name, pid, window_id, title, z_index, off_screen), not wmctrl rows.
+
+Nothing here enables the path; launch must call ``preflight()`` and refuse when ``supported`` is False.
+windwalker / tools.computer_use are imported lazily (no cycles, no import-time side effects).
+
+Deliberate limits (reported by ``preflight`` as gaps):
+- TryCUA ``list_windows`` carries no window rectangles, so coordinates cannot be hit-tested against
+  windows. Clicks are resolved to exactly one accessibility element of the focused window; a click
+  that hits zero or several unrelated elements is refused instead of guessed.
+- Sensitive windows (credential / security prompts, password managers) cannot be redacted without
+  rectangles, so sharing pauses while one is on screen.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import os
+import re
+import sys
+import time
+from typing import Any, Optional
+
+from .windwalker_screen import DesktopScreen
+
+# Interaction is refused on these (terminals, shells, the HUD itself, OS security surfaces).
+PROTECTED = re.compile(
+    r"terminal|xterm|konsole|iterm|warp|alacritty|kitty|wezterm|powershell|pwsh|cmd\.exe|"
+    r"command prompt|windowsterminal|conhost|password|passwort|polkit|authentication|keyring|"
+    r"pinentry|sudo|keychain|1password|bitwarden|lastpass|dashlane|keepass|securityagent|"
+    r"coreautha|loginwindow|consent\.exe|credentialuibroker|logonui|user account control|"
+    r"windows security|system settings|system preferences|hermes",
+    re.IGNORECASE,
+)
+# Frames are not shared while one of these is visible anywhere on screen.
+SENSITIVE = re.compile(
+    r"password|passwort|keychain|1password|bitwarden|lastpass|dashlane|keepass|securityagent|"
+    r"coreautha|credentialuibroker|consent\.exe|logonui|user account control|windows security|"
+    r"pinentry|authentication|sign in to|two-factor|2fa|one-time code",
+    re.IGNORECASE,
+)
+
+# Windwalker's key vocabulary -> TryCUA combo per platform. Unknown keys are refused.
+_BASE_KEYS = {
+    "ctrl+shift+z": "ctrl+shift+z",
+    "ctrl+l": "ctrl+l",
+    "ctrl+Page_Down": "ctrl+pagedown",
+    "ctrl+Page_Up": "ctrl+pageup",
+    "ctrl+c": "ctrl+c",
+    "ctrl+v": "ctrl+v",
+    "ctrl+n": "ctrl+n",
+    "ctrl+o": "ctrl+o",
+    "ctrl+t": "ctrl+t",
+    "ctrl+a": "ctrl+a",
+    "ctrl+f": "ctrl+f",
+    "ctrl+s": "ctrl+s",
+    "ctrl+z": "ctrl+z",
+    "ctrl+y": "ctrl+y",
+    "ctrl+home": "ctrl+home",
+    "ctrl+end": "ctrl+end",
+    "ctrl+b": "ctrl+b",
+    "ctrl+i": "ctrl+i",
+    "ctrl+plus": "ctrl+plus",
+    "ctrl+minus": "ctrl+minus",
+    "ctrl+0": "ctrl+0",
+    "escape": "escape",
+    "return": "return",
+    "tab": "tab",
+    "space": "space",
+    "backspace": "backspace",
+    "home": "home",
+    "end": "end",
+    "left": "left",
+    "right": "right",
+    "up": "up",
+    "down": "down",
+    "pageup": "pageup",
+    "pagedown": "pagedown",
+    "f2": "f2",
+    "f3": "f3",
+}
+_MAC_OVERRIDES = {
+    "ctrl+y": "cmd+shift+z",  # macOS redo
+    "ctrl+Page_Down": "ctrl+tab",  # next tab (Safari/Chrome/Finder)
+    "ctrl+Page_Up": "ctrl+shift+tab",
+    "ctrl+home": "cmd+up",
+    "ctrl+end": "cmd+down",
+    "home": "cmd+left",  # line start in text fields
+    "end": "cmd+right",
+    "backspace": "delete",  # macOS names the backspace key Delete
+}
+
+
+def translate_key(key: str, platform: Optional[str] = None) -> str:
+    platform = platform or sys.platform
+    if key not in _BASE_KEYS:
+        raise ValueError("Unsupported key")
+    if platform == "darwin":
+        if key in _MAC_OVERRIDES:
+            return _MAC_OVERRIDES[key]
+        combo = _BASE_KEYS[key]
+        return "cmd+" + combo[5:] if combo.startswith("ctrl+") else combo
+    return _BASE_KEYS[key]
+
+
+def _owner_pid() -> Optional[int]:
+    try:
+        return int(os.environ["HUD_OWNER_PID"])
+    except (KeyError, ValueError):
+        return None
+
+
+def _text(w: dict[str, Any]) -> str:
+    return f"{w.get('app_name', '')} {w.get('title', '')}"
+
+
+def is_protected(w: dict[str, Any], owner: Optional[int] = None) -> bool:
+    owner = _owner_pid() if owner is None else owner
+    return (owner is not None and w.get("pid") == owner) or bool(
+        PROTECTED.search(_text(w))
+    )
+
+
+def is_sensitive(w: dict[str, Any]) -> bool:
+    return not w.get("off_screen") and bool(SENSITIVE.search(_text(w)))
+
+
+def _size_from(out: dict[str, Any]) -> Optional[tuple[int, int]]:
+    for src in (out.get("structuredContent"), out.get("data"), out):
+        if isinstance(src, dict):
+            w, h = (
+                src.get("width", src.get("screen_width")),
+                src.get("height", src.get("screen_height")),
+            )
+            if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+                return w, h
+        if isinstance(src, str) and (
+            m := re.search(r"(\d{3,5})\s*[x×,]\s*(\d{3,5})", src)
+        ):
+            return int(m.group(1)), int(m.group(2))
+    return None
+
+
+def preflight(
+    backend: Any,
+    platform: Optional[str] = None,
+    env: Optional[dict[str, str]] = None,
+    status: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Exact capabilities and gaps of the native lane on this host. ``supported`` False means: do not launch.
+
+    ``status`` is ``tools.computer_use.permissions.computer_use_status()`` output (looked up when None on macOS).
+    """
+    platform = platform or sys.platform
+    env = dict(os.environ if env is None else env)
+    session = getattr(backend, "_session", None)
+
+    def has(name):
+        return bool(session and session._has_tool(name))
+
+    discovered = bool(session and getattr(session, "capabilities_discovered", False))
+
+    def fg(tool):
+        return bool(session and session.supports_input_property(tool, "delivery_mode"))
+
+    caps = {
+        "platform": platform,
+        "tools_discovered": discovered,
+        "full_screen_capture": has("get_desktop_state"),
+        "window_list": has("list_windows"),
+        "window_rects": False,  # list_windows exposes no geometry
+        "element_click": has("click") and has("get_window_state"),
+        "coordinate_click": False,  # disabled by design: no window rects to protect against
+        "focus": has("bring_to_front"),
+        "foreground_type": fg("type_text"),
+        "foreground_key": fg("press_key") or fg("hotkey") or fg("key"),
+        "foreground_scroll": fg("scroll"),
+        "screen_size": has("get_screen_size"),
+        "privacy_redaction": False,  # pauses instead
+    }
+    gaps = [
+        "No window rectangles from TryCUA: clicks resolve to one accessibility element in the focused window; "
+        "raw coordinate clicks and clicks into unfocused windows are refused.",
+        "Sensitive windows cannot be redacted; desktop sharing pauses while one is visible.",
+        "Element bounds are assumed to be in get_screen_size coordinates; needs per-OS host QA (HiDPI, multi-monitor).",
+        "Only the primary display is captured.",
+    ]
+    reason = None
+    if platform == "darwin":
+        if status is None:
+            from tools.computer_use.permissions import computer_use_status
+
+            status = computer_use_status()
+        caps["accessibility"] = status.get("accessibility")
+        caps["screen_recording"] = status.get("screen_recording")
+        if status.get("ready") is not True:
+            reason = "macOS Accessibility and Screen Recording grants are required"
+    elif platform == "win32":
+        if status is not None and status.get("ready") is False:
+            reason = "cua-driver doctor reports the driver is not ready"
+        gaps.append(
+            "Elevated (admin) windows and UAC secure desktop are unreachable from a normal-integrity driver."
+        )
+    elif platform.startswith("linux"):
+        wayland = env.get("WAYLAND_DISPLAY") and (
+            env.get("XDG_SESSION_TYPE") == "wayland" or not env.get("DISPLAY")
+        )
+        if not wayland:
+            reason = "X11 sessions use the X11 DesktopScreen backend"
+        elif (
+            env.get("CUA_DRIVER_RS_ENABLE_WAYLAND") != "1"
+            or not caps["full_screen_capture"]
+        ):
+            reason = "native Wayland needs TryCUA compositor capture (computer_use.native_wayland + get_desktop_state)"
+        else:
+            gaps.append(
+                "Native Wayland focus/stacking is compositor-defined; frontmost window may be unknown."
+            )
+    else:
+        reason = f"unsupported platform {platform}"
+    if reason is None:
+        missing = [
+            k
+            for k in (
+                "full_screen_capture",
+                "window_list",
+                "element_click",
+                "focus",
+                "screen_size",
+                "foreground_type",
+                "foreground_key",
+                "foreground_scroll",
+            )
+            if not caps[k]
+        ]
+        if not discovered:
+            reason = "cua-driver tool list unavailable"
+        elif missing:
+            reason = "cua-driver lacks: " + ", ".join(missing)
+    return {
+        "supported": reason is None,
+        "reason": reason,
+        "capabilities": caps,
+        "gaps": gaps,
+    }
+
+
+class NativeScreen(DesktopScreen):
+    """macOS/Windows (and opted-in native Wayland) overrides of DesktopScreen's X11 primitives."""
+
+    native_size: Optional[tuple[int, int]] = (
+        None  # logical desktop size == element-bounds space
+    )
+
+    # ----- window model ---------------------------------------------------
+    def windows(self) -> list[dict[str, Any]]:
+        return list(self.b.list_windows())
+
+    def visible(self) -> list[dict[str, Any]]:
+        """On-screen windows, frontmost first (TryCUA sorts by z_index descending)."""
+        return [w for w in self.windows() if not w.get("off_screen")]
+
+    def blocked(self, w: dict[str, Any]) -> bool:
+        return bool(
+            str(w.get("pid")) == self.owner()
+            or not w.get("pid")
+            or not str(w.get("title", "")).strip()
+            or is_protected(w, int(self.owner()))
+            or SENSITIVE.search(_text(w))
+        )
+
+    def sensitive(self, w: dict[str, Any]) -> bool:
+        return bool(
+            SENSITIVE.search(_text(w))
+            or (str(w.get("pid")) != self.owner() and PROTECTED.search(_text(w)))
+        )
+
+    def target(self, x, y):
+        raise ValueError(
+            "Window geometry unavailable"
+        )  # TryCUA exposes no window rects; see click()
+
+    def frontmost(self) -> dict[str, Any]:
+        from tools.computer_use.cua_backend_capture import _is_cua_driver_self_window
+
+        rows = [w for w in self.visible() if not _is_cua_driver_self_window(w)]
+        if not rows:
+            raise ValueError("No window")
+        if len(rows) > 1 and rows[1].get("z_index") == rows[0].get("z_index"):
+            raise ValueError(
+                "Frontmost window unknown"
+            )  # no stacking information: never guess
+        return rows[0]
+
+    def current(self) -> tuple[int, int]:
+        row = self.frontmost()
+        if self.blocked(row):
+            raise ValueError("Protected window")
+        return int(row["window_id"]), int(row["pid"])
+
+    def accept_active(self, wid: int) -> None:
+        """No transient-for on TryCUA: accept only the expected window or a same-pid window of it."""
+        exp = (
+            int(self.expected)
+            if str(getattr(self, "expected", "") or "").isdigit()
+            else None
+        )
+        if exp is None:
+            raise ValueError("No expected window")
+        if wid in (exp, getattr(self, "expected_parent", None)):
+            return
+        rows = {int(w["window_id"]): w for w in self.visible()}
+        if wid in rows and exp in rows and rows[wid]["pid"] == rows[exp]["pid"]:
+            return  # same-app dialog/sheet
+        raise ValueError("Focus changed before input")
+
+    # ----- frames ---------------------------------------------------------
+    def screen_size(self) -> tuple[int, int]:
+        size = _size_from(self.b.call_tool("get_screen_size", {}, timeout=5.0))
+        if not size:
+            raise ValueError("Screen size unavailable")
+        return size
+
+    def grab(self) -> str:
+        from PIL import Image
+
+        c = self.b.capture(mode="vision", app="screen")
+        if not c.png_b64:
+            raise ValueError("Capture unavailable")
+        im = Image.open(io.BytesIO(base64.b64decode(c.png_b64))).convert("RGB")
+        logical = self.screen_size()
+        if self.native_size is not None and logical != self.native_size:
+            raise ValueError("Display changed")
+        # HiDPI screenshots are allowed, but must keep the logical aspect ratio (else another display / layout).
+        if abs(im.size[0] * logical[1] - im.size[1] * logical[0]) > 2 * max(logical):
+            raise ValueError("Display changed")
+        self.native_size, self.size = logical, im.size
+        im.thumbnail((1600, 1000))
+        self.last = im.copy()
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=90)
+        return base64.b64encode(buf.getvalue()).decode()
+
+    def private_frame(self):
+        if self.sensitive_visible():
+            return None
+        data = self.grab()
+        image, active = self.last, str(self.current()[0])
+        if self.sensitive_visible():
+            return None
+        return data, image, active
+
+    # ----- input ----------------------------------------------------------
+    def settle(self, wid, timeout=1.0, need=2):
+        end, hits = time.monotonic() + timeout, 0
+        while time.monotonic() < end:
+            try:
+                hits = hits + 1 if self.frontmost()["window_id"] == wid else 0
+            except ValueError:
+                hits = 0
+            if hits >= need:
+                return
+            time.sleep(0.05)
+        raise ValueError("Focus unavailable")
+
+    def focus(self, op, epoch):
+        want = op["text"].strip().casefold()
+        rows = [
+            w
+            for w in self.visible()
+            if want in str(w.get("title", "")).casefold() and not self.blocked(w)
+        ]
+        exact = [w for w in rows if str(w.get("title", "")).strip().casefold() == want]
+        matches = exact if len(exact) == 1 else rows
+        if len(matches) != 1:
+            raise ValueError("Ambiguous window")
+        wid, pid = int(matches[0]["window_id"]), int(matches[0]["pid"])
+        self.guard(epoch)
+        self.mark()
+        r = self.b.bring_to_front(pid=pid, window_id=wid)
+        if not getattr(r, "ok", False):
+            raise ValueError("Focus unavailable")
+        self.settle(wid)
+        if self.current()[0] != wid:
+            raise ValueError("Focus unavailable")
+        return wid
+
+    def native_point(self, op) -> tuple[int, int]:
+        if not self.native_size:
+            raise ValueError("No current frame")
+        from .windwalker_screen import number
+
+        w, h = self.native_size
+        return min(w - 1, number(op["x"]) * w // 1000), min(
+            h - 1, number(op["y"]) * h // 1000
+        )
+
+    @staticmethod
+    def hit(elements, x: int, y: int):
+        """The single element under (x, y): innermost of a strictly nested chain; otherwise refuse."""
+
+        def inside(e):
+            ex, ey, ew, eh = e.bounds
+            return ew > 0 and eh > 0 and ex <= x < ex + ew and ey <= y < ey + eh
+
+        def contains(outer, inner):
+            ox, oy, ow, oh = outer.bounds
+            ix, iy, iw, ih = inner.bounds
+            return ox <= ix and oy <= iy and ix + iw <= ox + ow and iy + ih <= oy + oh
+
+        hits = sorted(
+            (e for e in elements if inside(e)), key=lambda e: e.bounds[2] * e.bounds[3]
+        )
+        if not hits:
+            raise ValueError("No target")
+        if len(hits) > 1 and hits[0].bounds == hits[1].bounds:
+            raise ValueError("Ambiguous target")
+        if not all(contains(outer, hits[0]) for outer in hits[1:]):
+            raise ValueError("Ambiguous target")
+        return hits[0]
+
+    def click(self, op, epoch, name):
+        """Clicks land only on one accessibility element of the focused, expected window."""
+        self.fresh()
+        self.grab()
+        if self.changed(op):
+            raise ValueError("Target changed")
+        wid, pid = self.current()
+        self.accept_active(wid)
+        cap = self.b.capture(mode="som", pid=pid, window_id=wid)
+        element = self.hit(cap.elements, *self.native_point(op))
+        if (element.window_id and element.window_id != wid) or (
+            element.pid and element.pid != pid
+        ):
+            raise ValueError("Protected control")
+        self.guard(epoch)
+        if self.current() != (wid, pid):
+            raise ValueError("Focus changed")
+        self.mark()
+        r = self.b.click(
+            element=element.index,
+            click_count=2 if name == "double_click" else 1,
+            delivery_mode="foreground",
+        )
+        if not getattr(r, "ok", False):
+            raise ValueError("Input unavailable")
+        time.sleep(0.08)
+        return self.current()[
+            0
+        ]  # a click that raised a protected surface stops the batch
+
+    def act(self, op, epoch):
+        """DesktopScreen.act with platform key translation; focus/click use the native overrides."""
+        if isinstance(op, dict) and op.get("action") == "key":
+            self.validate(op)
+            op = {**op, "key": translate_key(op["key"])}
+            self._translated = True
+        try:
+            return super().act(op, epoch)
+        finally:
+            self._translated = False
+
+    def validate(self, op):
+        if getattr(self, "_translated", False) and op.get("action") == "key":
+            return  # already validated against the portable vocabulary before translation
+        super().validate(op)

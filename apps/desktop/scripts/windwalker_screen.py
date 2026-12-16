@@ -1,0 +1,568 @@
+"""Full-desktop sensing and input for the Windwalker worker (private X11 seat only).
+
+`DesktopScreen` is a mixin for `windwalker.Session`. It never imports the worker
+module at import time: runtime helpers (xd, log, emit, ops, keys) come from
+``self.runtime`` when injected (tests), otherwise ``from . import windwalker``
+inside the call. Every refusal raises ValueError; nothing relies on ``assert``.
+
+Host contract (attributes the Session provides): self.lock (asyncio.Lock),
+self.b (cua driver), self.paused, self.epoch, self.stop, self.recent,
+self.active, self.expected, self.frame, self.live, self.send(), self.pause().
+"""
+
+import asyncio as a
+import base64
+import io
+import json
+import os
+import re
+import subprocess as sp
+import time
+
+from PIL import Image, ImageChops
+
+LABEL_W, LABEL_H, LABEL_TTL = 352, 172, 20.0
+FRAME_MAX_AGE = 3.0
+SENSITIVE = re.compile(
+    r"password|passphrase|polkit|authenticat|keyring|pinentry|sudo|askpass|gcr-prompter|unlock|credential|1password|bitwarden|keepass|dashlane|lastpass|one-time code|2fa|keychain",
+    re.IGNORECASE,
+)
+PROTECTED = re.compile(
+    r"terminal|xterm|konsole|alacritty|kitty|tilix|terminator|urxvt|wezterm|ghostty|ptyxis|org\.gnome\.console|xfce4-terminal|foot\b",
+    re.IGNORECASE,
+)
+# Spreadsheet/formula injection: a leading sign followed by a function call, DDE pipe or sheet ref.
+FORMULA = re.compile(r"[A-Za-z_][\w.]*\s*\(|\||![$A-Za-z]|^\S*:\S*!")
+
+
+def number(v):
+    """0..1000 inclusive integer coordinate; integral floats accepted, bools never."""
+    if (
+        isinstance(v, bool)
+        or not isinstance(v, (int, float))
+        or not 0 <= v <= 1000
+        or int(v) != v
+    ):
+        raise ValueError("Invalid coordinate")
+    if not 0 <= v <= 1000:
+        raise ValueError("Coordinate out of range")
+    return int(v)
+
+
+def safe_text(text):
+    """Typed text: printable, short; + and @ allowed unless the text is a formula."""
+    if not isinstance(text, str) or not 0 < len(text) <= 120 or not text.isprintable():
+        raise ValueError("Invalid text")
+    head = text.lstrip()
+    if head.startswith("="):
+        raise ValueError("Formula blocked")
+    if head[:1] in "+-@" and FORMULA.search(head[1:]):
+        raise ValueError("Formula blocked")
+    return text
+
+
+def label_rect(x, y, size):
+    """Screen-pixel rectangle a label window may occupy (mirrors windwalker-labels.ts)."""
+    w, h = size
+    px, py = round(x * (w - 1) / 1000), round(y * (h - 1) / 1000)
+    lw, lh = min(w, LABEL_W), min(h, LABEL_H)
+    right, above = px > w / 2, py > h / 2
+    left = min(max(px - (lw - 10 if right else 10), 0), w - lw)
+    top = min(max(py - (lh - 10 if above else 10), 0), h - lh)
+    pad = 6
+    return (left - pad, top - pad, left + lw + pad, top + lh + pad)
+
+
+def parse_xprop(out):
+    props = {}
+    for line in out.splitlines():
+        m = re.match(
+            r"^([A-Z_]+)(?:\([A-Z0-9_]+\))?(?:\s*=\s*|:\s*window id # )(.*)$", line
+        )
+        if m:
+            props[m.group(1)] = m.group(2).strip()
+    return props
+
+
+class DesktopScreen:
+    runtime = None
+
+    # ----- plumbing -------------------------------------------------------
+    def rt(self):
+        if self.runtime is not None:
+            return self.runtime
+        from . import windwalker as runtime
+
+        return runtime
+
+    def run_cmd(self, *argv):
+        return sp.check_output(list(map(str, argv)), timeout=2, encoding="utf-8")
+
+    def owner(self):
+        pid = os.environ.get("HUD_OWNER_PID", "")
+        if not pid.isdigit():
+            raise ValueError("HUD owner unknown")
+        return pid
+
+    # ----- window model ---------------------------------------------------
+    def windows(self):
+        lines = self.run_cmd("wmctrl", "-lpGx").splitlines()
+        rows = []
+        for line in lines:
+            row = line.split(None, 9)
+            if len(row) < 9:
+                raise ValueError("Unknown window geometry")
+            if len(row) == 9:
+                row.append("")
+            rows.append(row)
+        return rows
+
+    def props(self, wid):
+        try:
+            return parse_xprop(
+                self.run_cmd(
+                    "xprop",
+                    "-id",
+                    wid,
+                    "_NET_WM_STATE",
+                    "_NET_WM_PID",
+                    "WM_TRANSIENT_FOR",
+                    "_NET_WM_NAME",
+                    "WM_CLASS",
+                )
+            )
+        except (sp.SubprocessError, OSError) as e:
+            raise ValueError("Window unreadable") from e
+
+    def blocked(self, w):
+        """Protected from input: HUD/labels, terminals, prompts, and unidentifiable windows."""
+        title, cls = w[9].strip(), w[7].strip()
+        return bool(
+            w[2] == self.owner()
+            or not w[2].isdigit()
+            or int(w[2]) <= 0
+            or not title
+            or cls in ("", "N/A")
+            or SENSITIVE.search(title + " " + cls)
+            or PROTECTED.search(title + " " + cls)
+        )
+
+    def sensitive(self, w):
+        """Must never be streamed: credential and authorisation surfaces."""
+        return bool(SENSITIVE.search(w[9] + " " + w[7]))
+
+    def desktop(self):
+        m = re.search(
+            r"=\s*(\d+)", self.run_cmd("xprop", "-root", "_NET_CURRENT_DESKTOP")
+        )
+        return m.group(1) if m else "0"
+
+    def visible(self):
+        """Mapped, non-minimised windows on the current desktop, topmost first."""
+        rows = {int(w[0], 16): w for w in self.windows()}
+        out = self.run_cmd("xprop", "-root", "_NET_CLIENT_LIST_STACKING")
+        order = [int(h, 16) for h in re.findall(r"0x[0-9a-fA-F]+", out)]
+        if not order:
+            raise ValueError("Stacking unavailable")
+        desk = self.desktop()
+        result = []
+        for wid in reversed(order):
+            w = rows.get(wid)
+            if w is None or w[1] not in (desk, "-1"):
+                continue
+            if "_NET_WM_STATE_HIDDEN" in self.props(wid).get("_NET_WM_STATE", ""):
+                continue
+            result.append(w)
+        return result
+
+    def sensitive_visible(self):
+        return any(self.sensitive(w) for w in self.visible())
+
+    def target(self, x, y):
+        """Topmost visible window containing screen pixel (x, y), or None for bare desktop."""
+        for w in self.visible():
+            left, top, width, height = map(int, w[3:7])
+            if left <= x < left + width and top <= y < top + height:
+                return w
+        return None
+
+    def describe(self, wid):
+        """Row for a window missing from the client list (transients, popups)."""
+        p = self.props(wid)
+        title = re.findall(r'"((?:[^"\\]|\\.)*)"', p.get("_NET_WM_NAME", ""))
+        cls = re.findall(r'"((?:[^"\\]|\\.)*)"', p.get("WM_CLASS", ""))
+        pid = p.get("_NET_WM_PID", "")
+        return [
+            f"0x{wid:08x}",
+            "-1",
+            pid if pid.isdigit() else "",
+            "0",
+            "0",
+            "0",
+            "0",
+            ".".join(cls) or "N/A",
+            "-",
+            title[0] if title else "",
+        ]
+
+    def transient_for(self, wid):
+        m = re.search(r"0x[0-9a-fA-F]+", self.props(wid).get("WM_TRANSIENT_FOR", ""))
+        return int(m.group(0), 16) if m else None
+
+    def current(self):
+        wid = int(self.rt().xd("getactivewindow"))
+        row = next(
+            (w for w in self.windows() if int(w[0], 16) == wid), None
+        ) or self.describe(wid)
+        if self.blocked(row):
+            raise ValueError("Protected window")
+        parent = self.transient_for(wid)
+        if parent is not None:
+            prow = next(
+                (w for w in self.windows() if int(w[0], 16) == parent), None
+            ) or self.describe(parent)
+            if self.blocked(prow) or prow[2] != row[2]:
+                raise ValueError("Protected window")
+        return wid, int(row[2])
+
+    def accept_active(self, wid):
+        """Active window may be the expected window or a same-app transient of/for it."""
+        exp = (
+            int(self.expected)
+            if str(getattr(self, "expected", "") or "").isdigit()
+            else None
+        )
+        if exp is None:
+            raise ValueError("No expected window")
+        if wid == exp:
+            return
+        if self.transient_for(wid) == exp:
+            return
+        try:
+            if self.transient_for(exp) == wid:
+                return
+        except ValueError:
+            pass  # expected dialog already closed; parent still must be its owner
+        if wid == getattr(self, "expected_parent", None):
+            return
+        raise ValueError("Focus changed before input")
+
+    # ----- frames ---------------------------------------------------------
+    def grab(self):
+        c = self.b.capture(mode="vision", app="screen")
+        im = Image.open(io.BytesIO(base64.b64decode(c.png_b64))).convert("RGB")
+        self.size = im.size
+        if self.size != tuple(map(int, self.rt().xd("getdisplaygeometry").split())):
+            raise ValueError("Display changed")
+        im.thumbnail((1600, 1000))
+        self.last = im.copy()
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=90)
+        return base64.b64encode(buf.getvalue()).decode()
+
+    def live_labels(self, now=None):
+        now = time.monotonic() if now is None else now
+        self.labels = [
+            l for l in getattr(self, "labels", []) if now - l[0] <= LABEL_TTL + 1.5
+        ]
+        return tuple(self.labels)
+
+    def private_frame(self):
+        """Capture only when no credential/authorisation surface is visible before AND after."""
+        if self.sensitive_visible() or any(
+            PROTECTED.search(w[7]) for w in self.visible()
+        ):
+            return None
+        data = self.grab()
+        image, active = self.last, self.rt().xd("getactivewindow")
+        if self.sensitive_visible() or any(
+            PROTECTED.search(w[7]) for w in self.visible()
+        ):
+            return None
+        return data, image, active
+
+    async def video(self):
+        rt = self.rt()
+        misses = 0
+        while True:
+            if self.paused or getattr(self, "approval_pending", False):
+                await a.sleep(0.1)
+                continue
+            epoch = self.epoch
+            try:
+                async with self.lock:
+                    shot = await a.to_thread(self.private_frame)
+                    at = time.monotonic()
+                    if shot is not None:
+                        labels = self.live_labels(at)
+            except (ValueError, sp.SubprocessError, OSError):
+                # A window disappearing between enumeration and capture is normal.
+                self.recent.clear()
+                misses += 1
+                if misses >= 4:
+                    if not self.live:
+                        rt.emit("error", "Could not capture this desktop.")
+                        return
+                    self.pause(True)
+                    misses = 0
+                await a.sleep(0.15)
+                continue
+            misses = 0
+            if (
+                self.paused
+                or epoch != self.epoch
+                or getattr(self, "approval_pending", False)
+            ):
+                continue
+            if shot is None:
+                if not self.live:
+                    rt.emit(
+                        "error", "Hide sensitive windows before sharing your desktop."
+                    )
+                    return
+                # Hold sharing (not pause): drop frames the model could act on.
+                self.shots, self.recent, self.active = [], [], None
+                if not getattr(self, "held", False):
+                    self.held = True
+                    self.epoch += 1
+                    if hasattr(self, "intent_reset"):
+                        self.intent_reset()
+                    rt.emit("status", "Sensitive window open · sharing held")
+                    rt.log("held")
+                await a.sleep(0.5)
+                continue
+            if getattr(self, "held", False):
+                self.held = False
+                rt.emit("status", "Listening")
+            data, image, self.active = shot
+            self.shots = (getattr(self, "shots", []) + [(at, image, labels)])[-3:]
+            self.recent = [s[1] for s in self.shots]
+            await self.send(
+                realtimeInput={"video": {"mimeType": "image/jpeg", "data": data}}
+            )
+            self.frame += 1
+            rt.log("frame", n=self.frame)
+            if not self.live:
+                self.live = True
+                rt.emit("ready", "Sharing entire desktop")
+            await a.sleep(1.01)
+
+    def seen(self):
+        """Frames the model saw that are still valid (parent may clear self.recent)."""
+        ids = {id(r) for r in self.recent}
+        return [s for s in getattr(self, "shots", []) if id(s[1]) in ids]
+
+    def mark(self):
+        """Called immediately before any input is dispatched: every seen frame is now stale."""
+        self.acted_at = time.monotonic()
+
+    def invalidate_frames(self):
+        """Post-clear / post-approval hook: positional input needs a frame captured after now."""
+        self.acted_at = time.monotonic()
+
+    def fresh(self):
+        shots = self.seen()
+        if not shots:
+            raise ValueError("No current frame")
+        newest = shots[-1][0]
+        if newest <= getattr(self, "acted_at", 0.0):
+            raise ValueError("Frame predates last input")
+        if time.monotonic() - newest > FRAME_MAX_AGE:
+            raise ValueError("Frame too old")
+        return shots
+
+    def changed(self, op):
+        """True when the target area differs from ANY seen frame (labels masked, fail closed)."""
+        shots = self.seen()
+        if not shots:
+            return True
+        x, y = self.point(op, self.last.size)
+        W, H = self.last.size
+        box = (max(0, x - 32), max(0, y - 32), min(W, x + 32), min(H, y + 32))
+        sx, sy = W / self.size[0], H / self.size[1]
+        for _, old, labels in shots:
+            if old.size != self.last.size:
+                return True
+            mask = Image.new("L", (box[2] - box[0], box[3] - box[1]), 255)
+            for _, lx, ly in labels:
+                l, t, r, b = label_rect(lx, ly, self.size)
+                mask.paste(
+                    0,
+                    (
+                        int(l * sx) - box[0],
+                        int(t * sy) - box[1],
+                        int(r * sx + 1) - box[0],
+                        int(b * sy + 1) - box[1],
+                    ),
+                )
+            hist = mask.histogram()
+            if hist[255] < 0.5 * sum(hist):
+                return True  # target was mostly under a label the model saw
+            diff = ImageChops.difference(old.crop(box), self.last.crop(box)).convert(
+                "L"
+            )
+            diff = ImageChops.multiply(diff, mask)
+            if sum(diff.histogram()[32:]) > 80:
+                return True
+        return False
+
+    def point(self, op, size):
+        return tuple(
+            min(n - 1, number(op[k]) * n // 1000) for k, n in zip(("x", "y"), size)
+        )
+
+    # ----- labels (Electron acks "cleared" on stdin) -------------------------
+    def show_label(self, op):
+        x, y = number(op["x"]), number(op["y"])
+        print(json.dumps(dict(kind="label", x=x, y=y, text=op["text"])), flush=True)
+        self.labels = (list(self.live_labels()) + [(time.monotonic(), x, y)])[-5:]
+        self.rt().log("label", x=x, y=y)
+
+    def labels_cleared(self):
+        """Call from the stdin reader on the Electron ack line."""
+        ack = getattr(self, "label_ack", None)
+        if ack is not None:
+            ack.set()
+
+    async def clear_labels(self, epoch, timeout=1.5):
+        """Remove every label and wait for Electron's ack before any input."""
+        self.label_ack = a.Event()
+        self.rt().emit("clear", "")
+        try:
+            await a.wait_for(self.label_ack.wait(), timeout)
+        except TimeoutError as e:
+            raise ValueError("Labels not cleared") from e
+        self.guard(epoch)
+        await a.sleep(0.05)  # compositor unmap settle
+        # self.labels intentionally kept: masks still apply to frames captured with labels.
+
+    # ----- validation / dispatch --------------------------------------------
+    def validate(self, op):
+        rt = self.rt()
+        if not isinstance(op, dict):
+            raise ValueError("Invalid step")
+        name = op.get("action")
+        if name not in rt.ops:
+            raise ValueError("Unknown action")
+        if name in ("click", "double_click", "label"):
+            number(op.get("x"))
+            number(op.get("y"))
+        if name == "label":
+            t = op.get("text")
+            if not (
+                isinstance(t, str) and t.strip() and t.isprintable() and len(t) <= 120
+            ):
+                raise ValueError("Invalid screen label")
+        if name == "key" and op.get("key") not in rt.keys:
+            raise ValueError("Key not allowed")
+        if name == "focus" and not (
+            isinstance(op.get("text"), str) and 2 <= len(op["text"].strip()) <= 100
+        ):
+            raise ValueError("Invalid title")
+        if name == "type":
+            safe_text(op.get("text"))
+        if name == "scroll" and op.get("direction") not in ("up", "down"):
+            raise ValueError("Invalid direction")
+
+    def guard(self, epoch):
+        if self.paused or self.stop.is_set() or self.epoch != epoch:
+            raise ValueError("Stopped")
+
+    def settle(self, wid, timeout=1.0, need=2):
+        """Wait until wid is the active window for `need` consecutive polls."""
+        end, hits = time.monotonic() + timeout, 0
+        while time.monotonic() < end:
+            try:
+                hits = hits + 1 if int(self.rt().xd("getactivewindow")) == wid else 0
+            except (ValueError, sp.SubprocessError):
+                hits = 0
+            if hits >= need:
+                return
+            time.sleep(0.05)
+        raise ValueError("Focus unavailable")
+
+    def focus(self, op, epoch):
+        want = op["text"].strip().casefold()
+        rows = [
+            w for w in self.windows() if want in w[9].casefold() and not self.blocked(w)
+        ]
+        exact = [w for w in rows if w[9].strip().casefold() == want]
+        matches = exact if len(exact) == 1 else rows
+        if len(matches) != 1:
+            raise ValueError("Ambiguous window")
+        wid, pid = int(matches[0][0], 16), int(matches[0][2])
+        self.guard(epoch)
+        self.mark()
+        front = getattr(self.b, "bring_to_front", None)
+        r = front(pid=pid, window_id=wid) if front else None
+        if r is None or not getattr(r, "ok", False):
+            self.rt().xd("windowactivate", "--sync", wid)
+        self.settle(wid)
+        if self.current()[0] != wid:
+            raise ValueError("Focus unavailable")
+        return wid
+
+    def click(self, op, epoch, name):
+        self.fresh()
+        self.grab()
+        if self.changed(op):
+            raise ValueError("Target changed")
+        x, y = self.point(op, self.size)
+        w = self.target(x, y)
+        if w is not None and self.blocked(w):
+            raise ValueError("Protected control")
+        self.guard(epoch)
+        self.mark()
+        self.rt().xd(
+            "mousemove",
+            x,
+            y,
+            "click",
+            "--repeat",
+            2 if name == "double_click" else 1,
+            "1",
+        )
+        time.sleep(0.08)
+        wid, _ = (
+            self.current()
+        )  # a click that raised a protected surface stops the batch
+        return wid
+
+    def act(self, op, epoch):
+        rt = self.rt()
+        self.guard(epoch)
+        self.validate(op)
+        name = op["action"]
+        t = time.monotonic()
+        if name in ("label", "clear"):
+            raise ValueError("Annotations are not input")
+        if getattr(self, "approval_pending", False):
+            raise ValueError("Approval pending")
+        if name != "focus" and self.sensitive_visible():
+            raise ValueError("Sensitive window open")
+        if name == "focus":
+            self.expected_parent = None
+            self.expected = str(self.focus(op, epoch))
+        elif name in ("click", "double_click"):
+            self.expected_parent = None
+            self.expected = str(self.click(op, epoch, name))
+        else:
+            wid, pid = self.current()
+            self.accept_active(wid)
+            if str(wid) != str(self.expected):
+                self.expected_parent, self.expected = int(self.expected), str(wid)
+            self.b.capture(mode="vision", pid=pid, window_id=wid)
+            self.guard(epoch)
+            if self.current() != (wid, pid):
+                raise ValueError("Focus changed")
+            fg = {"delivery_mode": "foreground"}
+            self.mark()
+            if name == "type":
+                r = self.b.type_text(op["text"], **fg)
+            elif name == "key":
+                r = self.b.key(op["key"], **fg)
+            else:
+                r = self.b.scroll(direction=op["direction"], amount=3, **fg)
+            if not getattr(r, "ok", False):
+                raise ValueError("Input unavailable")
+        rt.log("dispatch", action=name, ms=round(1000 * (time.monotonic() - t), 1))

@@ -26,6 +26,7 @@ import { discoveryCopy } from '@/app/discovery/discovery-copy'
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
 import { libraryCopy } from '@/app/library/library-copy'
+import { liveHudCopy } from '@/app/live-hud/live-hud-copy'
 import { pageFrameCopy } from '@/app/overlays/page-frame-copy'
 import { designSystemCopy } from '@/app/redesign/design-system/design-system-copy'
 import { portalStatusBarCopy } from '@/app/redesign/portal-status-bar-copy'
@@ -62,6 +63,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   firstTimeCopy,
   hiddenAgentCopy,
   libraryCopy,
+  liveHudCopy,
   machineVersionCopy,
   newSessionCopy,
   overviewActionsCopy,

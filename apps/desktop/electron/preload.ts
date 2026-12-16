@@ -143,7 +143,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // HUD mode: the chrome-free floating chat. A full app renderer (own gateway)
   // sized as a floating bar, so it mounts the real composer. Main owns the
   // window; `onChanged` keeps every window's toggle truthful.
-  ...(ipcRenderer.sendSync('hermes:live-hud:enabled') === true ? {
+  // Live HUD: main passes --hermes-live-hud only on an opted-in QA seat (no sync IPC).
+  ...(process.argv.includes('--hermes-live-hud') ? {
     liveHud: {
       start: (speak = false) => ipcRenderer.invoke('hermes:live-hud:start', speak),
       stop: () => ipcRenderer.send('hermes:live-hud:stop'),

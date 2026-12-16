@@ -1,18 +1,52 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $liveHud, $windwalkerSlot, readWindwalkerConsent, reduceLiveHudEvent, stopLiveHud } from '@/store/live-hud'
+import {
+  $liveHud,
+  $windwalkerSlot,
+  type LiveHudEvent,
+  readWindwalkerPrefs,
+  reduceLiveHudEvent,
+  resetLiveHudForTests,
+  startLiveHud,
+  stopLiveHud,
+  windwalkerCostUsd
+} from '@/store/live-hud'
 
 import { LiveHudPanel } from './live-hud-panel'
 
-const start = vi.fn(async (_speak?: boolean) => {})
+let started: { reject: (e: Error) => void; resolve: () => void } | null = null
+const start = vi.fn(
+  (_speak: boolean) =>
+    new Promise<void>((resolve, reject) => {
+      started = { reject, resolve }
+    })
+)
 const stop = vi.fn()
 const pause = vi.fn()
+let listeners: ((event: LiveHudEvent) => void)[] = []
+let replay: LiveHudEvent | null = null
+
+const emit = (event: LiveHudEvent) => act(() => listeners.forEach(fn => fn(event)))
+const snapshot = (s: Record<string, unknown>): LiveHudEvent => ({
+  kind: 'snapshot',
+  text: JSON.stringify(s)
+})
 
 function installBridge() {
   ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
     liveHud: {
-      onEvent: () => () => {},
+      onEvent: (fn: (event: LiveHudEvent) => void) => {
+        listeners.push(fn)
+
+        if (replay) {
+          fn(replay)
+        }
+
+        return () => {
+          listeners = listeners.filter(l => l !== fn)
+        }
+      },
       pause,
       start,
       stop
@@ -20,12 +54,18 @@ function installBridge() {
   }
 }
 
-describe('Hermes Windwalker panel (HUD host)', () => {
+const launchButton = () => $windwalkerSlot.get()!.querySelector<HTMLElement>('[data-windwalker-launch]')
+
+describe('Hermes Windwalker (HUD host)', () => {
   beforeEach(() => {
     window.localStorage.clear()
     start.mockClear()
     stop.mockClear()
     pause.mockClear()
+    listeners = []
+    replay = null
+    started = null
+    resetLiveHudForTests()
     installBridge()
     $windwalkerSlot.set(window.document.createElement('span'))
   })
@@ -33,63 +73,167 @@ describe('Hermes Windwalker panel (HUD host)', () => {
   afterEach(() => {
     cleanup()
     $windwalkerSlot.set(null)
-    stopLiveHud()
+    resetLiveHudForTests()
+    vi.useRealTimers()
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it('renders nothing without the native bridge', () => {
+  it('renders nothing without the native bridge (web)', () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
     const { container } = render(<LiveHudPanel />)
     expect(container.innerHTML).toBe('')
   })
 
-  it('first run shows consent; defaults to actions only', async () => {
+  it('setup step discloses sharing, cost and cap, then continues to main', async () => {
     const { container } = render(<LiveHudPanel />)
-    fireEvent.click($windwalkerSlot.get()!.querySelector('[data-windwalker-launch]')!)
-    expect(screen.getByRole('dialog', { name: /Start Hermes Windwalker/ })).toBeTruthy()
-    expect(container.textContent).toMatch(/Google/)
-    expect(container.textContent).toMatch(/Nous credits/)
+    fireEvent.click(launchButton()!)
+    const dialog = screen.getByRole('dialog', {
+      name: /Set up Hermes Windwalker/
+    })
+    expect(dialog).toBeTruthy()
+    const text = container.textContent ?? ''
+    expect(text).toMatch(/entire desktop go directly to Google/)
+    expect(text).toMatch(/temporary token from Nous/)
+    expect(text).toMatch(/\$0\.023\/min/)
+    expect(text).toMatch(/minimum 1 minute/)
+    expect(text).toMatch(/2:15/)
+    expect(text).toMatch(/billing continues/)
+    expect(text).toMatch(/system dialog/)
+    expect(text).not.toMatch(/Agree and start/)
     expect(container.querySelector('[data-windwalker-speak]')!.getAttribute('data-state')).toBe('unchecked')
-    expect(screen.queryByRole('combobox')).toBeNull()
-    expect(container.textContent).toMatch(/entire desktop/i)
-    expect(start).not.toHaveBeenCalled()
 
     await act(async () => {
-      fireEvent.click(container.querySelector('[data-windwalker-accept]')!)
+      fireEvent.click(container.querySelector('[data-windwalker-continue]')!)
     })
     expect(start).toHaveBeenCalledWith(false)
-    expect(readWindwalkerConsent()).toEqual({ speak: false })
+    expect(readWindwalkerPrefs()).toEqual({ speak: false })
+    // Connecting shows the strip, never the idle launcher.
+    expect(container.querySelector('[data-live-phase="starting"]')).toBeTruthy()
+    expect(launchButton()).toBeNull()
   })
 
-  it('Speak back opts in and is remembered; later launches still require explicit consent', async () => {
+  it('remembers only Speak back; every launch shows setup again', async () => {
     const { container } = render(<LiveHudPanel />)
-    fireEvent.click($windwalkerSlot.get()!.querySelector('[data-windwalker-launch]')!)
+    fireEvent.click(launchButton()!)
     fireEvent.click(container.querySelector('[data-windwalker-speak]')!)
     await act(async () => {
-      fireEvent.click(container.querySelector('[data-windwalker-accept]')!)
+      fireEvent.click(container.querySelector('[data-windwalker-continue]')!)
     })
     expect(start).toHaveBeenLastCalledWith(true)
+    expect(window.localStorage.getItem('hermes.windwalker.prefs.v1')).toBe('{"speak":true}')
 
-    act(() => stopLiveHud())
+    await emit({ kind: 'stopped', text: '' })
     start.mockClear()
-    await act(async () => {
-      fireEvent.click($windwalkerSlot.get()!.querySelector('[data-windwalker-launch]')!)
-    })
-    expect(screen.queryByRole('combobox')).toBeNull()
-    expect(container.textContent).toMatch(/entire desktop/i)
-    expect(start).not.toHaveBeenCalled()
+    fireEvent.click(launchButton()!)
     expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(container.querySelector('[data-windwalker-speak]')!.getAttribute('data-state')).toBe('checked')
+    expect(start).not.toHaveBeenCalled()
   })
 
-  it('live strip offers pause and exit back to the plain HUD', () => {
-    $liveHud.set(reduceLiveHudEvent($liveHud.get(), { kind: 'ready', text: '' }))
+  it('double launch is single-flight', async () => {
+    await act(async () => {
+      void startLiveHud(false)
+      void startLiveHud(false)
+    })
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+
+  it('Stop while connecting shows no false error when start rejects', async () => {
+    render(<LiveHudPanel />)
+    let rejected = false
+    await act(async () => {
+      void startLiveHud(false).catch(() => {
+        rejected = true
+      })
+    })
+    act(() => stopLiveHud())
+    expect(stop).toHaveBeenCalled()
+    expect($liveHud.get().phase).toBe('stopping')
+    await act(async () => started!.reject(new Error('worker killed')))
+    await emit({ kind: 'error', text: 'socket closed' })
+    expect(rejected).toBe(true)
+    expect($liveHud.get().phase).toBe('stopping')
+    expect(screen.queryByRole('alert')).toBeNull()
+    await emit({ kind: 'stopped', text: '' })
+    expect($liveHud.get().phase).toBe('idle')
+  })
+
+  it('a stop main never confirms falls back to idle', async () => {
+    vi.useFakeTimers()
+    $liveHud.set(reduceLiveHudEvent({ ...$liveHud.get(), phase: 'starting' }, { kind: 'ready', text: '' }))
+    stopLiveHud()
+    expect($liveHud.get().phase).toBe('stopping')
+    vi.advanceTimersByTime(5000)
+    expect($liveHud.get().phase).toBe('stopping')
+    vi.advanceTimersByTime(4500)
+    expect($liveHud.get().phase).toBe('idle')
+  })
+
+  it('late mount converges on the authoritative snapshot replay', () => {
+    replay = snapshot({
+      error: '',
+      paused: true,
+      phase: 'live',
+      speak: true,
+      status: 'ok'
+    })
     const { container } = render(<LiveHudPanel />)
+    expect($liveHud.get()).toMatchObject({
+      paused: true,
+      phase: 'live',
+      speak: true
+    })
+    expect(container.querySelector('[data-live-phase="paused"]')).toBeTruthy()
+    expect(container.querySelector('[data-windwalker-paused]')!.textContent).toMatch(/billing continues/)
+  })
+
+  it('idle snapshot clears; stale events after stop do not resurrect the strip', async () => {
+    replay = snapshot({ paused: false, phase: 'live', speak: false })
+    const { container } = render(<LiveHudPanel />)
+    await emit(snapshot({ phase: 'idle' }))
+    await emit({ kind: 'partial', text: 'late words' })
+    await emit({ kind: 'ready', text: '' })
+    expect($liveHud.get().phase).toBe('idle')
+    expect(container.querySelector('[data-windwalker-strip]')).toBeNull()
+    expect(launchButton()).toBeTruthy()
+  })
+
+  it('live strip: transcript replaced, billing clock, pause notice, stop', async () => {
+    vi.useFakeTimers()
+    replay = snapshot({ paused: false, phase: 'live', speak: false })
+    const { container } = render(<LiveHudPanel />)
+    await emit({ kind: 'partial', text: 'open' })
+    await emit({ kind: 'partial', text: 'open the terminal' })
+    expect(container.querySelector('.live-hud-transcript')!.textContent).toBe('open the terminal')
+    act(() => {
+      vi.advanceTimersByTime(30_000)
+    })
+    expect(container.querySelector('[data-windwalker-billing]')!.textContent).toMatch(/0:30 of 2:15 · about \$0\.023/)
+
     fireEvent.click(container.querySelector('[data-windwalker-pause]')!)
     expect(pause).toHaveBeenCalledWith(true)
-    expect(container.textContent).toMatch(/Paused/)
+    expect(container.querySelector('[data-windwalker-paused]')).toBeTruthy()
+
     fireEvent.click(container.querySelector('[data-windwalker-stop]')!)
     expect(stop).toHaveBeenCalled()
-    expect(container.querySelector('.live-hud-panel')).toBeNull()
-    expect($windwalkerSlot.get()!.querySelector('[data-windwalker-launch]')).toBeTruthy()
+    expect(container.querySelector('[data-live-phase="stopping"]')).toBeTruthy()
+    await emit({ kind: 'stopped', text: '' })
+    expect(container.querySelector('[data-windwalker-strip]')).toBeNull()
+    expect(launchButton()).toBeTruthy()
+  })
+
+  it('real failures surface and can be dismissed', async () => {
+    replay = snapshot({ paused: false, phase: 'live', speak: false })
+    const { container } = render(<LiveHudPanel />)
+    await emit({ kind: 'error', text: 'Quota exhausted' })
+    await emit({ kind: 'stopped', text: '' })
+    expect(screen.getByRole('alert').textContent).toBe('Quota exhausted')
+    fireEvent.click(container.querySelector('[data-windwalker-dismiss]')!)
+    expect($liveHud.get().phase).toBe('idle')
+  })
+
+  it('cost is billed with a one-minute minimum', () => {
+    expect(windwalkerCostUsd(10)).toBeCloseTo(0.023)
+    expect(windwalkerCostUsd(135)).toBeCloseTo(0.05175)
   })
 })

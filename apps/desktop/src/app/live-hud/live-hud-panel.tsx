@@ -11,30 +11,30 @@ import {
   canUseLiveHud,
   connectLiveHud,
   setLiveHudPaused,
-  stopLiveHud
+  stopLiveHud,
+  WINDWALKER_CAP_SECONDS,
+  windwalkerCostUsd
 } from '@/store/live-hud'
 
-import { useWindwalkerLaunch, WINDWALKER, WindwalkerConsentCard } from './live-hud-consent'
-
-const PHASE_LABEL = {
-  error: 'Error',
-  idle: '',
-  live: 'Live',
-  starting: 'Connecting'
-} as const
+import { useWindwalkerLaunch, WindwalkerSetupCard } from './live-hud-consent'
+import { useLiveHudCopy } from './live-hud-copy'
+import { formatClock, formatUsd, useElapsedSeconds } from './live-hud-format'
 
 /**
  * Hermes Windwalker inside the regular HUD. Idle: one small launcher chip, so
- * the HUD stays the plain model-agnostic chat. First launch: inline consent
- * card. Running: strip with status, the cumulative utterance, the last action,
- * Pause/Resume and Stop ("Exit to HUD" — the regular HUD stays open).
- * Renders nothing unless main exposes the native liveHud bridge.
+ * the HUD stays the plain model-agnostic chat. Launch: inline setup card, then
+ * main's native consent dialog. Running: strip with status, elapsed time
+ * against the private-preview cap and the billed estimate, the current
+ * transcript, the last action, Pause/Resume and Stop (the regular HUD stays
+ * open). Renders nothing unless main exposes the native liveHud bridge.
  */
 export function LiveHudPanel({ host = 'hud' }: { host?: 'hud' | 'main' }) {
   const available = canUseLiveHud()
   const live = useStore($liveHud)
   const flow = useWindwalkerLaunch()
   const slot = useStore($windwalkerSlot)
+  const copy = useLiveHudCopy()
+  const elapsed = useElapsedSeconds(live.phase === 'live' ? live.startedAt : null)
 
   useEffect(() => (available ? connectLiveHud() : undefined), [available])
 
@@ -43,90 +43,144 @@ export function LiveHudPanel({ host = 'hud' }: { host?: 'hud' | 'main' }) {
   }
 
   if (live.phase === 'idle') {
-    if (flow.consenting) {
-      return <WindwalkerConsentCard flow={flow} />
+    if (flow.open) {
+      return <WindwalkerSetupCard flow={flow} />
     }
 
     // The main-window fallback is launched from the rail menu instead.
     return host === 'hud' && slot
       ? createPortal(
           <button
-            aria-label={`Start ${WINDWALKER}`}
+            aria-label={copy.launchLabel}
             className="windwalker-launcher"
             data-windwalker-launch=""
             onClick={flow.launch}
-            title={`${WINDWALKER} — control your desktop by voice`}
+            title={copy.launchTitle}
             type="button"
           >
             <Codicon name="broadcast" />
-            <span>Windwalker</span>
+            <span>{copy.short}</span>
           </button>,
           slot
         )
       : null
   }
 
-  const phase = live.paused && live.phase === 'live' ? 'paused' : live.phase
+  const paused = live.paused && live.phase === 'live'
+  const phase = paused ? 'paused' : live.phase
   const lastAction = live.actions.at(-1)
 
-  const status =
-    live.phase === 'error'
-      ? live.error
-      : live.paused
-        ? 'Paused · billing continues'
-        : live.phase === 'starting'
-          ? 'Connecting…'
-          : `Mic + entire desktop · ${live.speak ? 'Speak back' : 'Actions only'}`
+  const phaseLabel = {
+    error: copy.phaseError,
+    live: copy.phaseLive,
+    paused: copy.phasePaused,
+    starting: copy.phaseConnecting,
+    stopping: copy.phaseStopping
+  }[phase]
+
+  const status = stripStatus(live, copy)
 
   return (
     <section
-      aria-label={WINDWALKER}
-      aria-live="polite"
+      aria-label={copy.name}
       className="live-hud-panel"
       data-live-host={host}
       data-live-phase={phase}
+      data-windwalker-strip=""
     >
       <div className="live-hud-row">
         <span aria-hidden className="live-hud-dot" />
         <strong className="live-hud-phase">
-          Windwalker · {phase === 'paused' ? 'Paused' : PHASE_LABEL[live.phase]}
+          {copy.short} · {phaseLabel}
         </strong>
-        <span className="live-hud-status" title={live.status || status}>
+        <span
+          aria-live={live.phase === 'error' ? 'assertive' : 'polite'}
+          className="live-hud-status"
+          role={live.phase === 'error' ? 'alert' : 'status'}
+          title={live.status || status}
+        >
           {status}
         </span>
-        <span className="live-hud-controls">
-          {live.phase === 'live' && (
-            <button
-              aria-label={live.paused ? 'Resume' : 'Pause'}
-              className="live-hud-btn"
-              data-windwalker-pause=""
-              onClick={() => setLiveHudPaused(!live.paused)}
-              title={live.paused ? 'Resume' : 'Pause'}
-              type="button"
-            >
-              <Codicon name={live.paused ? 'debug-start' : 'debug-pause'} />
-            </button>
-          )}
-          <button
-            aria-label="Stop and exit to HUD"
-            className="live-hud-btn live-hud-btn-text"
-            data-tone="stop"
-            data-windwalker-stop=""
-            onClick={stopLiveHud}
-            title="Stop Windwalker and return to the normal HUD"
-            type="button"
-          >
-            <Codicon name="debug-stop" />
-            <span>Stop</span>
-          </button>
-        </span>
+        <LiveControls paused={paused} phase={live.phase} />
       </div>
-      {live.transcript && <p className="live-hud-transcript">{live.transcript}</p>}
-      {lastAction && (
+      {live.phase === 'live' && (
+        <p className="live-hud-billing" data-windwalker-billing="">
+          {copy.billing(
+            formatClock(Math.min(elapsed, WINDWALKER_CAP_SECONDS)),
+            formatClock(WINDWALKER_CAP_SECONDS),
+            formatUsd(windwalkerCostUsd(elapsed))
+          )}
+        </p>
+      )}
+      {paused && (
+        <p className="live-hud-paused" data-windwalker-paused="" role="status">
+          <Codicon name="debug-pause" /> {copy.pausedNotice}
+        </p>
+      )}
+      {live.transcript && live.phase !== 'error' && <p className="live-hud-transcript">{live.transcript}</p>}
+      {lastAction && live.phase !== 'error' && (
         <p className="live-hud-action" key={`${live.actions.length}:${lastAction}`}>
           <Codicon name="symbol-operator" /> {lastAction}
         </p>
       )}
     </section>
   )
+}
+function LiveControls({ phase, paused }: { phase: string; paused: boolean }) {
+  const copy = useLiveHudCopy()
+  return (
+    <span className="live-hud-controls">
+      {phase === 'live' && (
+        <button
+          aria-label={paused ? copy.resume : copy.pause}
+          aria-pressed={paused}
+          className="live-hud-btn"
+          data-windwalker-pause=""
+          onClick={() => setLiveHudPaused(!paused)}
+          title={paused ? copy.resume : copy.pause}
+          type="button"
+        >
+          <Codicon name={paused ? 'debug-start' : 'debug-pause'} />
+        </button>
+      )}
+      {phase === 'error' ? (
+        <button
+          aria-label={copy.dismiss}
+          className="live-hud-btn live-hud-btn-text"
+          data-windwalker-dismiss=""
+          onClick={stopLiveHud}
+          title={copy.dismiss}
+          type="button"
+        >
+          <Codicon name="close" />
+          <span>{copy.dismiss}</span>
+        </button>
+      ) : (
+        <button
+          aria-label={copy.stopLabel}
+          className="live-hud-btn live-hud-btn-text"
+          data-tone="stop"
+          data-windwalker-stop=""
+          disabled={phase === 'stopping'}
+          onClick={stopLiveHud}
+          title={copy.stopTitle}
+          type="button"
+        >
+          <Codicon name="debug-stop" />
+          <span>{copy.stop}</span>
+        </button>
+      )}
+    </span>
+  )
+}
+function stripStatus(live: ReturnType<typeof $liveHud.get>, copy: ReturnType<typeof useLiveHudCopy>) {
+  return live.phase === 'error'
+    ? live.error || copy.failed
+    : live.phase === 'starting'
+      ? copy.connecting
+      : live.phase === 'stopping'
+        ? copy.stopping
+        : live.status.includes('sharing held') || live.status.includes('ends in')
+          ? live.status
+          : copy.sharing(live.speak ? copy.speakMode : copy.actionsOnly)
 }

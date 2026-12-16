@@ -205,12 +205,14 @@ declare global {
         onCursor: (callback: (point: { x: number; y: number } | null) => void) => () => void
         onGameOverlay: (callback: (state: { active: boolean; app: string }) => void) => () => void
       }
-      // Hermes Windwalker (opt-in mode inside the regular HUD; native Linux
-      // only). Main streams mic + one preselected test window to Gemini Live
-      // via Nous (Python bridge) and may click/type in that window only.
-      // `start(speak?)`: speak=true opts into spoken replies; default is
-      // actions only. Every HUD/main window receives the same events;
-      // `partial` carries the whole cumulative utterance. Absent when the
+      // Hermes Windwalker (opt-in full-desktop voice mode inside the regular
+      // HUD; native Linux only). After main's native consent dialog (every
+      // launch) it streams the mic + the entire desktop directly to Google
+      // (Gemini Live) using Nous credentials, and may click/type across apps.
+      // `start(speak)`: speak=true opts into spoken replies. Every HUD/main
+      // window receives the same events; on subscribe main replays a
+      // `snapshot` ({phase, paused, speak, status, error} as JSON) and
+      // `partial` carries the accumulated current transcript. Absent when the
       // bridge is disabled — the regular HUD never depends on it.
       liveHud?: LiveHudApi
       // macOS native screenshot gesture; absent on other platforms.

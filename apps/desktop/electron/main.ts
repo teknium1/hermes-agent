@@ -360,7 +360,7 @@ import { notifyLauncherWindowRevealed } from './linux-launcher-ready'
 import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia-egl-fallback'
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
-import { registerLiveHud } from './live-hud-probe'
+import { liveHudArgs, registerLiveHud } from './live-hud-probe'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { isLaunchableLocalPath } from './local-filesystem-path'
 import { localProfileIsLive } from './local-profile-liveness'
@@ -12363,7 +12363,7 @@ function spawnHudWindow(sessionId, profile) {
     // The full chat webPreferences — this window streams a real transcript, so
     // it needs everything a chat window needs (preload bridge, autoplay for
     // voice, the shared throttling contract).
-    webPreferences: chatWindowWebPreferences(PRELOAD_PATH)
+    webPreferences: { ...chatWindowWebPreferences(PRELOAD_PATH), additionalArguments: liveHudArgs() }
   })
 
   applyHudElectronOverlay(win, process.platform)
@@ -12789,7 +12789,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
     // live answer keeps painting while visible but blurred or occluded,
     // without forcing hidden/minimized windows to paint. See
     // session-windows.ts and stream-throttle.ts.
-    webPreferences: chatWindowWebPreferences(PRELOAD_PATH)
+    webPreferences: { ...chatWindowWebPreferences(PRELOAD_PATH), additionalArguments: liveHudArgs() }
   })
 
   const createdMainWindow = mainWindow
