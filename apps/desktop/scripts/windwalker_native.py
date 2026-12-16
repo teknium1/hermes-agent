@@ -383,6 +383,13 @@ class NativeScreen(DesktopScreen):
 
     # ----- window model ---------------------------------------------------
     def windows(self) -> list[dict[str, Any]]:
+        if sys.platform == "win32" and self.runtime is None:
+            from .windwalker_win32 import desktop_windows
+
+            try:
+                return desktop_windows()
+            except OSError:
+                pass  # Fall back to the full driver walk, never a partial window list.
         return list(self.b.list_windows())
 
     def visible(self) -> list[dict[str, Any]]:
