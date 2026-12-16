@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { PlaybackReference } from './windwalker-echo'
+import { audioOpenMode, PlaybackReference } from './windwalker-echo'
 
 test('delayed speaker bleed is suppressed, independent overlapping speech survives', () => {
   const ref = new PlaybackReference()
@@ -14,4 +14,14 @@ test('delayed speaker bleed is suppressed, independent overlapping speech surviv
   const overlap = mic.map((x, i) => x + 0.19 * Math.sin(i * 0.18))
   expect(ref.echo(overlap)).toBe(false)
   expect(ref.echo(new Float32Array(512))).toBe(false)
+})
+
+test('only an explicit silent open drops speech; legacy opens keep it', () => {
+  expect(audioOpenMode('silent')).toEqual({ privateSeat: false, speak: false })
+  expect(audioOpenMode('private silent')).toEqual({ privateSeat: true, speak: false })
+  expect(audioOpenMode('speak')).toEqual({ privateSeat: false, speak: true })
+  expect(audioOpenMode('private,speak')).toEqual({ privateSeat: true, speak: true })
+  expect(audioOpenMode('')).toEqual({ privateSeat: false, speak: true })
+  expect(audioOpenMode('private')).toEqual({ privateSeat: true, speak: true })
+  expect(audioOpenMode(undefined)).toEqual({ privateSeat: false, speak: true })
 })

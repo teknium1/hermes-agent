@@ -1,9 +1,16 @@
 // Runs in the isolated preload only. No page API for PCM or session ids.
 import { ipcRenderer } from 'electron'
 
-import { PlaybackReference } from './windwalker-echo'
+import { type AudioOpen, audioOpenMode, PlaybackReference } from './windwalker-echo'
 
 const channel = 'hermes:windwalker:audio'
+// The raw barge-in tap is optional; never let a stuck second capture request
+// hold up (or outlive) the session.
+const TAP_TIMEOUT_MS = 1500
+
+type Send = (id: string, kind: string, data?: string) => void
+
+const stopAll = (stream?: MediaStream) => stream?.getTracks().forEach(t => t.stop())
 
 class Duplex {
   private closed = false
@@ -13,14 +20,20 @@ class Duplex {
   private input?: ScriptProcessorNode
   private reference = new PlaybackReference()
   private merger?: ChannelMergerNode
+  private nodes: AudioNode[] = []
   private sources = new Set<AudioBufferSourceNode>()
   private until = 0
   private loud = 0
   private floor = 0.002
   private paused = false
-  constructor(readonly id: string) {}
+  private speak = true
+  constructor(
+    readonly id: string,
+    private readonly send: Send
+  ) {}
 
-  async open(privateSeat: boolean) {
+  async open({ privateSeat, speak }: AudioOpen) {
+    this.speak = speak
     // QA must never fall through to a physical microphone.
     const devices = privateSeat ? await navigator.mediaDevices.enumerateDevices() : []
     const mic = devices.find(d => d.kind === 'audioinput' && d.label.includes('VirtualMic'))
@@ -34,50 +47,46 @@ class Duplex {
       audio: {
         ...(mic ? { deviceId: { exact: mic.deviceId } } : {}),
         channelCount: 1,
-        echoCancellation: true,
+        // Echo cancellation only matters when replies play out loud.
+        echoCancellation: speak,
         noiseSuppression: true,
         autoGainControl: true
       }
     })
     if (this.closed) {
-      stream.getTracks().forEach(t => t.stop())
+      stopAll(stream)
       return
     }
     this.stream = stream
     const track = stream.getAudioTracks()[0]
-    if (!track?.getSettings().echoCancellation) {
+    if (!track) {
+      throw new Error('No microphone track')
+    }
+    // Without AEC a spoken reply would be heard as the user. Silent sessions
+    // never play audio, so they do not need it.
+    if (speak && !track.getSettings().echoCancellation) {
       throw new Error('Echo cancellation unavailable')
     }
     track.onended = () => this.fail()
-    // AEC may attenuate the first word of double talk. Use an optional tap on
-    // the SAME device for fast local interruption only. Never send its samples.
-    const deviceId = track.getSettings().deviceId
-    if (deviceId) {
-      const tap = await navigator.mediaDevices
-        .getUserMedia({
-          audio: {
-            deviceId: { exact: deviceId },
-            channelCount: 1,
-            echoCancellation: false,
-            autoGainControl: false,
-            noiseSuppression: false
-          }
-        })
-        .catch(() => undefined)
+    if (speak) {
+      await this.openTap(track.getSettings().deviceId)
       if (this.closed) {
-        tap?.getTracks().forEach(t => t.stop())
         return
       }
-      this.detector = tap
     }
     const ctx = (this.ctx = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' }))
     const source = ctx.createMediaStreamSource(stream)
     // 32 ms PCM packets. Output stays silent; Web Audio renders replies on the same device.
+    // Channels: 0 = AEC mic, 1 = rendered reply (reference), 2 = raw tap.
     const input = (this.input = ctx.createScriptProcessor(512, 3, 1))
     const merger = (this.merger = ctx.createChannelMerger(3))
     input.onaudioprocess = e => {
-      this.reference.append(e.inputBuffer.getChannelData(1))
       const mic = e.inputBuffer.getChannelData(0)
+      if (!this.speak) {
+        this.capture(mic)
+        return
+      }
+      this.reference.append(e.inputBuffer.getChannelData(1))
       if (this.reference.echo(mic)) {
         mic.fill(0)
       }
@@ -86,12 +95,58 @@ class Duplex {
       this.capture(mic, near)
     }
     if (this.detector) {
-      ctx.createMediaStreamSource(this.detector).connect(merger, 0, 2)
+      const tapSource = ctx.createMediaStreamSource(this.detector)
+      tapSource.connect(merger, 0, 2)
+      this.nodes.push(tapSource)
     }
     source.connect(merger, 0, 0)
     merger.connect(input)
     input.connect(ctx.destination)
+    this.nodes.push(source, merger)
     await ctx.resume()
+  }
+
+  // AEC may attenuate the first word of double talk. Use an optional tap on
+  // the SAME device for fast local interruption only. Never send its samples.
+  private async openTap(deviceId?: string) {
+    if (!deviceId) {
+      return
+    }
+    let timer: number | undefined
+    const request = navigator.mediaDevices
+      .getUserMedia({
+        audio: {
+          deviceId: { exact: deviceId },
+          channelCount: 1,
+          echoCancellation: false,
+          autoGainControl: false,
+          noiseSuppression: false
+        }
+      })
+      .catch(() => undefined)
+    const timeout = new Promise<undefined>(resolve => {
+      timer = window.setTimeout(resolve, TAP_TIMEOUT_MS)
+    })
+    const tap = await Promise.race([request, timeout])
+    clearTimeout(timer)
+    if (!tap) {
+      // A late grant after the timeout must not leave a live capture behind.
+      void request.then(stopAll)
+      return
+    }
+    if (this.closed) {
+      stopAll(tap)
+      return
+    }
+    this.detector = tap
+    // Losing the tap only slows barge-in; the AEC mic still carries speech.
+    for (const t of tap.getAudioTracks()) {
+      t.onended = () => {
+        if (this.detector === tap) {
+          this.detector = undefined
+        }
+      }
+    }
   }
 
   private capture(samples: Float32Array, near?: Float32Array) {
@@ -120,14 +175,14 @@ class Duplex {
     this.loud = playing && (strong || level > Math.max(0.016, this.floor * 4)) ? this.loud + (strong ? 2 : 1) : 0
     if (this.loud >= 4) {
       this.flush()
-      ipcRenderer.send(channel, this.id, 'barge')
+      this.send(this.id, 'barge')
     }
-    ipcRenderer.send(channel, this.id, 'mic', btoa(String.fromCharCode(...new Uint8Array(pcm.buffer))))
+    this.send(this.id, 'mic', btoa(String.fromCharCode(...new Uint8Array(pcm.buffer))))
   }
 
   play(data: string) {
     const ctx = this.ctx
-    if (!ctx || this.closed || this.paused) {
+    if (!ctx || this.closed || this.paused || !this.speak) {
       return
     }
     const pcm = new Int16Array(Uint8Array.from(atob(data), x => x.charCodeAt(0)).buffer)
@@ -168,14 +223,19 @@ class Duplex {
     this.until = 0
     this.loud = 0
     for (const source of this.sources) {
-      source.stop()
+      source.onended = null
+      try {
+        source.stop()
+      } catch {
+        // already stopped
+      }
       source.disconnect()
     }
     this.sources.clear()
   }
   fail() {
     if (!this.closed) {
-      ipcRenderer.send(channel, this.id, 'failed')
+      this.send(this.id, 'failed')
     }
     this.close()
   }
@@ -185,23 +245,33 @@ class Duplex {
     }
     this.closed = true
     this.flush()
-    this.stream?.getTracks().forEach(t => t.stop())
-    this.detector?.getTracks().forEach(t => t.stop())
+    for (const t of [...(this.stream?.getTracks() ?? []), ...(this.detector?.getTracks() ?? [])]) {
+      t.onended = null
+      t.stop()
+    }
     if (this.input) {
       this.input.onaudioprocess = null
       this.input.disconnect()
     }
-    void this.ctx?.close().catch(() => {})
+    this.nodes.forEach(n => n.disconnect())
+    this.nodes = []
+    this.stream = this.detector = undefined
+    const ctx = this.ctx
+    this.ctx = undefined
+    if (ctx && ctx.state !== 'closed') {
+      void ctx.close().catch(() => {})
+    }
   }
 }
 
-export function installWindwalkerAudio() {
+// One live session per window. A new `open` replaces (and tears down) the old.
+export function createWindwalkerAudio(send: Send) {
   let active: Duplex | undefined
-  ipcRenderer.on(channel, (_event, id: string, kind: string, data: string) => {
+  const handle = (id: string, kind: string, data: unknown) => {
     if (kind === 'open') {
       active?.close()
-      const session = (active = new Duplex(id))
-      void session.open(data === 'private').catch(() => session.fail())
+      const session = (active = new Duplex(id, send))
+      void session.open(audioOpenMode(data)).catch(() => session.fail())
       return
     }
     if (!active || active.id !== id) {
@@ -209,7 +279,9 @@ export function installWindwalkerAudio() {
     }
     switch (kind) {
       case 'play':
-        active.play(data)
+        if (typeof data === 'string') {
+          active.play(data)
+        }
         break
       case 'flush':
         active.flush()
@@ -225,6 +297,18 @@ export function installWindwalkerAudio() {
         active = undefined
         break
     }
-  })
-  window.addEventListener('pagehide', () => active?.close())
+  }
+  const close = () => {
+    active?.close()
+    active = undefined
+  }
+  return { handle, close }
+}
+
+export function installWindwalkerAudio() {
+  const audio = createWindwalkerAudio((id, kind, data) =>
+    data === undefined ? ipcRenderer.send(channel, id, kind) : ipcRenderer.send(channel, id, kind, data)
+  )
+  ipcRenderer.on(channel, (_event, id: string, kind: string, data: unknown) => audio.handle(id, kind, data))
+  window.addEventListener('pagehide', audio.close)
 }

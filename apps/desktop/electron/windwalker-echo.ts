@@ -1,3 +1,14 @@
+// What the main process asked the preload to open. `data` is a loose token
+// list ('private', 'speak', 'silent', e.g. 'private silent'). Anything that is
+// not explicitly 'silent' keeps speech on, so an older main process that only
+// sends '' / 'private' keeps echo cancellation and fast barge-in.
+export type AudioOpen = { privateSeat: boolean; speak: boolean }
+
+export function audioOpenMode(data: unknown): AudioOpen {
+  const tokens = typeof data === 'string' ? data.toLowerCase().split(/[^a-z]+/) : []
+  return { privateSeat: tokens.includes('private'), speak: !tokens.includes('silent') }
+}
+
 // Secondary residual-echo check after Chromium AEC. Use rendered audio,
 // never future network chunks. Compare at every delay up to 480 ms, sampling
 // one point in four for a bounded cost. A loud independent voice breaks the match.
