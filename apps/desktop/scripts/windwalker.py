@@ -422,8 +422,9 @@ class Session(DesktopScreen):
 
     async def audio(self):
         while True:
-            if self.duplex.replay_pending() and not self.listening():
-                # The new stream listens after its first shared frame.
+            if self.duplex.gap_active() and not self.listening():
+                # Until the first shared frame, feed writes only to the gap.
+                # Waiting on the live queue here would strand all later audio.
                 await a.sleep(0.02)
                 continue
             data = await self.duplex.next_frame()

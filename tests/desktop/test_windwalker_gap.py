@@ -74,7 +74,6 @@ class Gap(unittest.IsolatedAsyncioTestCase):
         self.reconnect_gap()
         self.mic(4, 5)
         self.s.ws = FakeWS()  # the replacement socket
-        self.s.end_gap(True)
         # Not listening until the new pump shares its first frame: hold, keep order.
         self.mic(6)
         task = a.create_task(self.s.audio())
@@ -82,6 +81,7 @@ class Gap(unittest.IsolatedAsyncioTestCase):
             await a.sleep(0)
         self.assertEqual(sent_tags(self.s.ws), [])
         self.s.live = True
+        self.s.end_gap(True)
         self.mic(7)
         await self.sent(5)
         self.mic(8)
