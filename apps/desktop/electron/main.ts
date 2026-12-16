@@ -360,7 +360,7 @@ import { notifyLauncherWindowRevealed } from './linux-launcher-ready'
 import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia-egl-fallback'
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
-import { liveHudArgs, type LiveHudHandle, liveHudRuntimeFrom, registerLiveHud } from './live-hud-probe'
+import { liveHudArgs, type LiveHudHandle, liveHudRuntimeFrom, NOOP_LIVE_HUD, registerLiveHud } from './live-hud-probe'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { isLaunchableLocalPath } from './local-filesystem-path'
 import { localProfileIsLive } from './local-profile-liveness'
@@ -10891,7 +10891,7 @@ const backendShutdown = createBackendShutdownCoordinator(async (): Promise<void>
 })
 
 const quitTeardown = createQuitTeardownCoordinator(() => app.quit())
-let liveHud: LiveHudHandle | null = null
+let liveHud: LiveHudHandle = NOOP_LIVE_HUD
 
 const quitFinalization = createQuitFinalization({
   isWindows: IS_WINDOWS,
@@ -10917,7 +10917,7 @@ async function exitAfterBackendShutdown(code) {
   nvidiaEglRecovery.cleanExit()
 
   try {
-    await Promise.allSettled([backendShutdown.run(), liveHud?.shutdown()])
+    await Promise.allSettled([backendShutdown.run(), liveHud.shutdown()])
   } catch {
     // Already logged by backendShutdown; the exit must still happen.
   }
@@ -13520,9 +13520,7 @@ registerPetOverlayIpc({
 // --- HUD mode (chrome-free floating chat) — see hud-ipc.ts. ---------------
 liveHud = registerLiveHud(() => mainWindow, () => hudWindow, SOURCE_REPO_ROOT, HERMES_HOME, id => {
   const route = windowConnectionRoutes.get(id)
-  return !!route && (route.profile ?? primaryProfileKey()) === 'default' &&
-    primaryProfileKey() === 'default' && !primaryBackendIsRemote() &&
-    (!route.connectionId || route.connectionId === LOCAL_CONNECTION_ID)
+  return !!route && (route.profile ?? primaryProfileKey()) === 'default' && primaryProfileKey() === 'default' && !primaryBackendIsRemote() && (!route.connectionId || route.connectionId === LOCAL_CONNECTION_ID)
 }, async () => liveHudRuntimeFrom(await resolveHermesBackend([]), fileExists), win => streamThrottle.holdWindow(win))
 const hudIpc = registerHudIpc({
   isMac: IS_MAC,
@@ -17312,16 +17310,12 @@ app.on('before-quit', event => {
     sshConnections.size > 0 || sshBootstrapCoordinator.promises().length > 0 || sshTeardowns.hasPending()
 
   const teardownTasks: QuitTeardownTask[] = [
-    { run: (): Promise<void> => backendShutdown.run(), waitForCompletion: backendNeedsWait }
+    { run: (): Promise<void> => backendShutdown.run(), waitForCompletion: backendNeedsWait },
+    liveHud.quitTask()
   ]
 
   if (sshNeedsWait) {
     teardownTasks.push({ run: teardownSshForQuit, waitForCompletion: true })
-  }
-
-  if (liveHud?.hasActiveRun()) {
-    const activeLiveHud = liveHud
-    teardownTasks.push({ run: (): Promise<void> => activeLiveHud.shutdown(), waitForCompletion: true })
   }
 
   if (quitTeardown.begin(teardownTasks)) {

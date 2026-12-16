@@ -108,6 +108,19 @@ function billingFloor(value: unknown, previous: number) {
     : previous
 }
 
+function resolveStartedAt(
+  phase: LiveHudPhase,
+  snapStartedAt: number | null,
+  currentStartedAt: number | null,
+  now: number
+): number | null {
+  if (phase === 'error') {
+    return null
+  }
+
+  return phase === 'live' ? (snapStartedAt ?? currentStartedAt ?? now) : (snapStartedAt ?? currentStartedAt)
+}
+
 function applySnapshot(state: LiveHudState, text: string, now: number): LiveHudState {
   let snap: LiveHudSnapshot
 
@@ -142,12 +155,7 @@ function applySnapshot(state: LiveHudState, text: string, now: number): LiveHudS
     minimumSeconds: billingFloor(snap.minimumSeconds, state.minimumSeconds),
     phase,
     speak: snap.speak === true,
-    startedAt:
-      phase === 'error'
-        ? null
-        : phase === 'live'
-          ? (snapStartedAt ?? state.startedAt ?? now)
-          : (snapStartedAt ?? state.startedAt),
+    startedAt: resolveStartedAt(phase, snapStartedAt, state.startedAt, now),
     status: typeof snap.status === 'string' ? snap.status : state.status
   }
 }
@@ -155,48 +163,32 @@ function applySnapshot(state: LiveHudState, text: string, now: number): LiveHudS
 /** Whether a session event still belongs on screen (not after the user stopped). */
 const sessionOpen = (phase: LiveHudPhase) => phase === 'starting' || phase === 'live'
 
-export function reduceLiveHudEvent(state: LiveHudState, event: LiveHudEvent, now = Date.now()): LiveHudState {
-  const text = String(event.text ?? '')
+type EventReducer = (state: LiveHudState, text: string, now: number) => LiveHudState
 
-  switch (event.kind) {
-    case 'snapshot':
-      return applySnapshot(state, text, now)
-    case 'billable':
-      return sessionOpen(state.phase) ? { ...state, startedAt: state.startedAt ?? now } : state
-    case 'ready':
-      return sessionOpen(state.phase)
-        ? {
-            ...state,
-            error: '',
-            phase: 'live',
-            startedAt: state.startedAt ?? now,
-            status: text || state.status
-          }
-        : state
-    case 'partial':
-      return sessionOpen(state.phase) ? { ...state, transcript: text } : state
-    case 'action':
-      return sessionOpen(state.phase) ? { ...state, actions: [...state.actions, text].slice(-MAX_ACTIONS) } : state
-    case 'status':
-      return state.phase === 'idle' ? state : { ...state, status: text }
-    case 'error':
-      // A manual Stop tears the worker down; whatever it reports then is not a failure
-      // unless closure of a billable session could not be confirmed.
-      return state.phase === 'idle' || (state.phase === 'stopping' && !text.includes('check usage'))
-        ? state
-        : {
-            ...state,
-            error: text,
-            paused: false,
-            phase: 'error',
-            startedAt: null
-          }
-    case 'stopped':
-      // Keep a real failure on screen until the user dismisses it.
-      return state.phase === 'error' ? state : IDLE_LIVE_HUD
-    default:
-      return state
-  }
+const EVENT_REDUCERS: Record<LiveHudEventKind, EventReducer> = {
+  action: (state, text) =>
+    sessionOpen(state.phase) ? { ...state, actions: [...state.actions, text].slice(-MAX_ACTIONS) } : state,
+  billable: (state, _text, now) => (sessionOpen(state.phase) ? { ...state, startedAt: state.startedAt ?? now } : state),
+  error: (state, text) =>
+    // A manual Stop tears the worker down; whatever it reports then is not a failure
+    // unless closure of a billable session could not be confirmed.
+    state.phase === 'idle' || (state.phase === 'stopping' && !text.includes('check usage'))
+      ? state
+      : { ...state, error: text, paused: false, phase: 'error', startedAt: null },
+  partial: (state, text) => (sessionOpen(state.phase) ? { ...state, transcript: text } : state),
+  ready: (state, text, now) =>
+    sessionOpen(state.phase)
+      ? { ...state, error: '', phase: 'live', startedAt: state.startedAt ?? now, status: text || state.status }
+      : state,
+  snapshot: applySnapshot,
+  status: (state, text) => (state.phase === 'idle' ? state : { ...state, status: text }),
+  stopped: state => (state.phase === 'error' ? state : IDLE_LIVE_HUD)
+}
+
+export function reduceLiveHudEvent(state: LiveHudState, event: LiveHudEvent, now = Date.now()): LiveHudState {
+  const reducer = EVENT_REDUCERS[event.kind as LiveHudEventKind]
+
+  return reducer ? reducer(state, String(event.text ?? ''), now) : state
 }
 
 // ── remembered setup ─────────────────────────────────────────────────────────

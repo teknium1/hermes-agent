@@ -659,6 +659,26 @@ test('macOS microphone permission gate blocks denied access and requests when no
     assert.equal(s.workerSpawns().length, 0)
 
     h.systemPreferences.getMediaAccessStatus.mockReturnValueOnce('not-determined')
+    let resolveMic: ((v: boolean) => void) | null = null
+    h.systemPreferences.askForMediaAccess.mockImplementationOnce(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveMic = resolve
+        })
+    )
+    h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+    const stoppedDuringMic = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+    const stoppedRejection = assert.rejects(stoppedDuringMic, /was not started/)
+    await flush()
+    await flush()
+    h.handlers.get('hermes:live-hud:stop')!(s.ev)
+    assert.equal(s.snaps().at(-1).phase, 'idle')
+    resolveMic!(true)
+    await stoppedRejection
+    assert.equal(s.workerSpawns().length, 0)
+    assert.equal(s.snaps().at(-1).phase, 'idle')
+
+    h.systemPreferences.getMediaAccessStatus.mockReturnValueOnce('not-determined')
     h.systemPreferences.askForMediaAccess.mockResolvedValueOnce(true)
     h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
     const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)

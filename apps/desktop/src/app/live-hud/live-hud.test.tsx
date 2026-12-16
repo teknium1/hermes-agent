@@ -326,6 +326,31 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect($liveHud.get().error).toMatch(/HUD did not open in time/)
   })
 
+  it('cancels launch cleanly when Stop is pressed while HUD open is pending', async () => {
+    $hudActive.set(false)
+    let resolveHudOpen: (() => void) | null = null
+    const hudOpen = vi.fn(
+      () =>
+        new Promise<{ ok: boolean }>(resolve => {
+          resolveHudOpen = () => resolve({ ok: true })
+        })
+    )
+    ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.hud = { open: hudOpen }
+
+    const pending = startLiveHud(false)
+    await Promise.resolve()
+    expect(hudOpen).toHaveBeenCalledTimes(1)
+
+    act(() => stopLiveHud())
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect($liveHud.get().phase).toBe('stopping')
+
+    resolveHudOpen!()
+    await pending
+    expect(start).not.toHaveBeenCalled()
+    expect($liveHud.get().phase).toBe('stopping')
+  })
+
   it('latches billable clock from billable event/snapshot and surfaces check-usage error during stopping', () => {
     const starting = reduceLiveHudEvent(
       $liveHud.get(),

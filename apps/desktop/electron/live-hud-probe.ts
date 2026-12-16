@@ -21,7 +21,17 @@ const APPROVAL_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-
 
 export type LiveHudPhase = 'starting' | 'live' | 'stopping' | 'idle' | 'error'
 export type EmergencyShortcut = { accelerator: string; label: string; fallback: boolean }
-export type LiveHudHandle = { hasActiveRun: () => boolean; shutdown: () => Promise<void> }
+export type LiveHudQuitTask = { waitForCompletion: boolean; run: () => Promise<void> | void }
+export type LiveHudHandle = {
+  hasActiveRun: () => boolean
+  shutdown: () => Promise<void>
+  quitTask: () => LiveHudQuitTask
+}
+export const NOOP_LIVE_HUD: LiveHudHandle = {
+  hasActiveRun: () => false,
+  shutdown: async () => {},
+  quitTask: () => ({ run: () => undefined, waitForCompletion: false })
+}
 type Sender = Electron.IpcMainEvent | Electron.IpcMainInvokeEvent
 
 export function emergencyShortcuts(platform: NodeJS.Platform = process.platform): readonly EmergencyShortcut[] {
@@ -376,7 +386,7 @@ export function registerLiveHud(
   const devPython = process.env.HERMES_DESKTOP_PYTHON
   const packaged = app.isPackaged
   if (!liveHudEnabled() || (!packaged && !devPython)) {
-    return { hasActiveRun: () => false, shutdown: async () => {} } // no handlers at all for public/web/unsupported hosts
+    return NOOP_LIVE_HUD // no handlers at all for public/web/unsupported hosts
   }
   const resolveRuntime = async (): Promise<LiveHudRuntime | null> =>
     packaged ? packagedRuntime().catch(() => null) : { python: devPython!, root, env: {} }
@@ -636,6 +646,175 @@ export function registerLiveHud(
     return { runtime, overlay }
   }
 
+  function handleWorkerLine(current: Run, line: string) {
+    if (run !== current) {
+      return
+    }
+    let msg: { kind?: unknown; text?: unknown; id?: unknown; x?: unknown; y?: unknown }
+    try {
+      msg = JSON.parse(line)
+    } catch {
+      return // non-protocol driver output
+    }
+    if (!msg || typeof msg !== 'object') {
+      return
+    }
+    const { kind, text } = msg
+    if (typeof kind !== 'string') {
+      return
+    }
+    if (kind.startsWith('audio-')) {
+      workerAudio(current, kind, text)
+      return
+    }
+    if (kind === 'cancel-approval') {
+      current.approval?.abort()
+      return
+    }
+    if (kind === 'clear') {
+      labels.clear()
+      write(current, 'cleared')
+      return
+    }
+    if (kind === 'label') {
+      if (state.phase === 'live' && !state.paused && !current.approving && typeof text === 'string') {
+        labels.show(Number(msg.x), Number(msg.y), text)
+      }
+      return
+    }
+    if (kind === 'approve') {
+      if (!isApprovalId(msg.id)) {
+        return
+      }
+      if (typeof text !== 'string' || state.phase !== 'live') {
+        write(current, `deny ${msg.id}`)
+        return
+      }
+      void approve(current, msg.id, text)
+      return
+    }
+    if (typeof text !== 'string') {
+      return
+    }
+    updateWorkerState(current, kind, text)
+  }
+
+  function spawnWorker(current: Run, runtime: LiveHudRuntime, wantSpeak: boolean, onLock: () => void) {
+    let child: ChildProcessWithoutNullStreams
+    try {
+      child = spawn(runtime.python, ['-u', '-m', 'apps.desktop.scripts.live_hud', '--desktop'], {
+        cwd: runtime.root,
+        env: {
+          ...process.env,
+          ...runtime.env,
+          ...(packaged ? { HUD_WINDWALKER: '1' } : {}),
+          HERMES_HOME: process.env.HUD_QA ? process.env.HUD_AUTH_HOME || home : home,
+          HUD_SPEAK: wantSpeak ? '1' : '0',
+          HUD_OWNER_PID: String(process.pid)
+        },
+        stdio: 'pipe',
+        windowsHide: true
+      })
+    } catch (error) {
+      const msg = spawnErrorMessage(error)
+      finish(current, msg)
+      throw new Error(msg)
+    }
+    current.child = child
+    current.stopLockWatch = watchLinuxScreenLock(onLock)
+    set({ status: 'Connecting', startedAt: 0 })
+    child.stdin.on('error', () => {})
+    child.stderr.pipe(process.stderr, { end: false })
+    // Independent of stdout traffic: the worker exits if this stops arriving.
+    current.heartbeat = setInterval(() => write(current, 'heartbeat'), LIVE_HUD_HEARTBEAT_MS)
+    child.once('error', error => finish(current, spawnErrorMessage(error)))
+    let exitDrain: ReturnType<typeof setTimeout> | undefined
+    const completeExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (exitDrain) {
+        clearTimeout(exitDrain)
+        exitDrain = undefined
+      }
+      finish(
+        current,
+        workerExitError({
+          asked: state.phase === 'stopping',
+          billable: current.billable === true,
+          confirmed: current.confirmed === true,
+          existingError: state.error,
+          phase: state.phase,
+          code,
+          signal
+        })
+      )
+    }
+    // Wait for 'close' so buffered stdout lines (closed, error, billable) drain before teardown.
+    child.once('close', (code, signal) => completeExit(code, signal))
+    child.once('exit', (code, signal) => {
+      if (run !== current || exitDrain) {
+        return
+      }
+      exitDrain = setTimeout(() => completeExit(code, signal), LIVE_HUD_CLOSE_DRAIN_MS)
+      current.timers.push(exitDrain)
+    })
+    createInterface({ input: child.stdout }).on('line', line => handleWorkerLine(current, line))
+  }
+
+  async function requestConsentAndMic(
+    current: Run,
+    e: Electron.IpcMainInvokeEvent,
+    overlay: BrowserWindow | null,
+    owner: BrowserWindow | null,
+    wantSpeak: boolean,
+    gone: () => void,
+    end: () => void
+  ) {
+    // Keep authoritative native consent above the always-on-top HUD.
+    let consent = 0
+    try {
+      consent = (
+        await promptAboveHud(overlay, {
+          type: 'question',
+          title: LIVE_HUD_CONSENT_TITLE,
+          message: LIVE_HUD_CONSENT_MESSAGE,
+          detail: consentDetail(wantSpeak, current.shortcut),
+          buttons: [...LIVE_HUD_CONSENT_BUTTONS],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+          signal: current.abort?.signal
+        })
+      ).response
+    } catch {
+      consent = 0
+    } finally {
+      // GTK must not receive a second close for an already dismissed prompt.
+      current.abort = undefined
+    }
+    if (run === current && !overlay && hud() && hud() !== owner) {
+      owner?.removeListener('hide', end)
+      const detach = current.detach
+      const late = guard(hud()!.webContents, [hud()!], gone, end)
+      current.detach = () => (detach(), late())
+    }
+    if (run !== current || consent !== 1 || !trusted(e)) {
+      finish(current)
+      throw new Error('Windwalker was not started.')
+    }
+    const micError = await ensureMacMicrophoneAccess(() => {
+      if (run === current) {
+        set({ status: 'Waiting for microphone permission' })
+      }
+    })
+    if (run !== current || !trusted(e)) {
+      finish(current)
+      throw new Error('Windwalker was not started.')
+    }
+    if (micError) {
+      finish(current, micError)
+      throw new Error(micError)
+    }
+  }
+
   ipcMain.handle('hermes:live-hud:start', async (e, speak: unknown = false) => {
     const { runtime, overlay } = await prepare(e)
     if (run) {
@@ -698,162 +877,8 @@ export function registerLiveHud(
       status: 'Waiting for consent',
       error: ''
     })
-
-    // Keep authoritative native consent above the always-on-top HUD.
-    let consent = 0
-    try {
-      consent = (
-        await promptAboveHud(overlay, {
-          type: 'question',
-          title: LIVE_HUD_CONSENT_TITLE,
-          message: LIVE_HUD_CONSENT_MESSAGE,
-          detail: consentDetail(wantSpeak, shortcut),
-          buttons: [...LIVE_HUD_CONSENT_BUTTONS],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-          signal: current.abort?.signal
-        })
-      ).response
-    } catch {
-      consent = 0
-    } finally {
-      // GTK must not receive a second close for an already dismissed prompt.
-      current.abort = undefined
-    }
-    if (run === current && !overlay && hud() && hud() !== owner) {
-      owner?.removeListener('hide', end)
-      const detach = current.detach
-      const late = guard(hud()!.webContents, [hud()!], gone, end)
-      current.detach = () => (detach(), late())
-    }
-    if (run !== current || consent !== 1 || !trusted(e)) {
-      finish(current)
-      throw new Error('Windwalker was not started.')
-    }
-
-    const micError = await ensureMacMicrophoneAccess(() => {
-      if (run === current) {
-        set({ status: 'Waiting for microphone permission' })
-      }
-    })
-    if (run !== current || !trusted(e)) {
-      finish(current)
-      throw new Error('Windwalker was not started.')
-    }
-    if (micError) {
-      finish(current, micError)
-      throw new Error(micError)
-    }
-
-    let child: ChildProcessWithoutNullStreams
-    try {
-      child = spawn(runtime.python, ['-u', '-m', 'apps.desktop.scripts.live_hud', '--desktop'], {
-        cwd: runtime.root,
-        env: {
-          ...process.env,
-          ...runtime.env,
-          ...(packaged ? { HUD_WINDWALKER: '1' } : {}),
-          HERMES_HOME: process.env.HUD_QA ? process.env.HUD_AUTH_HOME || home : home,
-          HUD_SPEAK: wantSpeak ? '1' : '0',
-          HUD_OWNER_PID: String(process.pid)
-        },
-        stdio: 'pipe',
-        windowsHide: true
-      })
-    } catch (error) {
-      const msg = spawnErrorMessage(error)
-      finish(current, msg)
-      throw new Error(msg)
-    }
-    current.child = child
-    current.stopLockWatch = watchLinuxScreenLock(end)
-    set({ status: 'Connecting', startedAt: 0 })
-    child.stdin.on('error', () => {})
-    child.stderr.pipe(process.stderr, { end: false })
-    // Independent of stdout traffic: the worker exits if this stops arriving.
-    current.heartbeat = setInterval(() => write(current, 'heartbeat'), LIVE_HUD_HEARTBEAT_MS)
-    child.once('error', error => finish(current, spawnErrorMessage(error)))
-    let exitDrain: ReturnType<typeof setTimeout> | undefined
-    const completeExit = (code: number | null, signal: NodeJS.Signals | null) => {
-      if (exitDrain) {
-        clearTimeout(exitDrain)
-        exitDrain = undefined
-      }
-      finish(
-        current,
-        workerExitError({
-          asked: state.phase === 'stopping',
-          billable: current.billable === true,
-          confirmed: current.confirmed === true,
-          existingError: state.error,
-          phase: state.phase,
-          code,
-          signal
-        })
-      )
-    }
-    // Wait for 'close' so buffered stdout lines (closed, error, billable) drain before teardown.
-    child.once('close', (code, signal) => completeExit(code, signal))
-    child.once('exit', (code, signal) => {
-      if (run !== current || exitDrain) {
-        return
-      }
-      exitDrain = setTimeout(() => completeExit(code, signal), LIVE_HUD_CLOSE_DRAIN_MS)
-      current.timers.push(exitDrain)
-    })
-    createInterface({ input: child.stdout }).on('line', line => {
-      if (run !== current) {
-        return
-      }
-      let msg: { kind?: unknown; text?: unknown; id?: unknown; x?: unknown; y?: unknown }
-      try {
-        msg = JSON.parse(line)
-      } catch {
-        return // non-protocol driver output
-      }
-      if (!msg || typeof msg !== 'object') {
-        return
-      }
-      const { kind, text } = msg
-      if (typeof kind !== 'string') {
-        return
-      }
-      if (kind.startsWith('audio-')) {
-        workerAudio(current, kind, text)
-        return
-      }
-      if (kind === 'cancel-approval') {
-        current.approval?.abort()
-        return
-      }
-      if (kind === 'clear') {
-        labels.clear()
-        write(current, 'cleared')
-        return
-      }
-      if (kind === 'label') {
-        if (state.phase === 'live' && !state.paused && !current.approving && typeof text === 'string') {
-          labels.show(Number(msg.x), Number(msg.y), text)
-        }
-        return
-      }
-      if (kind === 'approve') {
-        if (!isApprovalId(msg.id)) {
-          return
-        }
-        if (typeof text !== 'string' || state.phase !== 'live') {
-          write(current, `deny ${msg.id}`)
-          return
-        }
-        void approve(current, msg.id, text)
-        return
-      }
-      if (typeof text !== 'string') {
-        return
-      }
-      updateWorkerState(current, kind, text)
-    })
+    await requestConsentAndMic(current, e, overlay, owner, wantSpeak, gone, end)
+    spawnWorker(current, runtime, wantSpeak, end)
     return done
   })
 
@@ -938,5 +963,9 @@ export function registerLiveHud(
     clearTimeout(failsafe)
   }
 
-  return { hasActiveRun: () => run !== undefined, shutdown }
+  return {
+    hasActiveRun: () => run !== undefined,
+    shutdown,
+    quitTask: () => ({ run: shutdown, waitForCompletion: run !== undefined })
+  }
 }
