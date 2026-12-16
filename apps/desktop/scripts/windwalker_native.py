@@ -17,6 +17,9 @@ Deliberate limits (reported by ``preflight`` as gaps):
   that hits zero or several unrelated elements is refused instead of guessed.
 - Sensitive windows (credential / security prompts, password managers) cannot be redacted without
   rectangles, so sharing pauses while one is on screen.
+- The HUD and its labels float above every app, so z-order alone never says which window has keyboard
+  focus. The OS foreground app (``lsappinfo`` / ``GetForegroundWindow``) decides; when the HUD itself
+  has focus, or focus cannot be read while a Hermes window floats on top, input is refused.
 """
 
 from __future__ import annotations
@@ -25,11 +28,12 @@ import base64
 import io
 import os
 import re
+import subprocess as sp
 import sys
 import time
 from typing import Any, Optional
 
-from .windwalker_screen import DesktopScreen
+from .windwalker_screen import DesktopScreen, terminal_control
 
 # Interaction is refused on these (terminals, shells, the HUD itself, OS security surfaces).
 PROTECTED = re.compile(
@@ -37,9 +41,15 @@ PROTECTED = re.compile(
     r"command prompt|windowsterminal|conhost|password|passwort|polkit|authentication|keyring|"
     r"pinentry|sudo|keychain|1password|bitwarden|lastpass|dashlane|keepass|securityagent|"
     r"coreautha|loginwindow|consent\.exe|credentialuibroker|logonui|user account control|"
-    r"windows security|system settings|system preferences|hermes",
+    r"windows security|system settings|system preferences",
     re.IGNORECASE,
 )
+# Hermes surfaces by identity: its app name, or a window title Hermes itself sets ("Hermes",
+# "Hermes — quick check", "Hermes Agent - Dashboard"). A document or tab that merely mentions
+# hermes ("hermes.md - Notepad", "NousResearch/hermes-agent") is an ordinary window.
+HERMES_APP = re.compile(r"^hermes\b", re.IGNORECASE)
+HERMES_TITLE = re.compile(r"^\s*hermes(?:\s+agent)?(?:$|\s*[—–:|-]\s|\s+update\b)", re.IGNORECASE)
+
 # Frames are not shared while one of these is visible anywhere on screen.
 SENSITIVE = re.compile(
     r"password|passwort|keychain|1password|bitwarden|lastpass|dashlane|keepass|securityagent|"
@@ -122,11 +132,59 @@ def _text(w: dict[str, Any]) -> str:
     return f"{w.get('app_name', '')} {w.get('title', '')}"
 
 
+def is_hermes(w: dict[str, Any]) -> bool:
+    return bool(
+        HERMES_APP.search(str(w.get("app_name", "")).strip())
+        or HERMES_TITLE.search(str(w.get("title", "")))
+    )
+
+
 def is_protected(w: dict[str, Any], owner: Optional[int] = None) -> bool:
     owner = _owner_pid() if owner is None else owner
-    return (owner is not None and w.get("pid") == owner) or bool(
-        PROTECTED.search(_text(w))
+    return (
+        (owner is not None and w.get("pid") == owner)
+        or is_hermes(w)
+        or bool(PROTECTED.search(_text(w)))
     )
+
+
+def _focused_mac() -> Optional[dict[str, int]]:
+    # LaunchServices front app; NSWorkspace needs a run loop this worker does not have.
+    asn = sp.run(["lsappinfo", "front"], capture_output=True, encoding="utf-8",
+                 timeout=2, check=False, stdin=sp.DEVNULL).stdout.strip()
+    if not asn:
+        return None
+    out = sp.run(["lsappinfo", "info", "-only", "pid", asn], capture_output=True,
+                 encoding="utf-8", timeout=2, check=False, stdin=sp.DEVNULL).stdout
+    m = re.search(r'"?pid"?\s*=\s*(\d+)', out)
+    return {"pid": int(m.group(1))} if m and int(m.group(1)) > 0 else None
+
+
+def _focused_win() -> Optional[dict[str, int]]:
+    import ctypes as c
+    from ctypes import wintypes as wt
+
+    user32 = c.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined]
+    user32.GetForegroundWindow.restype = wt.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wt.HWND, c.POINTER(wt.DWORD)]
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None  # secure desktop / switching: unknown
+    pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, c.byref(pid))
+    return {"pid": int(pid.value), "window_id": int(hwnd)} if pid.value else None
+
+
+def focused_app(platform: Optional[str] = None) -> Optional[dict[str, int]]:
+    """OS keyboard-focus owner ``{"pid", ["window_id"]}``, or None when it cannot be read."""
+    platform = platform or sys.platform
+    probe = {"darwin": _focused_mac, "win32": _focused_win}.get(platform)
+    if probe is None:
+        return None
+    try:
+        return probe()
+    except (OSError, ValueError, AttributeError, sp.SubprocessError):
+        return None
 
 
 def is_sensitive(w: dict[str, Any]) -> bool:
@@ -202,10 +260,14 @@ def preflight(
         caps["accessibility"] = status.get("accessibility")
         caps["screen_recording"] = status.get("screen_recording")
         if status.get("ready") is not True:
-            reason = "macOS Accessibility and Screen Recording grants are required"
+            reason = _mac_grant_reason(status)
     elif platform == "win32":
-        if status is not None and status.get("ready") is False:
-            reason = "cua-driver doctor reports the driver is not ready"
+        if status is not None and status.get("ready") is not True:
+            reason = (
+                "cua-driver doctor reports the driver is not ready; run `hermes computer-use doctor`"
+                if status.get("ready") is False
+                else "cua-driver health could not be confirmed; run `hermes computer-use doctor`"
+            )
         gaps.append(
             "Elevated (admin) windows and UAC secure desktop are unreachable from a normal-integrity driver."
         )
@@ -251,6 +313,28 @@ def preflight(
         "capabilities": caps,
         "gaps": gaps,
     }
+
+
+def _mac_grant_reason(status: dict[str, Any]) -> str:
+    """Name exactly which macOS grant is missing or unconfirmed; never guess from ``ready`` alone."""
+    names = {"accessibility": "Accessibility", "screen_recording": "Screen Recording"}
+    missing = [n for k, n in names.items() if status.get(k) is False]
+    unknown = [n for k, n in names.items() if status.get(k) is None]
+    if not status.get("installed", True):
+        return "cua-driver is not installed; run `hermes computer-use install`"
+    if missing:
+        return (
+            " and ".join(missing)
+            + " not granted to CuaDriver: open System Settings > Privacy & Security, allow it, then restart Live"
+        )
+    if unknown:
+        detail = f" ({status['error']})" if status.get("error") else ""
+        return (
+            "Could not confirm the macOS "
+            + " and ".join(unknown)
+            + f" grant{detail}; run `hermes computer-use permissions` and retry"
+        )
+    return "macOS Accessibility and Screen Recording grants are required"
 
 
 def _mac_window_origin(wid):
@@ -313,20 +397,49 @@ class NativeScreen(DesktopScreen):
         )
 
     def sensitive(self, w: dict[str, Any]) -> bool:
+        # Without rectangles nothing can be blacked out: terminals and other Hermes instances hold
+        # sharing. Our own HUD/main window (owner pid) is visible in frames by design.
         return bool(
             SENSITIVE.search(_text(w))
-            or (str(w.get("pid")) != self.owner() and PROTECTED.search(_text(w)))
+            or (
+                str(w.get("pid")) != self.owner()
+                and (PROTECTED.search(_text(w)) or is_hermes(w))
+            )
         )
+
+    def sensitive_name(self) -> str:
+        """App name (never the title, which can carry secrets) of the first window holding sharing."""
+        for w in self.visible():
+            if self.sensitive(w):
+                return str(w.get("app_name") or "").strip()[:40] or "A sensitive window"
+        return ""
 
     def target(self, x, y):
         raise ValueError(
             "Window geometry unavailable"
         )  # TryCUA exposes no window rects; see click()
 
+    def focused(self) -> Optional[dict[str, int]]:
+        return focused_app()
+
     def frontmost(self) -> dict[str, Any]:
+        """The window that has keyboard focus. The HUD and labels float above it and are skipped
+        in z-order, but if the OS says Hermes owns focus, input would land in the HUD: refuse."""
         from tools.computer_use.cua_backend_capture import _is_cua_driver_self_window
 
+        owner = self.owner()
         rows = [w for w in self.visible() if not _is_cua_driver_self_window(w)]
+        ours = [w for w in rows if str(w.get("pid")) == owner]
+        rows = [w for w in rows if str(w.get("pid")) != owner]
+        focus = self.focused()
+        if focus is not None:
+            if str(focus["pid"]) == owner:
+                raise ValueError("Protected window: Hermes has focus, click the app to use")
+            exact = [w for w in rows if w.get("window_id") == focus.get("window_id")]
+            rows = exact or [w for w in rows if w.get("pid") == focus["pid"]]
+        elif ours and (not rows or ours[0].get("z_index", 0) >= rows[0].get("z_index", 0)):
+            # A Hermes window is on top and focus is unreadable: it may own the keyboard.
+            raise ValueError("Protected window: focused window unknown while Hermes is on top")
         if not rows:
             raise ValueError("No window")
         if len(rows) > 1 and rows[1].get("z_index") == rows[0].get("z_index"):
@@ -388,10 +501,14 @@ class NativeScreen(DesktopScreen):
         if self.sensitive_visible():
             return None
         data = self.grab()
-        image, active = self.last, str(self.current()[0])
+        try:
+            active: Optional[str] = str(self.current()[0])
+        except ValueError:
+            active = None  # protected/unknown focus: the frame is safe to share, input stays refused
         if self.sensitive_visible():
             return None
-        return data, image, active
+        return data, self.last, active
+
 
     # ----- input ----------------------------------------------------------
     def settle(self, wid, timeout=1.0, need=2):
@@ -472,8 +589,10 @@ class NativeScreen(DesktopScreen):
         self.accept_active(wid)
         cap = self.b.capture(mode="som", pid=pid, window_id=wid)
         element = self.hit(cap.elements, *self.native_point(op))
-        if (element.window_id and element.window_id != wid) or (
-            element.pid and element.pid != pid
+        if (
+            (element.window_id and element.window_id != wid)
+            or (element.pid and element.pid != pid)
+            or terminal_control(element)
         ):
             raise ValueError("Protected control")
         target = {"element": element.index}

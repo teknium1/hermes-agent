@@ -32,6 +32,16 @@ PROTECTED = re.compile(
     r"terminal|xterm|konsole|alacritty|kitty|tilix|terminator|urxvt|wezterm|ghostty|ptyxis|org\.gnome\.console|xfce4-terminal|foot\b",
     re.IGNORECASE,
 )
+# Controls that execute what is typed into them, embedded in otherwise ordinary apps (IDE terminal
+# panels, debug consoles, notebook shells). Matched on accessibility role + label, never on content.
+TERMINAL_CONTROL = re.compile(
+    r"\bterminal\b|\bxterm\b|\bconsole\b|\bpowershell\b|\bshell\b|\bbash\b|\bzsh\b|\bcmd\.exe\b",
+    re.IGNORECASE,
+)
+TEXT_INPUT_ROLE = re.compile(
+    r"^(?:axtextarea|axtextfield|text ?area|text ?field|edit|entry|text|document|textbox)$",
+    re.IGNORECASE,
+)
 # Spreadsheet/formula injection: a leading sign followed by a function call, DDE pipe or sheet ref.
 FORMULA = re.compile(r"[A-Za-z_][\w.]*\s*\(|\||![$A-Za-z]|^\S*:\S*!")
 
@@ -62,15 +72,32 @@ def safe_text(text):
     return text
 
 
-def label_rect(x, y, size):
-    """Screen-pixel rectangle a label window may occupy (mirrors windwalker-labels.ts)."""
+def terminal_control(e):
+    """An accessibility element that runs what is typed into it (IDE terminal, debug console).
+
+    A terminal role always counts; a label only on a text-input role, so a "Cloud Console" link
+    or a "Terminal" menu in an ordinary page never blocks normal typing."""
+    role = str(getattr(e, "role", "") or "")
+    if re.search(r"terminal", role, re.IGNORECASE):
+        return True
+    return bool(
+        TEXT_INPUT_ROLE.search(role)
+        and TERMINAL_CONTROL.search(str(getattr(e, "label", "") or ""))
+    )
+
+
+def label_rect(x, y, size, scale=1.0):
+    """Screen-pixel rectangle a label window may occupy (mirrors windwalker-labels.ts).
+
+    Labels are sized in display points; ``scale`` is image pixels per point (HiDPI captures)."""
     w, h = size
     px, py = round(x * (w - 1) / 1000), round(y * (h - 1) / 1000)
-    lw, lh = min(w, LABEL_W), min(h, LABEL_H)
+    lw, lh = min(w, round(LABEL_W * scale)), min(h, round(LABEL_H * scale))
     right, above = px > w / 2, py > h / 2
-    left = min(max(px - (lw - 10 if right else 10), 0), w - lw)
-    top = min(max(py - (lh - 10 if above else 10), 0), h - lh)
-    pad = 6
+    edge = round(10 * scale)
+    left = min(max(px - (lw - edge if right else edge), 0), w - lw)
+    top = min(max(py - (lh - edge if above else edge), 0), h - lh)
+    pad = round(6 * scale)
     return (left - pad, top - pad, left + lw + pad, top + lh + pad)
 
 
@@ -499,9 +526,13 @@ class DesktopScreen:
             ):
                 continue
             if shot is None:
+                name = self.hold_name()
                 if not self.live:
                     rt.emit(
-                        "error", "Hide sensitive windows before sharing your desktop."
+                        "error",
+                        f"Hide or minimize {name} before sharing your desktop."
+                        if name
+                        else "Hide sensitive windows before sharing your desktop.",
                     )
                     return
                 # Hold sharing (not pause): drop frames the model could act on.
@@ -509,7 +540,10 @@ class DesktopScreen:
                 if not getattr(self, "held", False):
                     self.held = True
                     self.interrupt()
-                    rt.emit("status", "Sensitive window open · sharing held")
+                    rt.emit(
+                        "status",
+                        f"{name} open · sharing held" if name else "Sensitive window open · sharing held",
+                    )
                     rt.log("held")
                 await a.sleep(0.5)
                 continue
@@ -528,6 +562,29 @@ class DesktopScreen:
                 self.live = True
                 rt.emit("ready", "Sharing entire desktop")
             await a.sleep(1.01)
+
+    def hold_name(self):
+        """App name to show the user for a held frame; never a title (titles can carry secrets)."""
+        name = getattr(self, "sensitive_name", None)
+        try:
+            return name() if callable(name) else ""
+        except (ValueError, sp.SubprocessError, OSError):
+            return ""
+
+    def embedded_terminal(self, wid, pid):
+        """Refuse keyboard input while a terminal-like control may hold focus inside this window."""
+        try:
+            cap = self.b.capture(mode="ax", pid=pid, window_id=wid)
+        except (RuntimeError, OSError, ValueError, TimeoutError):
+            return  # canvas apps expose no tree; the window itself already passed blocked()
+        elements = list(getattr(cap, "elements", None) or [])
+        focused = [
+            e for e in elements if (getattr(e, "attributes", None) or {}).get("focused")
+        ]
+        if any(terminal_control(e) for e in (focused or elements)):
+            raise ValueError(
+                "Protected control: an embedded terminal is open in this window; close it before typing"
+            )
 
     def seen(self):
         """Frames the model saw that are still valid (parent may clear self.recent)."""
@@ -562,12 +619,14 @@ class DesktopScreen:
         W, H = self.last.size
         box = (max(0, x - 32), max(0, y - 32), min(W, x + 32), min(H, y + 32))
         sx, sy = W / self.size[0], H / self.size[1]
+        native = getattr(self, "native_size", None)
+        scale = self.size[0] / native[0] if native else 1.0
         for _, old, labels in shots:
             if old.size != self.last.size:
                 return True
             mask = Image.new("L", (box[2] - box[0], box[3] - box[1]), 255)
             for _, lx, ly in labels:
-                l, t, r, b = label_rect(lx, ly, self.size)
+                l, t, r, b = label_rect(lx, ly, self.size, scale)
                 mask.paste(
                     0,
                     (
@@ -753,6 +812,8 @@ class DesktopScreen:
             self.accept_active(wid)
             if str(wid) != str(self.expected):
                 self.expected_parent, self.expected = int(self.expected), str(wid)
+            if name in ("type", "key"):
+                self.embedded_terminal(wid, pid)
             self.b.capture(mode="vision", pid=pid, window_id=wid)
             self.guard(epoch)
             if self.current() != (wid, pid):

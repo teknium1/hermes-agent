@@ -25,6 +25,13 @@ export function labelPoint(x: number, y: number, displays: Rect[]) {
   }
 }
 
+// Which displays the worker's 0..1000 space covers. X11 captures the whole root (every
+// monitor); the native macOS/Windows lane captures only the primary display, so mapping
+// over the union would drift labels onto the wrong monitor.
+export function labelSpace(platform: string, all: Rect[], primary: Rect): Rect[] {
+  return platform === 'linux' && all.length ? all : [primary]
+}
+
 // A label is never a Hermes renderer. No preload, permissions, scripts, links or focus.
 export function windwalkerLabels() {
   const labels = new Map<BrowserWindow, ReturnType<typeof setTimeout>>()
@@ -55,8 +62,12 @@ export function windwalkerLabels() {
     ) {
       return
     }
-    const displays = screen.getAllDisplays().map(d => d.bounds)
-    if (!displays.length) {
+    const displays = labelSpace(
+      process.platform,
+      screen.getAllDisplays().map(d => d.bounds),
+      screen.getPrimaryDisplay().bounds
+    )
+    if (!displays.length || displays.some(d => d.width <= 0 || d.height <= 0)) {
       return
     }
     const { x: px, y: py } = labelPoint(x, y, displays)

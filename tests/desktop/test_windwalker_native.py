@@ -285,6 +285,62 @@ class Native(unittest.TestCase):
         ax[1].attributes = {"focused": True}
         self.assertEqual(s.control_context(key), ((10, 100), "Notes.txt", "Save"))
 
+    def test_hud_on_top_follows_os_focus_and_never_types_into_hud(self):
+        # The HUD floats above everything (highest z) but the user is typing in Notes.
+        hud = win(30, int(OWNER), "Hermes", app="Hermes", z=99)
+        s = Fake([hud] + self.apps)
+        s.focused = lambda: {"pid": 100}
+        self.assertEqual(s.current(), (10, 100))
+        s.act({"action": "type", "text": "hello"}, 0)
+        self.assertIn(("type", "hello"), s.calls)
+        # HUD itself has keyboard focus: frames still flow, input is refused, nothing typed.
+        s = Fake([hud] + self.apps)
+        s.focused = lambda: {"pid": int(OWNER)}
+        _data, _image, active = s.private_frame()
+        self.assertIsNone(active)
+        with self.assertRaisesRegex(ValueError, "Hermes has focus"):
+            s.act({"action": "type", "text": "x"}, 0)
+        # Focus unreadable while Hermes floats on top: fail closed for input only.
+        s = Fake([hud] + self.apps)
+        s.focused = lambda: None
+        self.assertIsNotNone(s.private_frame())
+        with self.assertRaisesRegex(ValueError, "Protected"):
+            s.act({"action": "key", "key": "return"}, 0)
+        self.assertFalse([c for c in s.calls if c[0] in ("type", "key")])
+
+    def test_hermes_identity_not_title_substring(self):
+        for title, app in [("hermes.md - Notepad", "Notepad"), ("NousResearch/hermes-agent", "Safari")]:
+            s = Fake([win(30, 300, title, app=app, z=9)] + self.apps)
+            self.assertEqual(s.current(), (30, 300))
+            self.assertIsNotNone(s.private_frame())
+        for title, app in [("Hermes — quick check", "Electron"), ("Notes", "Hermes")]:
+            s = Fake([win(30, 300, title, app=app, z=9)] + self.apps)
+            with self.assertRaisesRegex(ValueError, "Protected"):
+                s.current()
+            self.assertIsNone(s.private_frame())  # another Hermes instance is never streamed
+
+    def test_embedded_terminal_blocks_typing_not_ordinary_controls(self):
+        def ax(label, role, **attrs):
+            return SimpleNamespace(label=label, role=role, bounds=(0, 0, 10, 10), attributes=attrs)
+
+        tree = [ax("Cloud Console", "AXLink"), ax("Open Terminal", "AXMenuItem"), ax("Editor", "AXTextArea")]
+        s = Fake(self.apps)
+        s.b.capture = lambda mode, **k: SimpleNamespace(png_b64=None, elements=tree)
+        s.act({"action": "type", "text": "ok"}, 0)
+        self.assertIn(("type", "ok"), s.calls)
+        tree.append(ax("Terminal 1, zsh", "AXTextArea"))
+        with self.assertRaisesRegex(ValueError, "embedded terminal"):
+            s.act({"action": "type", "text": "rm"}, 0)
+        tree[2].attributes = {"focused": True}  # focus reported on the editor: terminal panel is idle
+        s.act({"action": "type", "text": "ok2"}, 0)
+        self.assertIn(("type", "ok2"), s.calls)
+        self.assertNotIn(("type", "rm"), s.calls)
+
+    def test_hold_names_app_not_title(self):
+        s = Fake(self.apps + [win(40, 400, "bank pin 1234 - password", app="1Password", z=1)])
+        self.assertIsNone(s.private_frame())
+        self.assertEqual(s.hold_name(), "1Password")
+
     def test_stale_epoch_and_sensitive_block_input(self):
         s = Fake(self.apps)
         s.epoch = 1
@@ -343,6 +399,18 @@ class Preflight(unittest.TestCase):
         self.assertTrue(r["supported"], r)
         self.assertFalse(r["capabilities"]["coordinate_click"])
         self.assertTrue(any("rectangles" in g for g in r["gaps"]))
+
+    def test_mac_grant_reason_is_specific_and_ambiguity_fails_closed(self):
+        r = preflight(self.backend(), "darwin", {}, {"ready": False, "accessibility": True, "screen_recording": False})
+        self.assertIn("Screen Recording not granted", r["reason"])
+        self.assertIn("Privacy & Security", r["reason"])
+        self.assertNotIn("Accessibility", r["reason"])
+        r = preflight(self.backend(), "darwin", {}, {"ready": None, "accessibility": None, "screen_recording": True, "error": "probe timed out"})
+        self.assertFalse(r["supported"])
+        self.assertIn("Could not confirm the macOS Accessibility grant (probe timed out)", r["reason"])
+        r = preflight(self.backend(), "win32", {}, {"ready": None})
+        self.assertFalse(r["supported"])
+        self.assertIn("could not be confirmed", r["reason"])
 
     def test_windows_reports_missing_tools(self):
         r = preflight(self.backend(), "win32", {}, {"ready": True})

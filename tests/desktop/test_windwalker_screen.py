@@ -16,6 +16,7 @@ from apps.desktop.scripts.windwalker_screen import (
     label_rect,
     number,
     safe_text,
+    terminal_control,
 )
 
 OWNER = "999"
@@ -180,6 +181,24 @@ class Screen(unittest.TestCase):
         self.assertEqual(
             s.align_control(op, [button, button], 16, 180, 230), (180, 230)
         )
+
+    def test_hidpi_label_mask_covers_whole_label(self):
+        # A 352x172 pt label on a 2x capture covers 704x344 image pixels; the mask must too.
+        l, t, r, b = label_rect(500, 500, (2000, 1000), scale=2.0)
+        self.assertGreaterEqual(r - l, 704)
+        self.assertGreaterEqual(b - t, 344)
+        self.assertEqual(label_rect(500, 500, (2000, 1000)), label_rect(500, 500, (2000, 1000), 1.0))
+
+    def test_terminal_control_needs_terminal_role_or_text_input(self):
+        def e(label, role):
+            return SimpleNamespace(label=label, role=role)
+
+        self.assertTrue(terminal_control(e("Terminal 1, bash", "AXTextArea")))
+        self.assertTrue(terminal_control(e("", "terminal")))
+        self.assertTrue(terminal_control(e("Debug Console", "edit")))
+        self.assertFalse(terminal_control(e("Cloud Console", "AXLink")))
+        self.assertFalse(terminal_control(e("New Terminal", "menu item")))
+        self.assertFalse(terminal_control(e("Message", "AXTextArea")))
 
     def test_coordinates_clamped_inclusive(self):
         self.assertEqual(number(1000), 1000)
