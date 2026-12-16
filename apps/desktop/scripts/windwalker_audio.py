@@ -27,6 +27,10 @@ class DuplexAudio:
             await asyncio.sleep(0.05)
         return bool(self.last) and not stop.is_set()
 
+    def flowing(self):
+        # Checked once more just before the session is bought.
+        return time.monotonic() - self.last < 3
+
     async def next_frame(self):
         while True:
             try:
@@ -43,8 +47,9 @@ class DuplexAudio:
                 self.frames.get_nowait()
         try:
             self.emit("audio-flush", "")
-        except BrokenPipeError:
-            # No player remains. Never skip the gateway close in Session.run.
+        except OSError:
+            # No player remains (EPIPE; EINVAL on Windows). Never skip the
+            # gateway close in Session.run.
             pass
 
     def play(self, data):

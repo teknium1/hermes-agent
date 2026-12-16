@@ -1,9 +1,16 @@
 import asyncio
+import contextlib
+import io
+import json
+import os
+import sys
 import unittest
+from unittest.mock import patch
 
 from apps.desktop.scripts.windwalker_intent import IntentGate, approval_summary
 from dataclasses import replace
 from hermes_cli.nous_account import NousPaidServiceAccessInfo, NousPortalAccountInfo
+from apps.desktop.scripts import live_hud
 from apps.desktop.scripts.live_hud import eligible, driver_settings
 
 
@@ -59,6 +66,63 @@ class LiveHUD(unittest.TestCase):
         self.assertEqual(driver_settings("darwin", ""), driver_settings("win32", ""))
         for platform, seat in [("linux", "wayland"), ("linux", "")]:
             self.assertEqual(driver_settings(platform, seat), ({}, {}))
+
+
+class StartFailures(unittest.TestCase):
+    """A refused start tells the consented parent why; strangers learn nothing."""
+
+    def test_host_gaps_are_named_only_to_the_consented_parent(self):
+        env = {
+            "HUD_OWNER_PID": "1",
+            "HUD_WINDWALKER": "1",
+            "DISPLAY": ":0",
+            "XDG_SESSION_TYPE": "x11",
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(sys, "platform", "linux"),
+            patch.object(
+                live_hud.shutil,
+                "which",
+                lambda name: None if name == "xdotool" else "/usr/bin/" + name,
+            ),
+        ):
+            self.assertIn("xdotool", live_hud.seat_problem())
+            self.assertFalse(live_hud.supported_seat())
+            del os.environ["HUD_WINDWALKER"]
+            self.assertEqual(live_hud.seat_problem(), "")
+
+    def test_permission_and_dependency_refusals_stay_specific(self):
+        missing = ImportError("No module named 'websockets'", name="websockets")
+        texts = [
+            live_hud.driver_failure(exc)
+            for exc in (
+                RuntimeError(
+                    "macOS Accessibility and Screen Recording grants are required"
+                ),
+                RuntimeError("cua-driver is not ready: runtime contract is incomplete"),
+                missing,
+                PermissionError(13, "denied"),
+                RuntimeError("0x80070005 at C:\\Users\\someone"),
+            )
+        ]
+        self.assertEqual(len(set(texts)), 5)
+        self.assertIn("Screen Recording", texts[0])
+        self.assertIn("websockets", texts[2])
+        self.assertNotIn("someone", texts[4])  # unknown causes never leak raw text
+        out = io.StringIO()
+        with (
+            patch.dict(sys.modules, {"apps.desktop.scripts.windwalker": None}),
+            patch.object(sys, "argv", ["live_hud", "--desktop"]),
+            patch.object(live_hud, "seat_problem", return_value=None),
+            patch.object(live_hud, "get_nous_portal_account_info"),
+            patch.object(live_hud, "eligible", return_value=True),
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(live_hud.main(), 1)
+        event = json.loads(out.getvalue())
+        self.assertEqual(event["kind"], "error")
+        self.assertIn("missing a component", event["text"])
 
 
 class TestDesktopApproval(unittest.IsolatedAsyncioTestCase):

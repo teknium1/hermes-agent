@@ -31,6 +31,32 @@ class Bench(worker.Session, IntentGate):
         return {"delivered": 1}
 
 
+class Failures(unittest.TestCase):
+    def test_local_and_service_faults_are_not_blamed_on_the_network(self):
+        from types import SimpleNamespace
+
+        def http(code):
+            exc = OSError("refused")
+            exc.response = SimpleNamespace(status_code=code)
+            return exc
+
+        network = live.failure_message(OSError("reset"))
+        self.assertEqual(
+            live.failure_message(RuntimeError("Live connection ended")), network
+        )
+        specific = {
+            live.failure_message(exc)
+            for exc in (
+                RuntimeError("Microphone stopped"),
+                RuntimeError("Connection unstable"),
+                PermissionError("Subscription could not be confirmed"),
+                *map(http, (401, 402, 403, 429, 503)),
+            )
+        }
+        self.assertEqual(len(specific), 8)
+        self.assertNotIn(network, specific)
+
+
 class Transport(unittest.IsolatedAsyncioTestCase):
     async def test_twelve_windows_one_meter_no_replay(self):
         session = Bench()

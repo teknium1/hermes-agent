@@ -14,10 +14,21 @@ DETACH_SECONDS = 2
 ENDPOINT = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained"
 
 
+LOCAL_FAILURES = {
+    "Microphone stopped": "Microphone stopped · check desktop permissions",
+    "Connection unstable": "Live connection kept dropping · session ended",
+}
+
+
 def failure_message(exc):
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(exc, PermissionError):
         return "Could not confirm your paid Nous subscription · session ended"
+    if type(exc) is RuntimeError and str(exc) in LOCAL_FAILURES:
+        # Not a network fault: sending the user to their router hides the cause.
+        return LOCAL_FAILURES[str(exc)]
+    if isinstance(status, int) and status >= 500:
+        return "Live service unavailable · try again later"
     return {
         402: "Not enough Nous credits · check your balance",
         403: "Access declined · check your paid Nous subscription",

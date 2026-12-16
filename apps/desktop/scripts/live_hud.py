@@ -1,5 +1,6 @@
 """Local Live HUD prototype. Only the dedicated Desktop child runs this module."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -91,46 +92,91 @@ def use_native_screen():
     )
 
 
-def supported_seat():
+X11_TOOLS = ("wmctrl", "xdotool", "xprop", "xrandr")
+
+
+def notify(text: str) -> None:
+    # windwalker.emit's wire shape, for refusals before that module can load.
+    try:
+        print(json.dumps({"kind": "error", "text": text}), flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def missing_component(exc: ImportError) -> str:
+    return f"Windwalker is missing a component ({exc.name or 'unknown'}) · update or reinstall Hermes"
+
+
+def driver_failure(exc: BaseException) -> str:
+    """A start-up refusal the user can act on; unknown causes never leak raw exception text."""
+    text = str(exc)
+    if "Accessibility and Screen Recording" in text:
+        return "Allow Accessibility and Screen Recording for Hermes in System Settings › Privacy & Security, then start Windwalker again"
+    if isinstance(exc, ImportError):
+        return missing_component(exc)
+    if isinstance(exc, PermissionError):
+        return "The system denied desktop control · check Hermes permissions and start again"
+    if "Wayland" in text:
+        return "This Wayland session cannot share the desktop yet · use an X11 session"
+    if isinstance(exc, FileNotFoundError) or any(
+        mark in text for mark in ("cua-driver", "computer-use", "tool list")
+    ):
+        return "Desktop control driver unavailable · run `hermes computer-use install`, then start again"
+    return "Desktop control could not start · restart Hermes and try again"
+
+
+def seat_problem() -> str | None:
+    """None when this seat may run the worker. '' refuses silently (the caller is not
+    the consented Desktop parent); any other text is a host gap that parent may show."""
     if not __debug__ or not os.getenv("HUD_OWNER_PID", "").isdigit():
-        return False
+        return ""
     if os.getenv("HUD_QA"):
         qa = Path(os.environ["HUD_QA"]).resolve()
         seat = os.getenv("HUD_QA_SEAT", "")
         if not (
             seat.startswith(":") and seat[1:].isdigit() and seat == os.getenv("DISPLAY")
         ):
-            return False
+            return ""
         authority = qa.parent / "rig" / "run" / ("xauth-" + seat[1:])
-        return (
+        admitted = (
             sys.platform == "linux"
             and authority.is_file()
             and Path(os.getenv("XAUTHORITY", "")).resolve() == authority
             and os.getenv("HUD_CUA", "") != ""
         )
+        return None if admitted else ""
     # Electron sets HUD_WINDWALKER only after its internal-build gate and native consent.
     if "1" not in (os.getenv("HUD_WINDWALKER_DEV"), os.getenv("HUD_WINDWALKER")):
-        return False
+        return ""
     if use_native_screen():
-        return (
-            sys.platform != "linux" or os.getenv("CUA_DRIVER_RS_ENABLE_WAYLAND") == "1"
-        )
-    return (
+        if sys.platform != "linux" or os.getenv("CUA_DRIVER_RS_ENABLE_WAYLAND") == "1":
+            return None
+        return "Windwalker cannot capture this Wayland session · use an X11 session"
+    if not (
         sys.platform == "linux"
         and os.getenv("DISPLAY", "") != ""
         and os.getenv("XDG_SESSION_TYPE") == "x11"
-        and not os.getenv("WAYLAND_DISPLAY")
-        and all(
-            shutil.which(binary) for binary in ("wmctrl", "xdotool", "xprop", "xrandr")
-        )
-    )
+    ):
+        return "Windwalker needs an X11 or supported Wayland desktop session"
+    missing = [binary for binary in X11_TOOLS if not shutil.which(binary)]
+    if missing:
+        return f"Windwalker needs {', '.join(missing)} on X11 · install and start again"
+    return None
+
+
+def supported_seat():
+    return seat_problem() is None
 
 
 def main() -> int:
     # No capture, driver launch, worker imports or provider calls before admission.
-    if sys.argv[1:] != ["--check"] and (
-        sys.argv[1:] != ["--desktop"] or not supported_seat()
-    ):
+    if sys.argv[1:] == ["--desktop"]:
+        problem = seat_problem()
+        if problem:
+            notify(problem)  # the parent shows this in place of its generic refusal
+        if problem is not None:
+            return 2
+    elif sys.argv[1:] != ["--check"]:
         return 2
     # Fresh /api/oauth/account read; refreshes an expired stored access token first,
     # so a subscriber is not refused just because the last token lapsed.
@@ -139,7 +185,11 @@ def main() -> int:
         return 42
     if sys.argv[1:] == ["--check"]:
         return 0
-    from .windwalker import run
+    try:
+        from .windwalker import run
+    except ImportError as exc:
+        notify(missing_component(exc))
+        return 1
 
     return run(start_driver)
 

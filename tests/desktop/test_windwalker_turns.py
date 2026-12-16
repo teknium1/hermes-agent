@@ -1,7 +1,12 @@
 """Turn/session reliability regression tests."""
 
 import asyncio as a
-import io, json, os, sys, time, unittest, types
+import base64
+import io, json, os, sys, threading, time, unittest, types
+from unittest.mock import patch
+
+from PIL import Image
+
 from apps.desktop.scripts import windwalker as W
 from datetime import UTC
 
@@ -108,7 +113,7 @@ class Stdin(Base):
     def test_commands(self):
         r, w = os.pipe()
         old = sys.stdin
-        sys.stdin = os.fdopen(r)
+        sys.stdin = os.fdopen(r, encoding="utf-8-sig")
         try:
             self.s.beat = 0
             os.write(w, b"heartbeat\npau")
@@ -414,6 +419,227 @@ class Close(Base):
         await self.s.receive()
         self.assertFalse(self.s.resume_handle)
         self.assertNotIn("example", W.logfile.getvalue())
+
+
+class Billing(Base):
+    """Nothing is bought before the desktop can be shared, and whatever is bought is settled."""
+
+    def setUp(self):
+        super().setUp()
+        self.s.duplex.last = time.monotonic()  # Chromium delivered PCM
+        image = Image.new("RGB", (64, 48), (9, 99, 199))
+        buf = io.BytesIO()
+        image.save(buf, "JPEG")
+        self.shot = (base64.b64encode(buf.getvalue()).decode(), image, "7")
+        self.s.private_frame = lambda: self.shot
+        self.calls = []
+
+    def gateway(self, create=None, fail_with=None):
+        def api(method, path="", **kw):
+            self.calls.append((method, path))
+            if fail_with is not None:
+                raise fail_with
+            if method == "POST" and not path:
+                return create() if create else {"session": {"id": "gls_x"}}
+            return {"session": {"status": "closed"}}
+
+        return patch.object(W, "api", api)
+
+    def kinds(self):
+        return [kind for kind, _ in self.events]
+
+    def errors(self):
+        return [text for kind, text in self.events if kind == "error"]
+
+    async def serve(self, opened):
+        watchdog = a.create_task(a.sleep(30))
+        try:
+            await self.s.serve(*opened, watchdog)
+        finally:
+            watchdog.cancel()
+
+    async def test_unshareable_desktop_is_refused_before_any_charge(self):
+        def unreadable():
+            raise ValueError("Empty screen capture")
+
+        for frame, text in [
+            (lambda: None, "Hide sensitive windows before sharing your desktop."),
+            (unreadable, W.capture_failure()),
+            (lambda: ("bm90IGEganBlZw==", self.shot[1], "7"), W.capture_failure()),
+        ]:
+            self.events.clear()
+            W.reported.clear()
+            self.s.private_frame = frame
+            with self.gateway():
+                self.assertIsNone(await self.s.begin())
+            self.assertEqual(self.calls, [])
+            self.assertEqual(self.errors(), [text])
+            self.assertNotIn("billable", self.kinds())
+
+    async def test_billable_is_announced_as_soon_as_the_session_exists(self):
+        with self.gateway():
+            path, _, _ = await self.s.begin()
+        self.assertEqual((path, self.calls), ("/gls_x", [("POST", "")]))
+        self.assertEqual(self.kinds(), ["audio-open", "billable"])
+
+    async def test_stop_during_create_closes_the_session_it_bought(self):
+        release = threading.Event()
+
+        def create():
+            release.wait(5)
+            return {"session": {"id": "gls_x"}}
+
+        with self.gateway(create):
+            task = a.create_task(self.s.begin())
+            async with a.timeout(2):
+                while not self.calls:
+                    await a.sleep(0.01)
+            self.s.halt("stop")
+            await a.sleep(0.05)
+            self.assertFalse(task.done())  # an in-flight create is never abandoned at once
+            release.set()
+            await self.serve(await task)
+        self.assertEqual(self.calls, [("POST", ""), ("POST", "/gls_x/close")])
+        self.assertLess(self.kinds().index("billable"), self.kinds().index("closed"))
+        self.assertEqual(self.errors(), [])
+
+    async def test_stop_with_unknown_create_outcome_never_resends_and_says_so(self):
+        release = threading.Event()
+        with (
+            self.gateway(lambda: release.wait(5) and {}),
+            patch.object(W, "CREATE_GRACE", 0.1),
+        ):
+            task = a.create_task(self.s.begin())
+            async with a.timeout(2):
+                while not self.calls:
+                    await a.sleep(0.01)
+            self.s.halt("stop")
+            self.assertIsNone(await a.wait_for(task, 2))
+            release.set()
+        self.assertEqual(self.calls, [("POST", "")])
+        self.assertEqual(self.errors(), [W.UNCONFIRMED_CREATE])
+
+    async def test_offline_create_is_a_network_error_not_a_usage_scare(self):
+        from requests.exceptions import ConnectTimeout, HTTPError
+
+        with self.gateway(fail_with=ConnectTimeout()):
+            self.assertIsNone(await self.s.begin())
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.errors(), [W.live_transport.failure_message(OSError())])
+        denied = HTTPError(response=types.SimpleNamespace(status_code=402))
+        self.events.clear(), self.calls.clear(), W.reported.clear()
+        with self.gateway(fail_with=denied):
+            self.assertIsNone(await self.s.begin())
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.errors(), ["Not enough Nous credits · check your balance"])
+
+    async def test_settlement_cannot_outlast_the_parent_kill_window(self):
+        self.assertLess(W.SETTLE_SECONDS, 15)
+        hang = threading.Event()
+
+        def api(method, path="", **kw):
+            hang.wait(20)
+            raise OSError("late")
+
+        self.s.halt("stop")
+        began = time.monotonic()
+        with patch.object(W, "api", api), patch.object(W, "SETTLE_SECONDS", 1.2):
+            self.assertFalse(await self.s.close("/gls_x"))
+        hang.set()
+        self.assertLess(time.monotonic() - began, 3)
+        self.assertEqual(self.events[-1], ("error", W.UNCONFIRMED_CLOSE))
+        self.assertNotIn("closed", self.kinds())
+
+    async def test_first_error_survives_generic_failure_and_unsettled_close(self):
+        cause = "Hide sensitive windows before sharing your desktop."
+        W.fail(cause)
+        W.fail(W.live_transport.failure_message(RuntimeError("Live connection ended")))
+        with (
+            self.gateway(fail_with=OSError("down")),
+            patch.object(W, "SETTLE_SECONDS", 0.2),
+        ):
+            self.assertFalse(await self.s.close("/gls_x"))
+        self.assertEqual(self.errors(), [cause, f"{cause} · {W.UNCONFIRMED_CLOSE}"])
+
+    async def test_cap_is_announced_once_even_when_the_stream_ends_first(self):
+        async def stream(*args):
+            return None
+
+        with self.gateway(), patch.object(W.live_transport, "stream", stream):
+            await self.serve(("/gls_x", {}, time.monotonic() + 60))
+        self.assertEqual(self.errors(), [W.CAP_NOTICE])
+        self.assertEqual(self.events[-1][0], "closed")
+
+    def test_driver_refusal_reaches_the_parent_and_keeps_its_text(self):
+        def start():
+            raise RuntimeError(
+                "macOS Accessibility and Screen Recording grants are required"
+            )
+
+        with patch.object(W, "setup_worker"):
+            self.assertEqual(W.run(start), 1)
+        self.assertIn("Accessibility and Screen Recording", self.errors()[-1])
+
+
+class Parent(Base):
+    """Losing the Desktop parent, or garbage from it, always ends in a stop."""
+
+    def test_malformed_frame_cannot_swallow_stop(self):
+        self.s.consume(b"mic not-a-frame\nstop\npause\n")
+        self.assertTrue(self.s.stop.is_set())
+        self.assertFalse(self.s.paused)
+
+    async def test_closed_output_pipe_stops_instead_of_raising(self):
+        class Gone:
+            def write(self, _):
+                raise OSError(22, "Invalid argument")  # Windows closed-pipe shape
+
+            def flush(self):
+                pass
+
+        with patch.object(sys, "stdout", Gone()), patch.object(W, "parent_lost", False):
+            self._emit("status", "Listening")
+            self.assertTrue(W.parent_lost)
+            await a.wait_for(self.s.deadman(), 2)
+        self.assertTrue(self.s.stop.is_set())
+
+    async def test_blocking_reader_delivers_commands_then_halts_on_a_dead_pipe(self):
+        loop = a.get_running_loop()
+        r, w = os.pipe()
+        reader = threading.Thread(
+            target=self.s.read_commands, args=(loop, r), daemon=True
+        )
+        reader.start()
+        os.write(w, b"pause\n")
+        async with a.timeout(2):
+            while not self.s.paused:
+                await a.sleep(0.01)
+        self.assertFalse(self.s.stop.is_set())
+        os.close(w)
+        await a.wait_for(self.s.stop.wait(), 2)
+        os.close(r)
+        self.s.stop.clear()
+        await a.to_thread(self.s.read_commands, loop, r)  # read raises, as on Windows
+        await a.wait_for(self.s.stop.wait(), 2)
+
+    def test_prompt_names_the_host_platform(self):
+        def prompt(platform, wayland=""):
+            with (
+                patch.object(sys, "platform", platform),
+                patch.dict(os.environ, {"WAYLAND_DISPLAY": wayland}),
+            ):
+                return W.session_spec()["system_instruction"]
+
+        linux = prompt("linux")
+        self.assertIn("Evince", linux)
+        self.assertNotIn(W.NATIVE_CLICKS, linux)
+        self.assertIn(W.NATIVE_CLICKS, prompt("linux", "wayland-0"))
+        mac, windows = prompt("darwin"), prompt("win32")
+        for text, name in ((mac, "macOS"), (windows, "Windows")):
+            self.assertIn(name, text)
+            self.assertIn(W.NATIVE_CLICKS, text)
+            self.assertNotRegex(text, "Evince|gedit")
+        self.assertIn("Command", mac)
 
 
 if __name__ == "__main__":
