@@ -83,6 +83,12 @@ def approval_summary(steps, transcript):
     ):
         raise ValueError("Cancelled instruction")
     actions = {op["action"] for op in steps}
+    if re.fullmatch(
+        r"(?:please )?(?:select|click|open|type|press|click the|select the)[.!?]*",
+        transcript.strip(),
+        re.IGNORECASE,
+    ):
+        raise ValueError("Incomplete spoken instruction")
     if actions <= {"label", "clear"}:
         return None
     if actions & {"label", "clear"} or _DRAW.search(transcript):

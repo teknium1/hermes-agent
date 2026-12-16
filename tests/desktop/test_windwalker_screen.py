@@ -165,6 +165,22 @@ class Screen(unittest.TestCase):
         self.assertLess(max(frame.getpixel((100, 100))), 40)
         self.assertGreater(min(frame.getpixel((800, 100))), 230)
 
+    def test_near_miss_requires_named_button_in_same_window(self):
+        s = Fake([EDITOR], [0x10])
+        s.size = (W, H)
+        s._heard = "Click the blue button."
+        button = SimpleNamespace(
+            role="push button", label="Blue", bounds=(200, 200, 100, 60)
+        )
+        op = {"action": "click", "x": 180, "y": 460}
+        self.assertEqual(s.align_control(op, [button], 16, 180, 230), (250, 230))
+        self.assertRaisesRegex(
+            ValueError, "covered", s.align_control, op, [button], 32, 180, 230
+        )
+        self.assertEqual(
+            s.align_control(op, [button, button], 16, 180, 230), (180, 230)
+        )
+
     def test_coordinates_clamped_inclusive(self):
         self.assertEqual(number(1000), 1000)
         self.assertEqual(number(500.0), 500)
@@ -349,6 +365,8 @@ class Screen(unittest.TestCase):
         self.assertRaisesRegex(
             ValueError, "Ambiguous", s.act, {"action": "focus", "text": "bash"}, 0
         )
+        s.act({"action": "focus", "text": "gedit"}, 0)
+        self.assertEqual(s.expected, str(0x10))
         s2 = Fake([EDITOR, CALC], [0x10, 0x30])
         s2.b.bring_to_front = lambda **k: SimpleNamespace(
             ok=True

@@ -81,7 +81,7 @@ export function registerLiveHud(
   const state = { startedAt: 0, phase: 'idle' as LiveHudPhase, paused: false, speak: false, status: '', error: '' }
   type Run = {
     child?: ChildProcessWithoutNullStreams
-    abort: AbortController
+    abort?: AbortController
     timers: ReturnType<typeof setTimeout>[]
     heartbeat?: ReturnType<typeof setInterval>
     approval?: AbortController
@@ -121,7 +121,7 @@ export function registerLiveHud(
     }
     run = undefined
     target.approval?.abort()
-    target.abort.abort()
+    target.abort?.abort()
     target.timers.forEach(clearTimeout)
     clearInterval(target.heartbeat)
     target.detach()
@@ -139,7 +139,7 @@ export function registerLiveHud(
       return
     }
     current.approval?.abort()
-    current.abort.abort() // closes consent/approval dialogs; Stop is never blocked behind them
+    current.abort?.abort() // closes consent/approval dialogs; Stop is never blocked behind them
     labels.clear()
     if (!current.child) {
       finish(current) // still in consent: nothing spawned
@@ -298,11 +298,14 @@ export function registerLiveHud(
           defaultId: 0,
           cancelId: 0,
           noLink: true,
-          signal: current.abort.signal
+          signal: current.abort?.signal
         })
       ).response
     } catch {
       consent = 0
+    } finally {
+      // GTK must not receive a second close for an already dismissed prompt.
+      current.abort = undefined
     }
     if (run === current && !overlay && hud() && hud() !== owner) {
       owner?.removeListener('hide', end)

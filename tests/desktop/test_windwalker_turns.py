@@ -92,6 +92,18 @@ class Base(unittest.IsolatedAsyncioTestCase):
         self.s.heard(text)
 
 
+class History(unittest.TestCase):
+    def test_focus_is_not_a_second_edit(self):
+        focus = {"action": "focus", "text": "Notes"}
+        for key in ("ctrl+z", "ctrl+shift+z", "ctrl+y"):
+            op = {"action": "key", "key": key}
+            self.assertFalse(W.conflicting_history([focus, op]))
+            self.assertTrue(W.conflicting_history([op, op]))
+            self.assertTrue(
+                W.conflicting_history([{"action": "type", "text": "oops"}, op])
+            )
+
+
 class Stdin(Base):
     def test_commands(self):
         r, w = os.pipe()
@@ -127,6 +139,13 @@ class Stdin(Base):
 
 
 class Turns(Base):
+    def test_stop_sharing_not_dictated_text(self):
+        self.speak("Type the words stop sharing.")
+        self.assertFalse(self.s.stop.is_set())
+        self.s.new_turn()
+        self.speak("Stop sharing my screen.")
+        self.assertTrue(self.s.stop.is_set())
+
     async def test_requires_server_transcription(self):
         self.s.voice = time.monotonic()  # loud noise alone
         r = await self.s.execute(call("a", [LABEL]))
@@ -257,6 +276,15 @@ class Close(Base):
             W.api = old
         self.assertEqual(n["post"], 3)
         self.assertEqual(self.events[-1][0], "closed")
+
+    async def test_closed_receipt_survives_parent_exit(self):
+        from unittest.mock import patch
+
+        with (
+            patch.object(W, "api", return_value={"session": {"status": "closed"}}),
+            patch.object(W, "emit", side_effect=BrokenPipeError),
+        ):
+            self.assertTrue(await self.s.close("/gls_x"))
 
     async def test_unconfirmed(self):
         def api(method, path="", **kw):

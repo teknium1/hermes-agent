@@ -205,6 +205,43 @@ class DesktopScreen:
                 return w
         return None
 
+    def align_control(self, op, elements, wid, x, y):
+        # Correct a near miss only within the same window. The voice, not a page
+        # instruction or model-generated label, must name one unique control.
+        words = getattr(self, "_heard", "").casefold().strip().rstrip(".!?")
+        buttons = [
+            e
+            for e in elements
+            if e.role.casefold() in ("push button", "button")
+            and e.label
+            and words
+            in (f"click {e.label.casefold()}", f"click the {e.label.casefold()} button")
+        ]
+        if re.match(r"^click (?:inside |on )?(?:the )?[^.]{0,40}\bfield\b", words):
+            buttons = [
+                e
+                for e in elements
+                if e.role.casefold() in ("entry", "text", "text field")
+            ]
+        if len(buttons) != 1:
+            return x, y
+        left, top, w, h = buttons[0].bounds
+        if w <= 0 or h <= 0:
+            return x, y
+        if left <= x < left + w and top <= y < top + h:
+            return x, y
+        if max(left - x, x - left - w, top - y, y - top - h) > max(self.size) * 0.1:
+            raise ValueError("Target too far from named control")
+        cx, cy = left + w // 2, top + h // 2
+        row = self.target(cx, cy)
+        if not row or int(row[0], 16) != wid:
+            raise ValueError("Named control covered")
+        op["x"], op["y"] = (
+            round(cx * 1000 / self.size[0]),
+            round(cy * 1000 / self.size[1]),
+        )
+        return self.point(op, self.size)
+
     def control_context(self, op):
         # Inspect the actual target just before dispatch, including after a focus change.
         keyboard = op["action"] == "key"
@@ -235,6 +272,8 @@ class DesktopScreen:
             elements = self.b.capture(mode="ax", pid=pid, window_id=wid).elements
         except (RuntimeError, OSError, ValueError, TimeoutError):
             elements = []  # canvas applications can lack accessibility data
+        if not keyboard and not callable(frontmost):
+            x, y = self.align_control(op, elements, wid, x, y)
         labels = []
         for e in elements:
             if keyboard:
@@ -609,9 +648,22 @@ class DesktopScreen:
 
     def focus(self, op, epoch):
         want = op["text"].strip().casefold()
-        rows = [
-            w for w in self.windows() if want in w[9].casefold() and not self.blocked(w)
-        ]
+        candidates = [w for w in self.windows() if not self.blocked(w)]
+        rows = [w for w in candidates if want in w[9].casefold()]
+        if not rows:
+            # Resolve generic application requests only against a unique unprotected client.
+            names = {
+                "pdf viewer": "evince",
+                "document viewer": "evince",
+                "pdf report": "evince",
+                "spreadsheet": "libreoffice-calc",
+                "calc": "libreoffice-calc",
+                "libreoffice calc": "libreoffice-calc",
+                "text editor": "gedit",
+                "file manager": "nautilus",
+            }
+            app = names.get(want, want)
+            rows = [w for w in candidates if app in w[7].casefold().split(".")]
         exact = [w for w in rows if w[9].strip().casefold() == want]
         matches = exact if len(exact) == 1 else rows
         if len(matches) != 1:
