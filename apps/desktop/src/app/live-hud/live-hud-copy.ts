@@ -26,9 +26,13 @@ const en = {
   shares:
     'Your microphone and your entire desktop go directly to Google (Gemini Live) using a temporary token from Nous while the session runs.',
   acts: 'Windwalker can click, paste and edit across apps without asking. It asks when it detects a high-risk action, like signing in or granting access. Visible notifications are shared too.',
-  cost: (perMinute: string) => `Costs ${perMinute}/min of Nous credits, minimum 1 minute.`,
-  cap: (limit: string) => `Private preview: each session ends automatically after ${limit}.`,
-  pauseStop: 'Pause stops sharing but billing continues. Stop (or Ctrl+Alt+Esc) ends the session.',
+  cost: (perMinute: string, maxCost: string) =>
+    `Billed to Nous credits at ${perMinute}/min, minimum 1 minute (about ${maxCost} for a full session).`,
+  cap: (limit: string) => `Each session runs up to ${limit}, then ends on its own.`,
+  renew:
+    'The connection renews automatically during a session and may drop for a moment. Anything you had not finished saying is not replayed: say it again.',
+  pauseStop:
+    'Pause stops sharing, but billing continues. If you are paused when the connection is due to renew, the session ends instead. Stop (or Ctrl+Alt+Esc) ends billing.',
   speak: 'Speak back',
   speakHint: 'Spoken replies. Off: Windwalker acts silently. Only this choice is remembered.',
   nextStep: 'Next: a system dialog asks you to allow sharing.',
@@ -44,10 +48,12 @@ const en = {
   sharing: (mode: string) => `Mic + entire desktop · ${mode}`,
   speakMode: 'Speak back',
   actionsOnly: 'Actions only',
-  pausedNotice: 'Paused: nothing is shared, but billing continues. Stop to end billing.',
-  billing: (elapsed: string, cap: string, cost: string) => `${elapsed} of ${cap} · about ${cost} billed`,
+  pausedNotice: 'Paused. Billing continues; the session ends at the next renewal unless you resume.',
+  billing: (elapsed: string, cap: string, cost: string) => `${elapsed} of ${cap} max · about ${cost} so far`,
   pause: 'Pause',
+  pauseLabel: 'Pause sharing (billing continues)',
   resume: 'Resume',
+  resumeLabel: 'Resume sharing',
   stop: 'Stop',
   stopLabel: 'Stop and exit to HUD',
   stopTitle: 'Stop Windwalker and return to the normal HUD',

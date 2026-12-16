@@ -103,6 +103,11 @@ export function LiveHudPanel({ host = 'hud' }: { host?: 'hud' | 'main' }) {
         </span>
         <LiveControls paused={paused} phase={live.phase} />
       </div>
+      {paused && (
+        <p className="live-hud-paused" data-windwalker-paused="" role="status">
+          <Codicon name="debug-pause" /> {copy.pausedNotice}
+        </p>
+      )}
       {live.phase === 'live' && (
         <p className="live-hud-billing" data-windwalker-billing="">
           {copy.billing(
@@ -110,11 +115,6 @@ export function LiveHudPanel({ host = 'hud' }: { host?: 'hud' | 'main' }) {
             formatClock(WINDWALKER_CAP_SECONDS),
             formatUsd(windwalkerCostUsd(elapsed))
           )}
-        </p>
-      )}
-      {paused && (
-        <p className="live-hud-paused" data-windwalker-paused="" role="status">
-          <Codicon name="debug-pause" /> {copy.pausedNotice}
         </p>
       )}
       {live.transcript && live.phase !== 'error' && <p className="live-hud-transcript">{live.transcript}</p>}
@@ -126,21 +126,24 @@ export function LiveHudPanel({ host = 'hud' }: { host?: 'hud' | 'main' }) {
     </section>
   )
 }
+
 function LiveControls({ phase, paused }: { phase: string; paused: boolean }) {
   const copy = useLiveHudCopy()
+
   return (
     <span className="live-hud-controls">
       {phase === 'live' && (
         <button
-          aria-label={paused ? copy.resume : copy.pause}
+          aria-label={paused ? copy.resumeLabel : copy.pauseLabel}
           aria-pressed={paused}
-          className="live-hud-btn"
+          className="live-hud-btn live-hud-btn-text"
           data-windwalker-pause=""
           onClick={() => setLiveHudPaused(!paused)}
-          title={paused ? copy.resume : copy.pause}
+          title={paused ? copy.resumeLabel : copy.pauseLabel}
           type="button"
         >
           <Codicon name={paused ? 'debug-start' : 'debug-pause'} />
+          <span>{paused ? copy.resume : copy.pause}</span>
         </button>
       )}
       {phase === 'error' ? (
@@ -173,6 +176,7 @@ function LiveControls({ phase, paused }: { phase: string; paused: boolean }) {
     </span>
   )
 }
+
 function stripStatus(live: ReturnType<typeof $liveHud.get>, copy: ReturnType<typeof useLiveHudCopy>) {
   return live.phase === 'error'
     ? live.error || copy.failed
@@ -180,7 +184,7 @@ function stripStatus(live: ReturnType<typeof $liveHud.get>, copy: ReturnType<typ
       ? copy.connecting
       : live.phase === 'stopping'
         ? copy.stopping
-        : live.status.includes('sharing held') || live.status.includes('ends in')
+        : /sharing held|ends in|renew|reconnect/i.test(live.status)
           ? live.status
           : copy.sharing(live.speak ? copy.speakMode : copy.actionsOnly)
 }

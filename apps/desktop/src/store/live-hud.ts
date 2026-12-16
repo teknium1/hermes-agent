@@ -53,7 +53,8 @@ export interface LiveHudState {
 
 /** Pricing and private-preview limits shown to the user (main enforces them). */
 export const WINDWALKER_USD_PER_MINUTE = 0.023
-export const WINDWALKER_CAP_SECONDS = 135
+/** Longest single session; the connection renews automatically within it. */
+export const WINDWALKER_CAP_SECONDS = 7200
 
 /** Billed as at least one minute. */
 export const windwalkerCostUsd = (elapsedSeconds: number): number =>

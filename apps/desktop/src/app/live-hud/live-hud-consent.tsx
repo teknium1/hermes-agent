@@ -11,11 +11,12 @@ import {
   saveWindwalkerPrefs,
   startLiveHud,
   WINDWALKER_CAP_SECONDS,
-  WINDWALKER_USD_PER_MINUTE
+  WINDWALKER_USD_PER_MINUTE,
+  windwalkerCostUsd
 } from '@/store/live-hud'
 
 import { useLiveHudCopy } from './live-hud-copy'
-import { formatClock, formatUsd } from './live-hud-format'
+import { formatLimit, formatUsd } from './live-hud-format'
 
 /**
  * In-app setup before every launch: what is shared, with whom, what it costs,
@@ -43,11 +44,16 @@ export function WindwalkerDisclosure({
           <Codicon name="target" />
           <span>{copy.acts}</span>
         </li>
-        <li>
+        <li data-windwalker-cost="">
           <Codicon name="credit-card" />
           <span>
-            {copy.cost(formatUsd(WINDWALKER_USD_PER_MINUTE))} {copy.cap(formatClock(WINDWALKER_CAP_SECONDS))}
+            {copy.cost(formatUsd(WINDWALKER_USD_PER_MINUTE), formatUsd(windwalkerCostUsd(WINDWALKER_CAP_SECONDS)))}{' '}
+            {copy.cap(formatLimit(WINDWALKER_CAP_SECONDS))}
           </span>
+        </li>
+        <li data-windwalker-renew="">
+          <Codicon name="sync" />
+          <span>{copy.renew}</span>
         </li>
         <li>
           <Codicon name="debug-pause" />
