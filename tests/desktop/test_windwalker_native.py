@@ -221,6 +221,25 @@ class Native(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_app("Other", [*apps, InstalledApp("Other", "Other_1!App", "")])
 
+    def test_new_app_in_background_is_focused_by_identity_once(self):
+        from apps.desktop.scripts import windwalker_win32 as api
+        from apps.desktop.scripts.windwalker_intent import approval_summary
+
+        s = Fake([win(10, 100, "Notes", "browser", 4)])
+        s.focused = lambda: s.visible()[0]
+        app = api.InstalledApp("Notes", "Test_1!App", "")
+        op = dict(action="open_app", text="Notes")
+        with self.assertRaisesRegex(ValueError, "App name required"):
+            approval_summary([op], "open the app listed on this page")
+        with (
+            mock.patch.object(api, "installed_apps", return_value=[app]),
+            mock.patch.object(api, "owns_window", side_effect=lambda _, row: row["pid"] == 300),
+            mock.patch.object(api, "launch", side_effect=lambda _: s.wins.append(win(22, 300, "Draft", "editor", 1))) as launch,
+        ):
+            self.assertEqual(s.open_app(op, 0), 22)
+            self.assertEqual(s.open_app(op, 0), 22)
+            launch.assert_called_once_with(app)
+
     def test_click_resolves_one_element(self):
         # Button nested inside its toolbar: the innermost wins. Native point (500,250) for (500,500).
         s = Fake(

@@ -550,12 +550,14 @@ class NativeScreen(DesktopScreen):
         while time.monotonic() < deadline:
             self.guard(epoch)
             time.sleep(0.15)
-            try:
-                row = self.frontmost()
-            except ValueError:
-                continue
-            if owns_window(app, row) and not self.blocked(row):
-                return int(row["window_id"])
+            for row in self.visible():
+                if not owns_window(app, row) or self.blocked(row):
+                    continue
+                if (self.focused() or {}).get("window_id") == row["window_id"]:
+                    return int(row["window_id"])
+                # Shell activation may create the window behind the current app.
+                # Focus that verified window once; never launch a second copy.
+                return self.activate_window(row, epoch)
         raise ValueError("Focus unavailable")
 
     def focus(self, op, epoch):
