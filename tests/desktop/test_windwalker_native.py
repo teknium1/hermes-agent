@@ -266,6 +266,25 @@ class Native(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Focus changed"):
             s.act({"action": "type", "text": "x"}, 0)
 
+    def test_return_without_focus_data_surfaces_grant_and_sign_in_buttons(self):
+        # Real TryCUA elements carry no focus attribute: Return may fire an unseen default button.
+        def button(label, role="AXButton"):
+            return SimpleNamespace(
+                label=label, role=role, bounds=(0, 0, 10, 10), attributes={}
+            )
+
+        s = Fake(self.apps)
+        ax = [button("Cancel"), button("Allow"), button("Sign in", role="AXLink")]
+        s.b.capture = lambda mode, **k: SimpleNamespace(png_b64=None, elements=ax)
+        key = {"action": "key", "key": "return"}
+        self.assertEqual(s.control_context(key), ((10, 100), "Notes.txt", "Allow"))
+        ax[1] = button("Next")
+        self.assertEqual(s.control_context(key), ((10, 100), "Notes.txt", ""))
+        # When focus is reported, only the focused control counts.
+        ax[:] = [button("Allow"), button("Save")]
+        ax[1].attributes = {"focused": True}
+        self.assertEqual(s.control_context(key), ((10, 100), "Notes.txt", "Save"))
+
     def test_stale_epoch_and_sensitive_block_input(self):
         s = Fake(self.apps)
         s.epoch = 1

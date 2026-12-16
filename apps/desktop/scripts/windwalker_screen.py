@@ -297,6 +297,20 @@ class DesktopScreen:
                 "entry",
             ):
                 labels.append(e.label[:160])
+        if keyboard and not any(
+            "focused" in (getattr(e, "attributes", None) or {}) for e in elements
+        ):
+            # TryCUA reports no keyboard focus, so Return/Space could fire an unseen default
+            # button. Sign-in and access-grant buttons in the window always need approval.
+            from .windwalker_intent import control_risk
+
+            labels = [
+                e.label[:160]
+                for e in elements
+                if e.label
+                and "button" in e.role.casefold()
+                and control_risk(e.label) in ("Account sign-in", "Grant access")
+            ]
         return ((wid, pid), title or "", " ".join(labels[:6]))
 
     def describe(self, wid):
