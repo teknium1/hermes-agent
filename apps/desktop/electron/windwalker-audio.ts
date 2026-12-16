@@ -8,6 +8,7 @@ const channel = 'hermes:windwalker:audio'
 class Duplex {
   private closed = false
   private stream?: MediaStream
+  private detector?: MediaStream
   private ctx?: AudioContext
   private input?: ScriptProcessorNode
   private reference = new PlaybackReference()
@@ -48,18 +49,44 @@ class Duplex {
       throw new Error('Echo cancellation unavailable')
     }
     track.onended = () => this.fail()
+    // AEC may attenuate the first word of double talk. Use an optional tap on
+    // the SAME device for fast local interruption only. Never send its samples.
+    const deviceId = track.getSettings().deviceId
+    if (deviceId) {
+      const tap = await navigator.mediaDevices
+        .getUserMedia({
+          audio: {
+            deviceId: { exact: deviceId },
+            channelCount: 1,
+            echoCancellation: false,
+            autoGainControl: false,
+            noiseSuppression: false
+          }
+        })
+        .catch(() => undefined)
+      if (this.closed) {
+        tap?.getTracks().forEach(t => t.stop())
+        return
+      }
+      this.detector = tap
+    }
     const ctx = (this.ctx = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' }))
     const source = ctx.createMediaStreamSource(stream)
     // 32 ms PCM packets. Output stays silent; Web Audio renders replies on the same device.
-    const input = (this.input = ctx.createScriptProcessor(512, 2, 1))
-    const merger = (this.merger = ctx.createChannelMerger(2))
+    const input = (this.input = ctx.createScriptProcessor(512, 3, 1))
+    const merger = (this.merger = ctx.createChannelMerger(3))
     input.onaudioprocess = e => {
       this.reference.append(e.inputBuffer.getChannelData(1))
       const mic = e.inputBuffer.getChannelData(0)
       if (this.reference.echo(mic)) {
         mic.fill(0)
       }
-      this.capture(mic)
+      const tap = e.inputBuffer.getChannelData(2)
+      const near = this.detector && ctx.currentTime < this.until && !this.reference.echo(tap) ? tap : undefined
+      this.capture(mic, near)
+    }
+    if (this.detector) {
+      ctx.createMediaStreamSource(this.detector).connect(merger, 0, 2)
     }
     source.connect(merger, 0, 0)
     merger.connect(input)
@@ -67,16 +94,18 @@ class Duplex {
     await ctx.resume()
   }
 
-  private capture(samples: Float32Array) {
+  private capture(samples: Float32Array, near?: Float32Array) {
     if (this.closed || !this.ctx) {
       return
     }
     const pcm = new Int16Array(samples.length)
-    let power = 0
+    let power = 0,
+      localPower = 0
     if (!this.paused) {
       for (let i = 0; i < samples.length; i++) {
         const v = samples[i] ?? 0
         power += v * v
+        localPower += (near?.[i] ?? 0) ** 2
         pcm[i] = Math.max(-32768, Math.min(32767, Math.round(v * 32768)))
       }
     }
@@ -87,7 +116,8 @@ class Duplex {
     }
     // Silence queued speech locally, without waiting for a round trip. The
     // original audio (including the first syllable) already went to Live.
-    this.loud = playing && level > Math.max(0.016, this.floor * 4) ? this.loud + 1 : 0
+    const strong = Math.sqrt(localPower / samples.length) > Math.max(0.025, this.floor * 6)
+    this.loud = playing && (strong || level > Math.max(0.016, this.floor * 4)) ? this.loud + (strong ? 2 : 1) : 0
     if (this.loud >= 4) {
       this.flush()
       ipcRenderer.send(channel, this.id, 'barge')
@@ -130,7 +160,7 @@ class Duplex {
     if (value) {
       this.flush()
     }
-    for (const t of this.stream?.getTracks() ?? []) {
+    for (const t of [...(this.stream?.getTracks() ?? []), ...(this.detector?.getTracks() ?? [])]) {
       t.enabled = !value
     }
   }
@@ -156,6 +186,7 @@ class Duplex {
     this.closed = true
     this.flush()
     this.stream?.getTracks().forEach(t => t.stop())
+    this.detector?.getTracks().forEach(t => t.stop())
     if (this.input) {
       this.input.onaudioprocess = null
       this.input.disconnect()
