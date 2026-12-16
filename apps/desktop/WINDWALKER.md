@@ -32,7 +32,7 @@ Sign in with a paid, active Nous subscription. A credit balance alone is not suf
 - Allow the microphone and screen/control permissions for the app. macOS needs Screen Recording and Accessibility; restart after changing permissions. Use non-elevated target apps on Windows. On Linux prefer X11 with `wmctrl`, `xdotool`, `xprop`, `xrandr` and the managed computer-use driver. Wayland is experimental and requires a supported driver and compositor.
 - Choose **HUD → Hermes Windwalker**, optionally enable **Speak back**, then **Continue → Share and start**. Ordinary HUD chat is separate. Start with a blank editor and Calculator.
 - **Stop** or **Ctrl+Alt+Esc** ends the session. Pause stops sharing, not billing. The session ends rather than renewing if paused at handoff. Do not leave a running test unattended. If the app cannot confirm closure, check Nous usage before restarting.
-- Estimated cost: $0.023/min, one-minute minimum, about $1.38/hour, up to two hours per session. The gateway can decline a renewal. Expect a short interruption at handoff; check the current application before repeating an unfinished instruction. A context-reset notice means previous conversational context is unavailable.
+- Estimated cost: $0.023/min, one-minute minimum per issued billing window (including early renewals), about $1.38/hour, up to two hours per session. The gateway can decline a renewal. Expect a short interruption at handoff; check the current application before repeating an unfinished instruction. A context-reset notice means previous conversational context is unavailable.
 
 ## Test checklist
 

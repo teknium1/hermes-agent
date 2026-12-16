@@ -192,6 +192,9 @@ def session_spec():
 
 
 class Session(DesktopScreen):
+    # Bound by live_transport.stream before starting this socket's tasks.
+    ws: websockets.ClientConnection
+
     def __init__(self):
         super().__init__()
         self.paused = False

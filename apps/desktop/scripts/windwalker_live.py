@@ -168,6 +168,12 @@ async def renew(session, path, window, api, current=None):
 
 async def stream(session, path, response, deadline, api, emit, log):
     window = Window.parse(response["session"], path[1:], 1)
+    # One minimum charge per *issued* segment, not once per socket. Derive
+    # boundaries from the server instead of assuming ten-minute windows.
+    first_start = (
+        timestamp(response["session"]["expires_at"])
+        - response["session"]["segment_seconds"]
+    )
     resumed = False
     remints = 0
     while not session.stop.is_set():
@@ -223,5 +229,13 @@ async def stream(session, path, response, deadline, api, emit, log):
         remints = remints + 1 if following.number == window.number else 0
         if remints > 2:
             raise RuntimeError("Connection unstable")
+        if following.number > window.number:
+            receipt = response["session"]
+            seconds = receipt["segment_seconds"]
+            start = timestamp(receipt["expires_at"]) - seconds
+            emit(
+                "billing-floor",
+                str(min(LIMIT, round(start - first_start) + min(60, seconds))),
+            )
         window = following
         resumed = True

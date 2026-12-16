@@ -49,6 +49,7 @@ export interface LiveHudState {
   error: string
   /** Epoch ms this window first saw the session live (billing clock). */
   startedAt: number | null
+  minimumSeconds: number
 }
 
 /** Pricing and private-preview limits shown to the user (main enforces them). */
@@ -56,12 +57,13 @@ export const WINDWALKER_USD_PER_MINUTE = 0.023
 /** Longest single session; the connection renews automatically within it. */
 export const WINDWALKER_CAP_SECONDS = 7200
 
-/** Billed as at least one minute. */
-export const windwalkerCostUsd = (elapsedSeconds: number): number =>
-  (Math.max(60, elapsedSeconds) / 60) * WINDWALKER_USD_PER_MINUTE
+/** Minimum charge applies to each issued window, even before it starts. */
+export const windwalkerCostUsd = (elapsedSeconds: number, minimumSeconds = 60): number =>
+  (Math.max(minimumSeconds, elapsedSeconds) / 60) * WINDWALKER_USD_PER_MINUTE
 
 export const IDLE_LIVE_HUD: LiveHudState = Object.freeze({
   actions: [],
+  minimumSeconds: 60,
   error: '',
   paused: false,
   phase: 'idle',
@@ -95,6 +97,13 @@ interface LiveHudSnapshot {
   status?: unknown
   error?: unknown
   startedAt?: unknown
+  minimumSeconds?: unknown
+}
+
+function billingFloor(value: unknown, previous: number) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 60 && value <= WINDWALKER_CAP_SECONDS
+    ? value
+    : previous
 }
 
 function applySnapshot(state: LiveHudState, text: string, now: number): LiveHudState {
@@ -127,6 +136,7 @@ function applySnapshot(state: LiveHudState, text: string, now: number): LiveHudS
     ...(fresh && phase !== 'error' ? IDLE_LIVE_HUD : state),
     error: phase === 'error' ? String(snap.error ?? '') || state.error : '',
     paused: phase === 'live' && snap.paused === true,
+    minimumSeconds: billingFloor(snap.minimumSeconds, state.minimumSeconds),
     phase,
     speak: snap.speak === true,
     startedAt:

@@ -79,6 +79,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
                 "session": {
                     "id": "gls_local",
                     "segment": number,
+                    "segment_seconds": 2,
                     "expires_at": (
                         start + timedelta(seconds=100 + 2 * number)
                     ).isoformat(),

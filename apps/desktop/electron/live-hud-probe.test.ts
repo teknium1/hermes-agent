@@ -213,6 +213,7 @@ test('live run: replay, clear->cleared, approvals, pause, graceful stop escalati
   h.handlers.get('hermes:live-hud:subscribe')!(s.ev)
   assert.ok(s.snaps().at(-1).startedAt > 0)
   assert.deepEqual(s.snaps().at(-1), {
+    minimumSeconds: 60,
     startedAt: s.snaps().at(-1).startedAt,
     phase: 'live',
     paused: false,
@@ -221,6 +222,10 @@ test('live run: replay, clear->cleared, approvals, pause, graceful stop escalati
     error: ''
   })
 
+  s.child.stdout.write(JSON.stringify({ kind: 'billing-floor', text: '660' }) + '\n')
+  s.child.stdout.write(JSON.stringify({ kind: 'billing-floor', text: '60' }) + '\n')
+  await flush()
+  assert.equal(s.snaps().at(-1).minimumSeconds, 660)
   s.child.stdout.write(JSON.stringify({ kind: 'clear' }) + '\n')
   // An instantly-answered approval (e.g. injected click) is denied.
   h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })

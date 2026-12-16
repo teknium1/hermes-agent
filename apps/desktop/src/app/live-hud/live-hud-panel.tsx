@@ -113,7 +113,7 @@ export function LiveHudPanel({ host = 'hud' }: { host?: 'hud' | 'main' }) {
           {copy.billing(
             formatClock(Math.min(elapsed, WINDWALKER_CAP_SECONDS)),
             formatClock(WINDWALKER_CAP_SECONDS),
-            formatUsd(windwalkerCostUsd(elapsed))
+            formatUsd(windwalkerCostUsd(elapsed, live.minimumSeconds))
           )}
         </p>
       )}

@@ -258,6 +258,12 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect($liveHud.get().phase).toBe('idle')
   })
 
+  it('accounts for the new minimum as soon as a paid window is issued', () => {
+    const state = reduceLiveHudEvent($liveHud.get(), snapshot({ phase: 'live', minimumSeconds: 660 }))
+    expect(windwalkerCostUsd(617, state.minimumSeconds)).toBeCloseTo(0.253)
+    expect(windwalkerCostUsd(700, state.minimumSeconds)).toBeCloseTo(0.2683333)
+  })
+
   it('cost is billed with a one-minute minimum', () => {
     expect(windwalkerCostUsd(10)).toBeCloseTo(0.023)
     expect(windwalkerCostUsd(135)).toBeCloseTo(0.05175)

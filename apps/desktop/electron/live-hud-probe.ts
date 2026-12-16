@@ -72,7 +72,7 @@ export const LIVE_HUD_CONSENT_MESSAGE = 'Share your full screen and microphone w
 export const LIVE_HUD_CONSENT_DETAIL =
   'Windwalker streams your full screen and microphone audio directly to Google (Gemini Live), authorised with ' +
   'a temporary token from Nous. Visible notifications are shared too. Windwalker can click and type across apps.\n\n' +
-  'Billing: $0.023 per minute from your Nous subscription, 1 minute minimum. The session auto-renews for up to ' +
+  'Billing: $0.023 per minute from your Nous subscription, 1 minute minimum per billing window, including early renewals. The session auto-renews for up to ' +
   '2 hours. Pause keeps billing but does not auto-renew while paused. Stop ends the session.'
 export const LIVE_HUD_CONSENT_BUTTONS = ['Cancel', 'Share and start'] as const
 export const LIVE_HUD_APPROVAL_TITLE = 'Windwalker wants to act'
@@ -181,7 +181,15 @@ export function registerLiveHud(
   const resolveRuntime = async (): Promise<LiveHudRuntime | null> =>
     packaged ? packagedRuntime().catch(() => null) : { python: devPython!, root, env: {} }
   const labels = windwalkerLabels()
-  const state = { startedAt: 0, phase: 'idle' as LiveHudPhase, paused: false, speak: false, status: '', error: '' }
+  const state = {
+    minimumSeconds: 60,
+    startedAt: 0,
+    phase: 'idle' as LiveHudPhase,
+    paused: false,
+    speak: false,
+    status: '',
+    error: ''
+  }
   type Run = {
     owner: Electron.WebContents
     audioId: string
@@ -328,6 +336,13 @@ export function registerLiveHud(
   }
 
   function updateWorkerState(current: Run, kind: string, text: string) {
+    if (kind === 'billing-floor') {
+      const minimumSeconds = Number(text)
+      if (Number.isSafeInteger(minimumSeconds) && minimumSeconds >= state.minimumSeconds && minimumSeconds <= 7200) {
+        set({ minimumSeconds })
+      }
+      return
+    }
     if (kind === 'ready') {
       if (state.phase !== 'starting') {
         return
@@ -413,7 +428,15 @@ export function registerLiveHud(
       }
     }
     current.detach = guard(e.sender, watched, gone, end)
-    set({ startedAt: 0, phase: 'starting', paused: false, speak: wantSpeak, status: 'Waiting for consent', error: '' })
+    set({
+      minimumSeconds: 60,
+      startedAt: 0,
+      phase: 'starting',
+      paused: false,
+      speak: wantSpeak,
+      status: 'Waiting for consent',
+      error: ''
+    })
 
     // Keep authoritative native consent above the always-on-top HUD.
     let consent = 0

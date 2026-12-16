@@ -27,7 +27,7 @@ const en = {
     'Your microphone and your entire desktop go directly to Google (Gemini Live) using a temporary token from Nous while the session runs.',
   acts: 'Windwalker can click, paste and edit across apps without asking. It asks when it detects a high-risk action, like signing in or granting access. Visible notifications are shared too.',
   cost: (perMinute: string, maxCost: string) =>
-    `Billed to Nous credits at ${perMinute}/min, minimum 1 minute (about ${maxCost} for a full session).`,
+    `Billed to Nous credits at ${perMinute}/min, minimum 1 minute per billing window, including early renewals (about ${maxCost} for a full session).`,
   cap: (limit: string) => `Each session runs up to ${limit}, then ends on its own.`,
   renew:
     'The connection renews automatically during a session and may drop for a moment. Anything you had not finished saying is not replayed: say it again.',
