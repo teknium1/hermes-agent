@@ -63,8 +63,7 @@ function registerEmergencyShortcut(
   return null
 }
 
-const LINUX_SCREENSAVER_RE =
-  /interface=org\.(?:freedesktop|gnome|cinnamon|mate)\.ScreenSaver;\s*member=ActiveChanged\b/
+const LINUX_SCREENSAVER_RE = /interface=org\.(?:freedesktop|gnome|cinnamon|mate)\.ScreenSaver;\s*member=ActiveChanged\b/
 const LINUX_IMMEDIATE_LOCK_RE =
   /interface=(?:org\.freedesktop\.login1\.Session;\s*member=Lock|com\.canonical\.Unity\.Session;\s*member=Locked)\b/
 const LINUX_PROPS_CHANGED_RE = /interface=org\.freedesktop\.DBus\.Properties;\s*member=PropertiesChanged\b/
@@ -231,7 +230,9 @@ const supportedSeat = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) =>
   platform === 'win32' ||
   platform === 'darwin' ||
   (platform === 'linux' &&
-    (env.WAYLAND_DISPLAY ? env.CUA_DRIVER_RS_ENABLE_WAYLAND === '1' : !!env.DISPLAY && env.XDG_SESSION_TYPE === 'x11'))
+    (env.WAYLAND_DISPLAY
+      ? env.CUA_DRIVER_RS_ENABLE_WAYLAND === '1'
+      : !!env.DISPLAY && (env.XDG_SESSION_TYPE || 'x11') === 'x11'))
 
 // Fail closed: internal packaged builds (flag baked into the bundle), dev builds explicitly
 // opted in, or a declared private QA seat (HUD_QA=1 + HUD_QA_SEAT naming the X display we
@@ -944,20 +945,23 @@ export function registerLiveHud(
     await Promise.race([
       current.settled,
       new Promise<void>(resolve => {
-        failsafe = setTimeout(() => {
-          if (run === current) {
-            try {
-              current.child?.kill('SIGKILL')
-            } catch {
-              // already dead
+        failsafe = setTimeout(
+          () => {
+            if (run === current) {
+              try {
+                current.child?.kill('SIGKILL')
+              } catch {
+                // already dead
+              }
+              finish(
+                current,
+                current.billable && !current.confirmed ? 'Live session close not confirmed · check usage' : ''
+              )
             }
-            finish(
-              current,
-              current.billable && !current.confirmed ? 'Live session close not confirmed · check usage' : ''
-            )
-          }
-          resolve()
-        }, LIVE_HUD_TERM_MS + LIVE_HUD_KILL_MS + 1000)
+            resolve()
+          },
+          LIVE_HUD_TERM_MS + LIVE_HUD_KILL_MS + 1000
+        )
       })
     ])
     clearTimeout(failsafe)

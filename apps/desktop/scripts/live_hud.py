@@ -46,7 +46,7 @@ def start_driver():
     from tools.computer_use.cua_backend import CuaDriverBackend
 
     environment, motion = driver_settings(
-        sys.platform, os.getenv("XDG_SESSION_TYPE", "")
+        sys.platform, os.getenv("XDG_SESSION_TYPE") or ("x11" if not use_native_screen() and os.getenv("DISPLAY") else "")
     )
     os.environ.update(environment)
 
@@ -155,7 +155,7 @@ def seat_problem() -> str | None:
     if not (
         sys.platform == "linux"
         and os.getenv("DISPLAY", "") != ""
-        and os.getenv("XDG_SESSION_TYPE") == "x11"
+        and os.getenv("XDG_SESSION_TYPE") in (None, "", "x11")
     ):
         return "Windwalker needs an X11 or supported Wayland desktop session"
     missing = [binary for binary in X11_TOOLS if not shutil.which(binary)]

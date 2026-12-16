@@ -87,7 +87,9 @@ class StartFailures(unittest.TestCase):
                 lambda name: None if name == "xdotool" else "/usr/bin/" + name,
             ),
         ):
-            self.assertIn("xdotool", live_hud.seat_problem())
+            self.assertIn("xdotool", live_hud.seat_problem() or "")
+            del os.environ["XDG_SESSION_TYPE"]
+            self.assertIn("xdotool", live_hud.seat_problem() or "")
             self.assertFalse(live_hud.supported_seat())
             del os.environ["HUD_WINDWALKER"]
             self.assertEqual(live_hud.seat_problem(), "")

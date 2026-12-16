@@ -77,6 +77,8 @@ test('packaged builds enable only when the internal flag was baked in, on suppor
   assert.equal(liveHudEnabled({}, true, 'win32', true), true)
   assert.equal(liveHudEnabled({}, true, 'darwin', true), true)
   assert.equal(liveHudEnabled(x11, true, 'linux', true), true)
+  assert.equal(liveHudEnabled({ DISPLAY: ':7' }, true, 'linux', true), true)
+  assert.equal(liveHudEnabled({ DISPLAY: ':7', XDG_SESSION_TYPE: 'wayland' }, true, 'linux', true), false)
   assert.equal(liveHudEnabled({ WAYLAND_DISPLAY: 'wayland-0' }, true, 'linux', true), false)
   assert.equal(
     liveHudEnabled({ WAYLAND_DISPLAY: 'wayland-0', CUA_DRIVER_RS_ENABLE_WAYLAND: '1' }, true, 'linux', true),
