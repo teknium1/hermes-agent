@@ -330,6 +330,7 @@ import { installHudModifierTap } from './hud-modifier'
 import { applyHudElectronOverlay, promoteHudOverlay } from './hud-overlay'
 import { snapHudBounds } from './hud-snap'
 import { createHudSnapShortcut } from './hud-snap-shortcut'
+import { readHudState } from './hud-state'
 import { buildHudWindowUrl } from './hud-url'
 import { linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
 import { INSTALL_STAMP, installShape } from './install-stamp'
@@ -12061,23 +12062,6 @@ let hudProfile: string | null = null
 // window's window-state.json).
 const HUD_STATE_PATH = path.join(app.getPath('userData'), 'hud-state.json')
 
-function readHudState() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(HUD_STATE_PATH, 'utf8'))
-
-    if (
-      [raw?.x, raw?.y, raw?.width, raw?.height].every(v => Number.isFinite(v)) &&
-      raw.width >= 380 &&
-      raw.height >= 160
-    ) {
-      return raw
-    }
-  } catch {
-    // First run / unreadable — fall through to defaults.
-  }
-
-  return null
-}
 
 function persistHudState() {
   if (!hudWindow || hudWindow.isDestroyed()) {
@@ -12286,7 +12270,7 @@ function startHudGameOverlayFeed(win: BrowserWindow) {
 function hudBounds() {
   // Remembered spot first — validated against the LIVE displays so a HUD
   // parked on an unplugged monitor comes back on-screen instead of lost.
-  const saved = readHudState()
+  const saved = readHudState(HUD_STATE_PATH)
 
   if (saved) {
     const onScreen = screen.getAllDisplays().some(d => {
