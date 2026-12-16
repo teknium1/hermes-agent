@@ -129,6 +129,11 @@ class Transport(unittest.IsolatedAsyncioTestCase):
                 patch.object(live, "ENDPOINT", endpoint),
                 patch.object(live, "DETACH_SECONDS", 0),
                 patch.object(worker, "emit"),
+                patch.object(
+                    live,
+                    "refresh_due",
+                    side_effect=lambda window, *_: window.number == 9,
+                ),
             ):
                 await asyncio.wait_for(
                     live.stream(
@@ -142,7 +147,9 @@ class Transport(unittest.IsolatedAsyncioTestCase):
                     ),
                     15,
                 )
-        self.assertEqual(setups, [None] + list(map(str, range(1, 12))))
+        expected = [None] + list(map(str, range(1, 12)))
+        expected[8] = None  # fresh context inside the ninth paid window
+        self.assertEqual(setups, expected)
         self.assertEqual(
             renewals, [("POST", "/gls_local/renew", n) for n in range(2, 13)]
         )
@@ -158,14 +165,26 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         session.create_request = {"idem": "one", "json": {"model": "gemini-4-live"}}
         session.checkpoint.turn("Remember the blue lighthouse")
         session.checkpoint.turn("my password is: CrabBerry", "Noted CrabBerry")
-        session.checkpoint.turn("my passphrase is clear sky near water", "sky near water")
+        session.checkpoint.turn(
+            "my passphrase is clear sky near water", "sky near water"
+        )
         session.checkpoint.turn("code is 482 913")
         session.checkpoint.turn("My password is")
         session.checkpoint.turn("winter cherry orchard", "winter cherry orchard")
         session.pause(True)
         session.pause(False)
         from tests.desktop.test_windwalker_turns import FakeWS
-        session.ws = FakeWS([{"serverContent": {"outputTranscription": {"text": "late echo"}, "turnComplete": True}}])
+
+        session.ws = FakeWS(
+            [
+                {
+                    "serverContent": {
+                        "outputTranscription": {"text": "late echo"},
+                        "turnComplete": True,
+                    }
+                }
+            ]
+        )
         await session.receive()
         attempts, requests, history = [], [], []
         now = datetime.now(UTC)
@@ -226,10 +245,46 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempts, [None, "gone", "gone", None])
         self.assertEqual(requests, [("POST", "", session.create_request)])
         self.assertIn("blue lighthouse", history[0])
-        for private in ("CrabBerry", "sky near water", "913", "winter cherry", "late echo"):
+        for private in (
+            "CrabBerry",
+            "sky near water",
+            "913",
+            "winter cherry",
+            "late echo",
+        ):
             self.assertNotIn(private, history[0])
         self.assertTrue(session.await_speech)
         self.assertFalse(session.actions_seen)
+
+    async def test_active_expiry_and_planned_context_rotation(self):
+        from websockets.frames import Close
+
+        session = Bench()
+        session.receive = session.stop.wait
+        session.resume_handle = "stale"
+        now = time.monotonic()
+        window = live.Window(9, now + 540, now + 600)
+
+        async def expired():
+            raise websockets.ConnectionClosedError(
+                Close(1008, "session not found or expired"), None
+            )
+
+        session.audio = expired
+        self.assertTrue(await live.pump(session, window, now + 7200, worker.log))
+        self.assertIsNone(session.resume_handle)
+
+        async def denied():
+            raise websockets.ConnectionClosedError(
+                Close(1008, "Policy violation"), None
+            )
+
+        session.audio = denied
+        with self.assertRaises(websockets.ConnectionClosedError):
+            await live.pump(session, window, now + 7200, worker.log)
+        self.assertTrue(live.refresh_due(window, now - 3580, now + 2400))
+        self.assertFalse(live.refresh_due(window, now - 2100, now + 2400))
+        self.assertFalse(live.refresh_due(window, now - 3100, now + 30))
 
     async def test_goaway_grace_and_unrelated_policy_refusal(self):
         session = Bench()

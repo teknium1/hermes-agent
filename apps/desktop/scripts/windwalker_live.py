@@ -134,7 +134,11 @@ async def pump(session, window, deadline, log):
             raise
         return not session.stop.is_set()
     except websockets.ConnectionClosedError as exc:
-        log("socket_lost", code=exc.rcvd.code if exc.rcvd else None)
+        category = close_category(exc)
+        log("socket_lost", code=exc.rcvd.code if exc.rcvd else None, category=category)
+        if category == "expired":
+            session.resume_handle = None
+            return not session.stop.is_set()
         # Google sometimes retires a connection without GoAway. Never retry
         # policy or protocol refusals. The gateway caps re-mints per segment.
         if exc.rcvd is not None and exc.rcvd.code not in (1011, 1012, 1013):
@@ -200,7 +204,7 @@ def retirement(notice):
 
 
 def expired_resume(exc):
-    # Only during setup with our own handle. Never retry a generic policy refusal.
+    # During setup or active streaming. Never retry a generic policy refusal.
     close = exc.rcvd
     return bool(
         close
@@ -211,6 +215,25 @@ def expired_resume(exc):
             re.IGNORECASE,
         )
     )
+
+
+def close_category(exc):
+    # No raw provider reasons: they may include session identifiers.
+    if expired_resume(exc):
+        return "expired"
+    if not exc.rcvd or exc.rcvd.code != 1008:
+        return "transport"
+    reason = exc.rcvd.reason.lower()
+    for marker in ("duration", "inactivity", "quota", "policy", "limit", "auth"):
+        if marker in reason:
+            return marker
+    return "other_refusal"
+
+
+def refresh_due(window, started, deadline):
+    # Observed a provider close ~3600s into a resumed conversation. Budget
+    # five minutes of margin, not a claim of a documented provider limit.
+    return min(deadline, window.end) - started >= 55 * 60
 
 
 def blocked(session):
@@ -326,6 +349,7 @@ async def stream(session, path, response, deadline, api, emit, log):
         - response["session"]["segment_seconds"]
     )
     resumed = False
+    started = time.monotonic()
     remints = drops = 0
     while not session.stop.is_set():
         async with AsyncExitStack() as stack:
@@ -339,6 +363,8 @@ async def stream(session, path, response, deadline, api, emit, log):
                 # never open another billing chain or replay old desktop work.
                 session.resume_handle = None
             else:
+                if not session.resume_handle:
+                    started = time.monotonic()
                 await connected(session, ws, window, resumed, emit, log)
                 if not await pump(session, window, deadline, log):
                     return
@@ -358,6 +384,10 @@ async def stream(session, path, response, deadline, api, emit, log):
             remints = drops = 0
         response = replacement
         if following.number > window.number:
+            # Only on an already-issued renewal, never buy an extra segment.
+            if session.resume_handle and refresh_due(following, started, deadline):
+                log("context_refresh", age=round(time.monotonic() - started))
+                session.resume_handle = None
             receipt = response["session"]
             seconds = receipt["segment_seconds"]
             start = timestamp(receipt["expires_at"]) - seconds
