@@ -525,13 +525,49 @@ class NativeScreen(DesktopScreen):
             time.sleep(0.05)
         raise ValueError("Focus unavailable")
 
+    @staticmethod
+    def calculator_window(row):
+        app = row.get("app_name", "").casefold()
+        return app in {"calculatorapp.exe", "calculator.exe"} or (
+            app == "applicationframehost.exe" and row.get("title", "").casefold() == "calculator"
+        )
+
+    def open_calculator(self, epoch):
+        # Fixed Windows app ID only. Never interpolate a model-supplied command or URI.
+        self.guard(epoch)
+        self.mark()
+        if sys.platform != "win32":
+            raise ValueError("Focus unavailable")
+        os.startfile(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self.guard(epoch)
+            time.sleep(0.15)
+            try:
+                row = self.frontmost()
+            except ValueError:
+                continue
+            if self.calculator_window(row) and not self.blocked(row):
+                return int(row["window_id"])
+        raise ValueError("Focus unavailable")
+
     def focus(self, op, epoch):
         want = op["text"].strip().casefold()
-        rows = [
-            w
-            for w in self.visible()
-            if want in str(w.get("title", "")).casefold() and not self.blocked(w)
-        ]
+        available = [w for w in self.visible() if not self.blocked(w)]
+        if sys.platform == "win32" and want in {"calculator", "calc", "windows calculator"}:
+            rows = [w for w in available if self.calculator_window(w)]
+            if not rows:
+                return self.open_calculator(epoch)
+        else:
+            app = {"google chrome": "chrome", "microsoft edge": "msedge", "edge": "msedge"}.get(want, want)
+            rows = [w for w in available if w.get("app_name", "").casefold().removesuffix(".exe") == app]
+            if not rows:
+                rows = [w for w in available if want in str(w.get("title", "")).casefold()]
+        if len(rows) > 1:
+            focus = self.focused() or {}
+            active = [w for w in rows if w.get("window_id") == focus.get("window_id")]
+            if active and want in {"chrome", "google chrome", "edge", "microsoft edge", "calculator"}:
+                return int(active[0]["window_id"])
         exact = [w for w in rows if str(w.get("title", "")).strip().casefold() == want]
         matches = exact if len(exact) == 1 else rows
         if len(matches) != 1:
@@ -581,6 +617,37 @@ class NativeScreen(DesktopScreen):
             raise ValueError("Ambiguous target")
         return hits[0]
 
+    def align_tab(self, op, elements, x, y):
+        # Windows UIA tab rectangles overlap neighbouring tabs and their Close buttons.
+        target = str(op.get("target", "")).casefold()
+        if not re.search(r"\btab\b", target) or re.search(r"\b(?:close|remove|new|add|mute)\b", target):
+            return x, y
+        nearby = []
+        for item in elements:
+            if item.role.casefold() != "tabitem":
+                continue
+            left, top, width, height = item.bounds
+            if width > 0 and height > 0 and left - 12 <= x < left + width + 12 and top - 12 <= y < top + height + 12:
+                nearby.append(item)
+        if not nearby:
+            return x, y
+        named = []
+        for item in nearby:
+            title = (item.label or "").casefold().split(" - memory usage:")[0].strip()
+            if len(title) >= 2 and title in target:
+                named.append(item)
+        if len(named) == 1:
+            left, top, width, height = named[0].bounds
+            x, y = left + width // 2, top + height // 2
+            if not self.native_size:
+                raise ValueError("No current frame")
+            w, h = self.native_size
+            op["x"], op["y"] = round(x * 1000 / w), round(y * 1000 / h)
+            x, y = self.native_point(op)
+        if self.hit(elements, x, y).role.casefold() != "tabitem":
+            raise ValueError("Ambiguous target")
+        return x, y
+
     def click(self, op, epoch, name):
         """Clicks land only on one accessibility element of the focused, expected window."""
         self.fresh()
@@ -590,7 +657,17 @@ class NativeScreen(DesktopScreen):
         wid, pid = self.current()
         self.accept_active(wid)
         cap = self.b.capture(mode="som", pid=pid, window_id=wid)
-        element = self.hit(cap.elements, *self.native_point(op))
+        point = self.native_point(op)
+        element = self.hit(cap.elements, *point)
+        if sys.platform == "win32" and element.role.casefold() in {"document", "pane", "window"}:
+            # Chromium often exposes only the Document on the first accessibility walk.
+            # Re-read the tree once before dispatch, never resend a click.
+            time.sleep(0.12)
+            self.guard(epoch)
+            cap = self.b.capture(mode="som", pid=pid, window_id=wid)
+            element = self.hit(cap.elements, *point)
+            if element.role.casefold() in {"document", "pane", "window"}:
+                raise ValueError("No target")
         if (
             (element.window_id and element.window_id != wid)
             or (element.pid and element.pid != pid)

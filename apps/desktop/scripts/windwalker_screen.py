@@ -318,6 +318,9 @@ class DesktopScreen:
             elements = self.b.capture(mode="ax", pid=pid, window_id=wid).elements
         except (RuntimeError, OSError, ValueError, TimeoutError):
             elements = []  # canvas applications can lack accessibility data
+        align_tab = getattr(self, "align_tab", None)
+        if not keyboard and callable(align_tab):
+            x, y = align_tab(op, elements, x, y)
         if not keyboard and not callable(frontmost):
             x, y = self.align_control(op, elements, wid, x, y)
         labels = []
