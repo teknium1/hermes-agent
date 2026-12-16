@@ -155,3 +155,43 @@ def test_launcher_runs_a_named_module_like_the_store_launcher(tmp_path):
         assert (result.returncode, result.stdout) == (2, ""), name
         assert "--run-module needs a module" in result.stderr
     assert run("--run-module").returncode == 2
+
+
+def test_windwalker_worker_ships_only_in_internal_snapshots(tmp_path, monkeypatch):
+    """The worker follows the admitted switch, never the ambient env; public payloads fail closed."""
+    from scripts.bundles.payload import require_windwalker_payload, windwalker_internal
+
+    repo = tmp_path / "repo"
+    scripts = repo / "apps/desktop/scripts"
+    scripts.mkdir(parents=True)
+    for name in ("live_hud.py", "windwalker_live.py", "release_notes.py"):
+        (scripts / name).write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "hermes_cli").mkdir()
+    (repo / "hermes_cli/main.py").write_text("VALUE = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                    "commit", "-qm", "fixture"], cwd=repo, check=True)
+
+    # An ambient internal switch cannot leak into a request-driven public snapshot.
+    monkeypatch.setenv("HERMES_DESKTOP_WINDWALKER_INTERNAL", "1")
+    public, internal = tmp_path / "public", tmp_path / "internal"
+    snapshot(repo, "HEAD", public, exclude=INERT_SNAPSHOT_DIRS, windwalker=False)
+    snapshot(repo, "HEAD", internal, exclude=INERT_SNAPSHOT_DIRS, windwalker=True)
+    assert not (public / "apps").exists()
+    assert sorted(p.name for p in (internal / "apps/desktop/scripts").iterdir()) == ["live_hud.py", "windwalker_live.py"]
+    require_windwalker_payload(public, False)
+    require_windwalker_payload(internal, True)
+    with pytest.raises(ValueError, match="public build"):
+        require_windwalker_payload(internal, False)
+    with pytest.raises(ValueError, match="lacks the worker"):
+        require_windwalker_payload(public, True)
+
+    (scripts / "live_hud.py").unlink()
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                    "commit", "-qam", "drop worker"], cwd=repo, check=True)
+    with pytest.raises(ValueError, match="live_hud.py missing"):
+        snapshot(repo, "HEAD", tmp_path / "broken", exclude=INERT_SNAPSHOT_DIRS, windwalker=True)
+    assert windwalker_internal({}) is False and windwalker_internal({"HERMES_DESKTOP_WINDWALKER_INTERNAL": "0"}) is False
+    with pytest.raises(ValueError, match="must be 1, 0 or unset"):
+        windwalker_internal({"HERMES_DESKTOP_WINDWALKER_INTERNAL": "true"})

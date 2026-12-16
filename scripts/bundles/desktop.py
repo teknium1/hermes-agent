@@ -99,6 +99,7 @@ def _shared_assets_identity(prepared, variant: str) -> dict:
         "native_toolchain": prepared.native_toolchain,
         "payload": str(prepared.payload) if prepared.payload is not None else None,
         "has_payload": variant != "light",
+        "windwalker_internal": request.windwalker_internal,
     }
 
 
@@ -127,6 +128,21 @@ def _record_shared_assets(prepared, variant: str) -> None:
     receipt.write_text(json.dumps(_shared_assets_identity(prepared, variant), sort_keys=True), encoding="utf-8")
 
 
+def _require_windwalker_identity(prepared, variant: str) -> None:
+    """Fail closed when the internal switch or payload contents disagree with the preparation."""
+    from scripts.bundles.payload import WINDWALKER_INTERNAL_ENV, require_windwalker_payload, windwalker_internal
+
+    internal = prepared.request.windwalker_internal
+    if windwalker_internal(os.environ) != internal:
+        state = "internal" if internal else "public"
+        raise ValueError(f"{WINDWALKER_INTERNAL_ENV} differs from this {state} preparation; prepare again")
+    if variant != "light":
+        if prepared.payload is None:
+            raise ValueError("payload dependencies were not prepared")
+        out = prepared.payload.with_name(prepared.payload.name.removesuffix(".prepared.json"))
+        require_windwalker_payload(out / "hermes-agent", internal)
+
+
 def _build_prepared(prepared, builder_args: list[str], variant: str | None,
                     *, reuse_built_assets: bool = False) -> None:
     prepared.validate()
@@ -138,6 +154,7 @@ def _build_prepared(prepared, builder_args: list[str], variant: str | None,
     if request.channel_request is not None and not request.target.startswith(("darwin-", "win32-")):
         raise ValueError("channel builds require a supported native macOS or Windows target")
     variant = select_variant(prepared, variant)
+    _require_windwalker_identity(prepared, variant)
     repo, node = request.source, str(prepared.node)
     env = build_environment(prepared, variant, os.environ)
     if request.release_epoch is not None:

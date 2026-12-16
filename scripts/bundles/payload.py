@@ -37,10 +37,39 @@ SNAPSHOT_RUNTIME_TREES = ("scripts/whatsapp-bridge",)
 # Windwalker worker: Electron runs `apps.desktop.scripts.live_hud` with the payload
 # python. Public builds never ship it.
 WINDWALKER_RUNTIME_GLOBS = ("apps/desktop/scripts/live_hud.py", "apps/desktop/scripts/windwalker*.py")
+WINDWALKER_INTERNAL_ENV = "HERMES_DESKTOP_WINDWALKER_INTERNAL"
+WINDWALKER_ENTRY = "apps/desktop/scripts/live_hud.py"
 
 
-def _windwalker_files(repo: Path, ref: str, exclude: tuple[str, ...]) -> list[str]:
-    if os.environ.get("HERMES_DESKTOP_WINDWALKER_INTERNAL") != "1" or not {"apps", "apps/desktop"} & set(exclude):
+def windwalker_internal(env) -> bool:
+    """The one parse of the internal-build switch; anything but 1/0/unset is refused."""
+    value = env.get(WINDWALKER_INTERNAL_ENV, "")
+    if value not in ("", "0", "1"):
+        raise ValueError(f"{WINDWALKER_INTERNAL_ENV} must be 1, 0 or unset, not {value!r}")
+    return value == "1"
+
+
+def windwalker_worker_files(repo_dir: Path) -> list[str]:
+    scripts = repo_dir / "apps/desktop/scripts"
+    if not scripts.is_dir():
+        return []
+    names = (path.relative_to(repo_dir).as_posix() for path in scripts.iterdir())
+    return sorted(name for name in names
+                  if any(fnmatch.fnmatchcase(name, pattern) for pattern in WINDWALKER_RUNTIME_GLOBS))
+
+
+def require_windwalker_payload(repo_dir: Path, internal: bool) -> None:
+    """Fail closed: a public payload never carries the worker; an internal one always does."""
+    files = windwalker_worker_files(repo_dir)
+    if internal and WINDWALKER_ENTRY not in files:
+        raise ValueError("internal Windwalker build: the prepared payload lacks the worker; prepare again")
+    if not internal and files:
+        raise ValueError("public build: the prepared payload carries the Windwalker worker "
+                         f"({', '.join(files)}); prepare again without {WINDWALKER_INTERNAL_ENV}")
+
+
+def _windwalker_files(repo: Path, ref: str, exclude: tuple[str, ...], enabled: bool) -> list[str]:
+    if not enabled or not {"apps", "apps/desktop"} & set(exclude):
         return []
     listed = subprocess.run(
         ["git", "ls-tree", "--name-only", ref, "--", "apps/desktop/scripts/"],
@@ -82,8 +111,15 @@ def _extract_archive(archive: Path, destination: Path) -> None:
         source.extractall(destination, filter="data")
 
 
-def snapshot(repo: Path, ref: str, destination: Path, exclude: tuple[str, ...] = ()) -> None:
-    """Archive a resolved git revision without carrying checkout metadata."""
+def snapshot(repo: Path, ref: str, destination: Path, exclude: tuple[str, ...] = (),
+             *, windwalker: bool | None = None) -> None:
+    """Archive a resolved git revision without carrying checkout metadata.
+
+    ``windwalker`` comes from the admitted build request; ``None`` (standalone
+    tools only) reads the builder environment.
+    """
+    if windwalker is None:
+        windwalker = windwalker_internal(os.environ)
     repo, destination = repo.resolve(), destination.resolve()
     if repo == destination or repo.is_relative_to(destination):
         raise ValueError("the snapshot destination must not contain the source checkout")
@@ -101,12 +137,12 @@ def snapshot(repo: Path, ref: str, destination: Path, exclude: tuple[str, ...] =
             runtime = temp_dir / f"runtime-{index}.tar"
             _write_git_archive(repo, ref, runtime, [tree])
             _extract_archive(runtime, destination)
-        windwalker = _windwalker_files(repo, ref, exclude)
-        if windwalker:
-            if "apps/desktop/scripts/live_hud.py" not in windwalker:
-                raise ValueError("internal Windwalker build: live_hud.py missing at " + ref)
+        worker = _windwalker_files(repo, ref, exclude, windwalker)
+        if windwalker and {"apps", "apps/desktop"} & set(exclude) and WINDWALKER_ENTRY not in worker:
+            raise ValueError("internal Windwalker build: live_hud.py missing at " + ref)
+        if worker:
             runtime = temp_dir / "windwalker.tar"
-            _write_git_archive(repo, ref, runtime, windwalker)
+            _write_git_archive(repo, ref, runtime, worker)
             _extract_archive(runtime, destination)
 
 

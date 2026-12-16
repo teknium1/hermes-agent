@@ -99,16 +99,27 @@ class BuildRequest:
     bundle_env: dict[str, str | None]
     channel_request: dict | None = None
     release_epoch: int | None = None
+    # Internal Windwalker builds ship the worker in the payload and bake the gate
+    # into Electron main; both read this admitted value, never the ambient env.
+    windwalker_internal: bool = False
 
     @classmethod
     def create(cls, source: Path, *, tag: str | None, commit: str | None, variant: str,
                work: Path, cache: Path, bundle_env: dict[str, str | None],
-               channel_request: dict | None = None, release_commit: str | None = None) -> BuildRequest:
+               channel_request: dict | None = None, release_commit: str | None = None,
+               windwalker_internal: bool | None = None) -> BuildRequest:
         from pm.store import current_target
         from scripts.bundles.desktop import release_version
+        from scripts.bundles.payload import windwalker_internal as internal_requested
         from scripts.releases.bundle_env import validate
         from scripts.releases.commit_build import require_commit, version_at
         from scripts.termux.deb_version import channel_for_tag
+
+        if windwalker_internal is None:
+            windwalker_internal = internal_requested(os.environ)
+        if windwalker_internal and (channel_request is not None or variant == "store"
+                                    or (tag and channel_for_tag(tag) == "stable")):
+            raise ValueError("internal Windwalker builds are never stable, Store or channel releases")
 
         if channel_request is not None:
             channel_request = validate_channel_request(channel_request)
@@ -181,7 +192,7 @@ class BuildRequest:
                 raise ValueError("channel sourceVersion differs from checkout project version")
             version = channel_request["version"]
         return cls(source, work, cache, commit, tag, version, variant, current_target(), bundle_env,
-                   channel_request, release_epoch)
+                   channel_request, release_epoch, bool(windwalker_internal))
 
     def data(self) -> dict:
         return {**asdict(self), "source": str(self.source), "work": str(self.work), "cache": str(self.cache)}

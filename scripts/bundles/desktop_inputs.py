@@ -56,6 +56,14 @@ def identity_environment(request: BuildRequest, variant: str, inherited: Mapping
         env.pop("HERMES_RELEASE_EPOCH", None)
     else:
         env["HERMES_RELEASE_EPOCH"] = str(request.release_epoch)
+    from scripts.bundles.payload import WINDWALKER_INTERNAL_ENV
+
+    # The payload snapshot and bundle-electron-main.mjs both read this; only the
+    # admitted request decides it, so main and payload can never disagree.
+    if request.windwalker_internal:
+        env[WINDWALKER_INTERNAL_ENV] = "1"
+    else:
+        env.pop(WINDWALKER_INTERNAL_ENV, None)
     env.pop("BUILD_NUMBER", None)
     env.pop("GITHUB_HEAD_REF", None)
     env.pop("_HERMES_CHANNEL_REQUEST_JSON", None)

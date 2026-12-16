@@ -299,3 +299,68 @@ def test_clean_run_cannot_delete_the_outputs_of_a_build_that_holds_the_lock(tmp_
         prepare(request, clean=True)
 
     assert running.read_text(encoding="utf-8") == "output of the build that holds the lock"
+
+
+def test_windwalker_internal_flips_invalidate_prepared_identity_and_reused_assets(tmp_path, monkeypatch):
+    """Payload and Electron main take the switch from one admitted request; any flip fails closed."""
+    from types import SimpleNamespace
+    from scripts.bundles import desktop
+    from scripts.bundles.desktop_inputs import identity_environment
+    from scripts.bundles.desktop_prepare import BuildRequest
+
+    source, commit = _project(tmp_path)
+    flag = "HERMES_DESKTOP_WINDWALKER_INTERNAL"
+
+    def request(internal: str | None) -> BuildRequest:
+        if internal is None:
+            monkeypatch.delenv(flag, raising=False)
+        else:
+            monkeypatch.setenv(flag, internal)
+        return BuildRequest.create(source, tag=None, commit=commit, variant="bundled", work=tmp_path / "work",
+                                   cache=tmp_path / "cache", bundle_env={})
+
+    public, internal = request(None), request("1")
+    assert (public.windwalker_internal, internal.windwalker_internal) == (False, True)
+    assert public.identity_digest() != internal.identity_digest()
+    assert BuildRequest.from_data(internal.data()) == internal
+    # The bundler and payload worker see only the request's value.
+    assert flag not in identity_environment(public, "bundled", {flag: "1"})
+    assert identity_environment(internal, "bundled", {})[flag] == "1"
+
+    def staged(req: BuildRequest, worker: bool) -> SimpleNamespace:
+        out = tmp_path / f"payload-{req.windwalker_internal}-{worker}"
+        (out / "hermes-agent/hermes_cli").mkdir(parents=True)
+        if worker:
+            (out / "hermes-agent/apps/desktop/scripts").mkdir(parents=True)
+            (out / "hermes-agent/apps/desktop/scripts/live_hud.py").write_text("", encoding="utf-8")
+        return SimpleNamespace(request=req, payload=out.with_name(out.name + ".prepared.json"),
+                               native_toolchain="fixture-toolchain")
+
+    good_internal, good_public = staged(internal, True), staged(public, False)
+    monkeypatch.setenv(flag, "1")
+    desktop._require_windwalker_identity(good_internal, "bundled")
+    with pytest.raises(ValueError, match="public preparation"):
+        desktop._require_windwalker_identity(good_public, "bundled")
+    monkeypatch.delenv(flag)
+    desktop._require_windwalker_identity(good_public, "store")
+    with pytest.raises(ValueError, match="internal preparation"):
+        desktop._require_windwalker_identity(good_internal, "bundled")
+    with pytest.raises(ValueError, match="carries the Windwalker worker"):
+        desktop._require_windwalker_identity(staged(public, True), "bundled")
+    monkeypatch.setenv(flag, "1")
+    with pytest.raises(ValueError, match="lacks the worker"):
+        desktop._require_windwalker_identity(staged(internal, False), "bundled")
+
+    # --reuse-built-assets: a receipt recorded for one flavour never admits the other.
+    products = tmp_path / "products"
+    for name in ("icons", "tui", "web", "webapp"):
+        (products / name).mkdir(parents=True)
+    desktop._record_shared_assets(good_internal, "bundled")
+    desktop._verify_reusable_assets(good_internal, "bundled", products)
+    flipped = SimpleNamespace(**{**vars(good_internal), "request": public})
+    with pytest.raises(ValueError, match="do not match"):
+        desktop._verify_reusable_assets(flipped, "bundled", products)
+
+    with pytest.raises(ValueError, match="never stable, Store or channel"):
+        BuildRequest.create(source, tag="v1.2.3", commit=None, variant="store", work=tmp_path / "work",
+                            cache=tmp_path / "cache", bundle_env={}, windwalker_internal=True)
