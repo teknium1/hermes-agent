@@ -684,7 +684,7 @@ class Session(DesktopScreen):
         self.lock = a.Lock()
         loop = a.get_running_loop()
         if sys.platform == "win32":
-            import threading
+            from agent.memory_provider import spawn_context_thread
 
             def read_commands():
                 while not self.stop.is_set():
@@ -700,7 +700,7 @@ class Session(DesktopScreen):
                     elif len(self.stdin_buf) < 4096:
                         self.stdin_buf += data
 
-            threading.Thread(target=read_commands, daemon=True).start()
+            spawn_context_thread(read_commands, name="windwalker-control").start()
         else:
             os.set_blocking(sys.stdin.fileno(), False)
             loop.add_reader(sys.stdin, self.command)

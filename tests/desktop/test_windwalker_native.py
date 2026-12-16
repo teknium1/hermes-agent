@@ -251,15 +251,12 @@ class Native(unittest.TestCase):
 
     def test_type_key_scroll_go_to_expected_window(self):
         s = Fake(self.apps)
-        with mock.patch(
-            "apps.desktop.scripts.windwalker_native.sys.platform", "darwin"
-        ):
-            s.act({"action": "key", "key": "ctrl+a"}, 0)
+        s.act({"action": "key", "key": "ctrl+a"}, 0)
         s.act({"action": "type", "text": "hello"}, 0)
         s.act({"action": "scroll", "direction": "down"}, 0)
         self.assertEqual(
             [c for c in s.calls if c[0] in ("key", "type", "scroll")],
-            [("key", "cmd+a"), ("type", "hello"), ("scroll", "down")],
+            [("key", translate_key("ctrl+a")), ("type", "hello"), ("scroll", "down")],
         )
         with self.assertRaisesRegex(ValueError, "Key not allowed"):
             s.act({"action": "key", "key": "ctrl+q"}, 0)

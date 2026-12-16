@@ -14,7 +14,11 @@ import sys
 
 
 def audio_command(play: bool):
-    env = os.environ.copy()
+    # Audio helpers must not inherit model credentials or account settings.
+    allowed = (
+        "PATH HOME USER LANG LC_ALL SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PATHEXT USERPROFILE APPDATA LOCALAPPDATA TEMP TMP TMPDIR XDG_RUNTIME_DIR PIPEWIRE_REMOTE PULSE_SERVER PULSE_RUNTIME_PATH ALSA_CONFIG_PATH LD_LIBRARY_PATH DYLD_LIBRARY_PATH PYTHONPATH PYTHONHOME PYTHONUTF8 HUD_QA HUD_WINDWALKER_DEV"
+    ).split()
+    env = {name: os.environ[name] for name in allowed if name in os.environ}
     rate = "24000" if play else "16000"
     if env.get("HUD_QA"):
         # Never fall through to the host microphone from an isolated test.
