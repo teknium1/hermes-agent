@@ -2,8 +2,10 @@
 
 import asyncio as a
 import json
+import re
 import time
 import urllib.parse
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -98,20 +100,19 @@ async def until_rotation(session, window, deadline):
         await a.wait_for(session.go_away.wait(), max(0, target - time.monotonic()))
     except TimeoutError:
         pass
-    while (
-        time.monotonic() < min(window.end - 5, deadline)
-        and not session.go_away.is_set()
-        and (
-            getattr(session, "approval_pending", False)
-            or session.inflight
-            and not session.inflight.done()
-            or time.monotonic() - session.last_chunk < 2
-        )
+    # Leave time to detach, but let a sentence or desktop operation finish.
+    cutoff = min(window.end - 5, deadline, session.retire_at)
+    while time.monotonic() < cutoff and (
+        getattr(session, "approval_pending", False)
+        or session.inflight
+        and not session.inflight.done()
+        or time.monotonic() - max(session.last_chunk, session.last_speech) < 2
+        or time.monotonic() - session.last_output < 0.5
     ):
         await a.sleep(0.1)
 
 
-async def pump(session, window, deadline):
+async def pump(session, window, deadline, log):
     tasks = [
         a.create_task(fn())
         for fn in (session.video, session.audio, session.receive, session.actions)
@@ -127,6 +128,7 @@ async def pump(session, window, deadline):
             return False
         return True
     except websockets.ConnectionClosedError as exc:
+        log("socket_lost", code=exc.rcvd.code if exc.rcvd else None)
         # Google sometimes retires a connection without GoAway. Never retry
         # policy or protocol refusals. The gateway caps re-mints per segment.
         if exc.rcvd is not None and exc.rcvd.code not in (1011, 1012, 1013):
@@ -151,6 +153,8 @@ async def renew(session, path, window, api, current=None):
     # Google allows the same ephemeral credential with a resumption handle
     # during its original lifetime, even with uses=1. A new paid window always
     # requires a gateway renewal. See Live API ephemeral-tokens documentation.
+    if blocked(session):
+        return None
     if current and session.resume_handle and number == window.number:
         return current, window
     for attempt in range(2):
@@ -174,7 +178,125 @@ async def renew(session, path, window, api, current=None):
     following = Window.parse(result["session"], path[1:], number)
     if number != window.number and following.end <= window.end + 1:
         raise ValueError("Renewal did not extend the window")
+    if number == window.number and abs(following.end - window.end) > 1:
+        raise ValueError("Reissue changed the paid window")
     return result, following
+
+
+def retirement(notice):
+    now = time.monotonic()
+    left = notice.get("timeLeft") if isinstance(notice, dict) else None
+    if not isinstance(left, str) or not re.fullmatch(
+        r"[0-9]{1,4}(?:\.[0-9]{1,9})?s", left
+    ):
+        return now
+    return now + max(0, float(left[:-1]) - 2)
+
+
+def expired_resume(exc):
+    # Only during setup with our own handle. Never retry a generic policy refusal.
+    close = exc.rcvd
+    return bool(
+        close
+        and close.code == 1008
+        and re.fullmatch(
+            r"(?:[a-z0-9_./+=-]+ )?session not found or expired[.]?",
+            close.reason,
+            re.IGNORECASE,
+        )
+    )
+
+
+def blocked(session):
+    return session.stop.is_set() or session.paused or getattr(session, "held", False)
+
+
+async def open_stream(stack, session, response, log):
+    for attempt in range(2):
+        if blocked(session):
+            return None
+        ws = await stack.enter_async_context(connect(response))
+        if blocked(session):
+            return None
+        try:
+            await setup(ws, session.resume_handle)
+            return ws
+        except websockets.ConnectionClosedError as exc:
+            if not session.resume_handle or not expired_resume(exc):
+                raise
+            log(
+                "resume_rejected",
+                attempt=attempt + 1,
+                age=round(time.monotonic() - session.handle_at, 2),
+            )
+            if not attempt:
+                await a.sleep(DETACH_SECONDS)
+    return None
+
+
+def retire(session):
+    session.interrupt()
+    session.await_speech = True
+    session.queue = a.Queue()
+    session.shots, session.recent, session.active = [], [], None
+    session.sent = []
+    session.begin_gap()
+
+
+async def connected(session, ws, window, resumed, emit, log):
+    session.ws = ws
+    session.go_away.clear()
+    session.retire_at = float("inf")
+    native = bool(session.resume_handle)
+    session.resume_handle = None
+    if resumed:
+        if not native:
+            history = session.checkpoint.text()
+            if history:
+                # Seed historical data without requesting a model turn. Only new
+                # microphone input can reopen the desktop action gate.
+                await session.send(
+                    clientContent={
+                        "turns": [{"role": "user", "parts": [{"text": history}]}],
+                        "turnComplete": False,
+                    }
+                )
+            emit(
+                "action",
+                "Restored recent context · repeat unfinished instructions"
+                if history
+                else "Context reset · repeat your instruction",
+            )
+        log("reconnected", segment=window.number, handle=native)
+        emit("status", "Listening")
+    await a.sleep(0.28)
+    if resumed:
+        session.end_gap(native)
+
+
+def at_limit(window, deadline):
+    now = time.monotonic()
+    return deadline - now <= 15 or (window.end >= deadline - 2 and now >= window.renew)
+
+
+async def handoff(session, window, deadline, path, api, response, emit, remints):
+    if at_limit(window, deadline) or session.stop.is_set():
+        return None
+    if session.inflight and not session.inflight.done():
+        raise RuntimeError("Action pending at reconnect")
+    if remints >= 2 and not session.resume_handle and time.monotonic() < window.renew:
+        raise RuntimeError("Connection unstable")
+    emit("status", "Reconnecting…")
+    if session.resume_handle:
+        await a.sleep(DETACH_SECONDS)
+    if at_limit(window, deadline):
+        return None
+    renewed = await renew(session, path, window, api, response)
+    if not renewed or blocked(session):
+        if not session.stop.is_set():
+            emit("error", "Sharing was paused at renewal · session ended")
+        return None
+    return renewed
 
 
 async def stream(session, path, response, deadline, api, emit, log):
@@ -186,60 +308,37 @@ async def stream(session, path, response, deadline, api, emit, log):
         - response["session"]["segment_seconds"]
     )
     resumed = False
-    remints = 0
+    remints = drops = 0
     while not session.stop.is_set():
-        session.go_away.clear()
-        async with connect(response) as ws:
-            session.ws = ws
-            await setup(ws, session.resume_handle)
-            if resumed:
-                log(
-                    "reconnected",
-                    segment=window.number,
-                    handle=bool(session.resume_handle),
-                )
-                if not session.paused:
-                    emit("status", "Listening")
-                emit(
-                    "action",
-                    "Reconnected · repeat any unfinished instruction"
-                    if session.resume_handle
-                    else "Context reset · repeat your instruction",
-                )
-            session.resume_handle = None
-            await a.sleep(0.28)
-            if not await pump(session, window, deadline):
+        async with AsyncExitStack() as stack:
+            ws = await open_stream(stack, session, response, log)
+            if blocked(session):
+                if not session.stop.is_set():
+                    emit("error", "Sharing was paused at renewal · session ended")
                 return
-            session.interrupt()
-            session.await_speech = True
-            session.queue = a.Queue()
-            session.shots, session.recent, session.active = [], [], None
-            session.sent = []
-        if (
-            session.stop.is_set()
-            or deadline - time.monotonic() <= 15
-            or window.end >= deadline - 2
-            and time.monotonic() >= window.renew
-        ):
-            return
-        if session.inflight and not session.inflight.done():
-            raise RuntimeError("Action pending at reconnect")
-        if remints >= 2 and time.monotonic() < window.renew:
+            if ws is None:
+                # Resume rejected twice: reissue within the authorized window,
+                # never open another billing chain or replay old desktop work.
+                session.resume_handle = None
+            else:
+                await connected(session, ws, window, resumed, emit, log)
+                if not await pump(session, window, deadline, log):
+                    return
+                retire(session)
+        if drops >= 5 and time.monotonic() < window.renew:
             raise RuntimeError("Connection unstable")
-        emit("status", "Reconnecting…")
-        # Give the retired stream time to detach before presenting its handle.
-        # Stop and deadman tasks stay active during this interruptible gap.
-        if session.resume_handle:
-            await a.sleep(DETACH_SECONDS)
-        renewed = await renew(session, path, window, api, response)
-        if not renewed or session.paused:
-            if not session.stop.is_set():
-                emit("error", "Sharing was paused at renewal · session ended")
+        renewed = await handoff(
+            session, window, deadline, path, api, response, emit, remints
+        )
+        if not renewed:
             return
-        response, following = renewed
-        remints = remints + 1 if following.number == window.number else 0
-        if remints > 2:
-            raise RuntimeError("Connection unstable")
+        replacement, following = renewed
+        if following.number == window.number:
+            remints += int(replacement is not response)
+            drops += 1
+        else:
+            remints = drops = 0
+        response = replacement
         if following.number > window.number:
             receipt = response["session"]
             seconds = receipt["segment_seconds"]

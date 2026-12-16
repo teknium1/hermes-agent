@@ -146,6 +146,98 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.turn_text)
         self.assertTrue(session.queue.empty())
 
+    async def test_expired_resume_restores_within_the_same_window(self):
+        session = Bench()
+        session.actions_seen = []
+        session.create_request = {"idem": "one", "json": {"model": "gemini-4-live"}}
+        session.checkpoint.turn("Remember the blue lighthouse")
+        attempts, requests, history = [], [], []
+        now = datetime.now(UTC)
+
+        def receipt():
+            return {
+                "token": "local",
+                "ws_url": live.ENDPOINT,
+                "session": {
+                    "id": "gls_test",
+                    "segment": 1,
+                    "segment_seconds": 600,
+                    "expires_at": (now + timedelta(seconds=500)).isoformat(),
+                    "renew_from": (now + timedelta(seconds=440)).isoformat(),
+                },
+            }
+
+        def api(method, path="", **kw):
+            requests.append((method, path, kw))
+            return receipt()
+
+        async def server(ws):
+            config = json.loads(await ws.recv())["setup"]
+            attempts.append(config.get("sessionResumption", {}).get("handle"))
+            if attempts[-1]:
+                await ws.close(1008, "BidiGenerateContent session not found or expired")
+                return
+            await ws.send('{"setupComplete":{}}')
+            if len(attempts) == 1:
+                await ws.send(
+                    '{"sessionResumptionUpdate":{"resumable":true,"newHandle":"gone"},"goAway":{"timeLeft":"0s"}}'
+                )
+            else:
+                seed = json.loads(await ws.recv())["clientContent"]
+                self.assertFalse(seed["turnComplete"])
+                history.append(seed["turns"][0]["parts"][0]["text"])
+                session.stop.set()
+            await ws.wait_closed()
+
+        async with websockets.serve(server, "127.0.0.1", 0) as local:
+            url = f"ws://127.0.0.1:{next(iter(local.sockets)).getsockname()[1]}/"
+            with (
+                patch.object(live, "ENDPOINT", url),
+                patch.object(live, "DETACH_SECONDS", 0),
+            ):
+                await asyncio.wait_for(
+                    live.stream(
+                        session,
+                        "/gls_test",
+                        receipt(),
+                        time.monotonic() + 600,
+                        api,
+                        worker.emit,
+                        worker.log,
+                    ),
+                    10,
+                )
+        self.assertEqual(attempts, [None, "gone", "gone", None])
+        self.assertEqual(requests, [("POST", "", session.create_request)])
+        self.assertIn("blue lighthouse", history[0])
+        self.assertTrue(session.await_speech)
+        self.assertFalse(session.actions_seen)
+
+    async def test_goaway_grace_and_unrelated_policy_refusal(self):
+        session = Bench()
+        session.duplex.last_speech = time.monotonic()
+        session.connection_update({"goAway": {"timeLeft": "10.5s"}})
+        now = time.monotonic()
+        self.assertGreater(session.retire_at, now + 7)
+        rotation = asyncio.create_task(
+            live.until_rotation(
+                session, live.Window(1, now + 100, now + 160), now + 600
+            )
+        )
+        await asyncio.sleep(0)
+        self.assertFalse(rotation.done())
+        session.duplex.last_speech = 0
+        await asyncio.wait_for(rotation, 3)
+        from websockets.frames import Close
+
+        for reason in (
+            "Policy violation",
+            "Session closed due to client inactivity.",
+            "Access denied",
+        ):
+            exc = websockets.ConnectionClosedError(Close(1008, reason), None)
+            self.assertFalse(live.expired_resume(exc))
+
     async def test_first_window_remint_reuses_original_create(self):
         session = Bench()
         session.create_request = {

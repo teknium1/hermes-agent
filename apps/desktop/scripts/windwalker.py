@@ -16,7 +16,8 @@ import requests
 import websockets
 from urllib3.exceptions import NewConnectionError
 from .windwalker_screen import DesktopScreen
-from .windwalker_audio import DuplexAudio
+from .windwalker_audio import DuplexAudio, loud
+from .windwalker_checkpoint import Checkpoint
 
 from hermes_cli.auth import resolve_nous_access_token
 
@@ -367,10 +368,15 @@ class Session(DesktopScreen):
         self.stdin_buf = b""
         self.last_batch = (None, 0.0)
         self.go_away = a.Event()
+        self.retire_at = float("inf")
+        self.last_output = self.handle_at = 0.0
         self.resume_handle = None
 
         self.await_speech = False
         self.stopped_at = None
+        # Session-only history for a replacement stream (parent reads text()).
+        self.checkpoint = Checkpoint()
+        self.turn_logged = False
         # One worker serves one session: start its error record clean.
         reported.clear()
 
@@ -389,23 +395,43 @@ class Session(DesktopScreen):
         key = refreshed
         return True
 
-    def listening(self):
-        return self.live and not (
+    def holdable(self):
+        # Microphone input may be kept for the user's stream (live or not).
+        return not (
             self.paused
             or self.stop.is_set()
             or getattr(self, "held", False)
             or getattr(self, "approval_pending", False)
         )
 
+    def listening(self):
+        return self.live and self.holdable()
+
+    @property
+    def last_speech(self):
+        """Monotonic time of the last loud frame kept for the stream."""
+        return self.duplex.last_speech
+
+    def begin_gap(self):
+        # The pump ended: hold speech until the replacement stream exists.
+        self.duplex.begin_gap(self.holdable())
+
+    def end_gap(self, resumed):
+        # Only a resumed context may hear it; a reset discards it unheard.
+        self.duplex.end_gap(resumed and self.holdable())
+
     async def audio(self):
         while True:
+            if self.duplex.replay_pending() and not self.listening():
+                # The new stream listens after its first shared frame.
+                await a.sleep(0.02)
+                continue
             data = await self.duplex.next_frame()
             if self.listening():
                 if self.await_speech:
                     # A resumed stream may repeat a transcription before we
                     # have sent any fresh non-silent microphone input.
-                    samples = memoryview(base64.b64decode(data)).cast("h")
-                    if max(map(abs, samples)) > 500:
+                    if loud(data):
                         self.await_speech = False
                 await self.send(
                     realtimeInput={
@@ -418,6 +444,7 @@ class Session(DesktopScreen):
 
     def interrupt(self):
         # Invalidate queued actions immediately; reopening requires fresh speech.
+        self.checkpoint.reply = ""
         self.epoch += 1
         self.intent_reset()
         self.turn_text = ""
@@ -432,6 +459,7 @@ class Session(DesktopScreen):
         self.used = False
         self.turn_text = ""
         self.turn_open = True
+        self.turn_logged = False
         self.intent_reset()
         log("voice")
 
@@ -522,7 +550,7 @@ class Session(DesktopScreen):
 
     def line(self, line):
         if line.startswith("mic "):
-            self.duplex.feed(line[4:], self.listening())
+            self.duplex.feed(line[4:], self.listening(), self.holdable())
             return
         if line == "barge":
             if self.listening():
@@ -736,6 +764,7 @@ class Session(DesktopScreen):
                     await a.sleep(0.12)
             if not annotations:
                 self.last_batch = (fp, time.monotonic())
+            self.checkpoint.actions(steps, n)
             return {
                 "delivered": n,
                 "note": "Do not repeat completed steps. If the same speech continued with more instructions, send ONLY the remaining steps. Otherwise wait.",
@@ -774,6 +803,7 @@ class Session(DesktopScreen):
                 else type(e).__name__
             )
             log("refused", reason=reason, delivered=n)
+            self.checkpoint.actions(steps, n, refused=reason)
             emit("action", "Action blocked · check the desktop")
             if n:
                 return {
@@ -789,7 +819,10 @@ class Session(DesktopScreen):
             self.resume_handle = (
                 handle if update.get("resumable") and isinstance(handle, str) else None
             )
+            if self.resume_handle:
+                self.handle_at = time.monotonic()
         if "goAway" in obj:
+            self.retire_at = min(self.retire_at, live_transport.retirement(obj["goAway"]))
             self.go_away.set()
             log("go_away")
 
@@ -849,7 +882,10 @@ class Session(DesktopScreen):
             ot = sc.get("outputTranscription")
             if isinstance(ot, dict) and ot.get("text"):
                 log("reply")
+                self.checkpoint.heard_reply(ot["text"])
             mt = sc.get("modelTurn")
+            if mt:
+                self.last_output = time.monotonic()
             parts = mt.get("parts") if isinstance(mt, dict) else None
             for part in parts if isinstance(parts, list) else []:
                 if (
@@ -873,6 +909,11 @@ class Session(DesktopScreen):
             if sc.get("turnComplete"):
                 log("complete")
                 self.turn_open = False
+                # Only finalized turns: one user entry per spoken turn, even
+                # when the model completes several turns answering it.
+                said = "" if self.turn_logged else self.turn_text
+                self.turn_logged = self.turn_logged or bool(said)
+                self.checkpoint.turn(said)
                 if (
                     not self.used
                     and self.queue.empty()

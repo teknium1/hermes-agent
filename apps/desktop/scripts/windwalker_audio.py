@@ -3,6 +3,19 @@
 import asyncio
 import base64
 import time
+from collections import deque
+
+# Speech spoken while a Live socket is replaced is held, not lost. Bounded in
+# both size and age: a gap that outgrows either is dropped whole, because the
+# tail of an instruction without its head can ask for something else.
+GAP_SECONDS = 8.0
+GAP_FRAMES = 250  # 8 s of 32 ms frames, ~340 KB of base64
+
+
+def loud(data):
+    """Whether a validated frame carries speech rather than room noise."""
+    samples = memoryview(base64.b64decode(data)).cast("h")
+    return max(map(abs, samples)) > 500
 
 
 class DuplexAudio:
@@ -10,15 +23,77 @@ class DuplexAudio:
         self.emit = emit
         self.frames = asyncio.Queue(maxsize=6)
         self.last = 0.0
+        self.last_speech = 0.0
+        # Open from begin_gap until the replacement stream drains it.
+        self.gap = None
+        self.overflowed = False
+        self.replaying = False
 
-    def feed(self, data, listening):
+    def feed(self, data, listening, holdable=False):
         if len(data) != 1368 or len(base64.b64decode(data, validate=True)) != 1024:
             raise ValueError("Malformed microphone frame")
         self.last = time.monotonic()
-        if listening:
+        if self.gap is not None:
+            if not holdable:
+                # Paused, held, awaiting approval or stopping: nothing captured
+                # before it may reach the next stream.
+                self.gap.clear()
+                return
+            if self.overflowed or len(self.gap) >= GAP_FRAMES:
+                self.overflowed = True
+                self.gap.clear()
+                return
+            self.gap.append((self.last, data))
+        elif listening:
             if self.frames.full():
                 self.frames.get_nowait()
             self.frames.put_nowait((self.last, data))
+        else:
+            return
+        if loud(data):
+            self.last_speech = self.last
+
+    def begin_gap(self, holdable):
+        # Frames still queued were never sent: they lead the gap, once.
+        self.gap = deque()
+        self.overflowed = False
+        self.replaying = False
+        while not self.frames.empty():
+            frame = self.frames.get_nowait()
+            if holdable:
+                self.gap.append(frame)
+
+    def end_gap(self, keep):
+        if self.gap is None:
+            return
+        stale = self.gap and time.monotonic() - self.gap[0][0] > GAP_SECONDS
+        if not keep or stale or self.overflowed:
+            self.close_gap()
+            return
+        # Replay waits until the new stream listens; later frames join the
+        # same buffer so the stream hears one ordered utterance.
+        self.replaying = True
+
+    def close_gap(self):
+        self.gap = None
+        self.overflowed = False
+        self.replaying = False
+
+    def gap_active(self):
+        return self.gap is not None
+
+    def replay_pending(self):
+        return self.replaying and self.gap is not None
+
+    def replayed(self):
+        while self.replay_pending() and self.gap:
+            at, data = self.gap.popleft()
+            if time.monotonic() - at <= GAP_SECONDS:
+                return data
+            self.gap.clear()
+        if self.replay_pending():
+            self.close_gap()  # drained: live frames use the queue again
+        return None
 
     async def ready(self, stop):
         # Do not open a billable session until Chromium delivers real PCM.
@@ -32,6 +107,9 @@ class DuplexAudio:
         return time.monotonic() - self.last < 3
 
     async def next_frame(self):
+        data = self.replayed()
+        if data is not None:
+            return data
         while True:
             try:
                 at, data = await asyncio.wait_for(self.frames.get(), 2)
@@ -45,6 +123,8 @@ class DuplexAudio:
         if discard_input:
             while not self.frames.empty():
                 self.frames.get_nowait()
+            if self.gap:
+                self.gap.clear()
         try:
             self.emit("audio-flush", "")
         except OSError:
