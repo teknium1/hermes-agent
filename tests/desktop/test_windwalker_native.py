@@ -34,7 +34,9 @@ def win(wid, pid, title, app="App", z=0, off=False):
 
 
 def el(index, x, y, w, h, wid=10, pid=100):
-    return SimpleNamespace(index=index, bounds=(x, y, w, h), window_id=wid, pid=pid)
+    return SimpleNamespace(
+        index=index, bounds=(x, y, w, h), window_id=wid, pid=pid, role="AXButton"
+    )
 
 
 class Session:

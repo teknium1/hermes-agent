@@ -253,6 +253,41 @@ def preflight(
     }
 
 
+def _mac_window_origin(wid):
+    # AX bounds are global points; TryCUA's pixel route expects window-local points.
+    import ctypes as c
+
+    cg = c.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cf = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    ptr = c.c_void_p
+    cg.CGWindowListCopyWindowInfo.argtypes = [c.c_uint32, c.c_uint32]
+    cg.CGWindowListCopyWindowInfo.restype = ptr
+    cf.CFArrayGetValueAtIndex.argtypes = [ptr, c.c_long]
+    cf.CFArrayGetValueAtIndex.restype = ptr
+    cf.CFArrayGetCount.argtypes = [ptr]
+    cf.CFArrayGetCount.restype = c.c_long
+    cf.CFDictionaryGetValue.argtypes = [ptr, ptr]
+    cf.CFDictionaryGetValue.restype = ptr
+    cf.CFRelease.argtypes = [ptr]
+    cf.CFRelease.restype = None
+    cg.CGRectMakeWithDictionaryRepresentation.argtypes = [ptr, ptr]
+    cg.CGRectMakeWithDictionaryRepresentation.restype = c.c_bool
+    windows = cg.CGWindowListCopyWindowInfo(8, wid)
+    if not windows:
+        raise ValueError("Missing window")
+    try:
+        if cf.CFArrayGetCount(windows) != 1:
+            raise ValueError("Missing window")
+        info = cf.CFArrayGetValueAtIndex(windows, 0)
+        rect = (c.c_double * 4)()
+        bounds = cf.CFDictionaryGetValue(info, ptr.in_dll(cg, "kCGWindowBounds"))
+        if not bounds or not cg.CGRectMakeWithDictionaryRepresentation(bounds, rect):
+            raise ValueError("Missing bounds")
+        return tuple(rect)
+    finally:
+        cf.CFRelease(windows)
+
+
 class NativeScreen(DesktopScreen):
     """macOS/Windows (and opted-in native Wayland) overrides of DesktopScreen's X11 primitives."""
 
@@ -441,12 +476,24 @@ class NativeScreen(DesktopScreen):
             element.pid and element.pid != pid
         ):
             raise ValueError("Protected control")
+        target = {"element": element.index}
+        if sys.platform == "darwin" and element.role in (
+            "AXTextField",
+            "AXTextArea",
+            "AXComboBox",
+        ):
+            # Text inputs don't implement AXPress. Choose one route, never replay.
+            left, top, width, height = _mac_window_origin(wid)
+            x, y = self.native_point(op)
+            if not (left <= x < left + width and top <= y < top + height):
+                raise ValueError("Outside focused window")
+            target = {"x": round(x - left), "y": round(y - top)}
         self.guard(epoch)
         if self.current() != (wid, pid):
             raise ValueError("Focus changed")
         self.mark()
         r = self.b.click(
-            element=element.index,
+            **target,
             click_count=2 if name == "double_click" else 1,
             delivery_mode="foreground",
         )
