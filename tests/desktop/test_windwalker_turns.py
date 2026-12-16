@@ -200,6 +200,34 @@ class Turns(Base):
 
 
 class Receive(Base):
+    async def test_talk_over_keeps_microphone_prefix_but_pause_discards_it(self):
+        import base64
+
+        self.s.live = True
+        packet = "mic " + base64.b64encode(bytes(1024)).decode()
+        self.s.line(packet)
+        self.s.line("barge")
+        self.assertEqual(self.s.duplex.frames.qsize(), 1)
+        self.s.pause(True)
+        self.s.line(packet)
+        self.assertTrue(self.s.duplex.frames.empty())
+
+    async def test_interruption_discards_old_instruction_and_audio(self):
+        self.speak("Click the green button")
+        self.s.ws = FakeWS(
+            [
+                {
+                    "serverContent": {
+                        "interrupted": True,
+                        "inputTranscription": {"text": "Click Next"},
+                    }
+                }
+            ]
+        )
+        await self.s.receive()
+        self.assertEqual(self.s.turn_text, "Click Next")
+        self.assertIn(("audio-flush", ""), self.events)
+
     async def run_receive(self, frames, delay=0):
         self.s.ws = FakeWS(frames, delay)
         worker = a.create_task(self.s.actions())
@@ -258,6 +286,14 @@ class Receive(Base):
 
 
 class Close(Base):
+    async def test_parent_lost_during_playback_cannot_preempt_close(self):
+        def broken(kind, text):
+            raise BrokenPipeError()
+
+        self.s.duplex.emit = broken
+        self.s.halt("stdin_eof")
+        self.assertTrue(self.s.stop.is_set())
+
     async def test_retry_and_confirm(self):
         n = {"post": 0}
 

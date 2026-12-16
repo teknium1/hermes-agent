@@ -259,6 +259,9 @@ export default defineConfig(({ command }) => ({
     host: '127.0.0.1',
     port: 5174,
     strictPort: true,
+    // Python workers run outside the renderer. Watching their source can reload
+    // both full chat windows mid-session and temporarily double renderer memory.
+    watch: { ignored: ['**/scripts/**/*.py', '**/__pycache__/**'] },
     fs: {
       allow: fsAllow
     }

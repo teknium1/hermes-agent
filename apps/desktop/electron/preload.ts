@@ -6,6 +6,11 @@ import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
 import { customWindowControlsEnabled } from './window-controls'
+import { installWindwalkerAudio } from './windwalker-audio'
+
+if (process.argv.includes('--hermes-live-hud') && process.isMainFrame) {
+  installWindwalkerAudio()
+}
 
 // Which translucency the OS can back. Asked synchronously because the renderer
 // needs it before its first paint, and answered by main because deciding it

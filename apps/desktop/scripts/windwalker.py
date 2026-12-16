@@ -15,7 +15,7 @@ from pathlib import Path
 import requests
 import websockets
 from .windwalker_screen import DesktopScreen
-from .windwalker_audio import audio_pipe
+from .windwalker_audio import DuplexAudio
 
 from hermes_cli.auth import resolve_nous_access_token
 
@@ -200,11 +200,8 @@ class Session(DesktopScreen):
         self.sent = []
         self.last_call = 0.0
         self.used = True
-        self.reapers = set()
-        self.speaker = None
-        self.mic = None
+        self.duplex = DuplexAudio(emit)
         self.frame = 0
-        self.voice = 0
         self.calls = 0
         self.live = False
         self.recent = []
@@ -218,58 +215,41 @@ class Session(DesktopScreen):
         self.cancelled = set()
         self.queue = a.Queue()
         self.inflight = None
-        self.playing_until = 0.0
         self.beat = time.monotonic()
         self.stdin_buf = b""
         self.last_batch = (None, 0.0)
         self.deadline = None
 
-    async def pipe(self, play):
-        return await audio_pipe(play)
+    def listening(self):
+        return self.live and not (
+            self.paused
+            or self.stop.is_set()
+            or getattr(self, "held", False)
+            or getattr(self, "approval_pending", False)
+        )
 
     async def audio(self):
-        self.mic = await self.pipe(False)
         while True:
-            pcm = await self.mic.stdout.readexactly(1600)
-            if (
-                self.paused
-                or not self.live
-                or getattr(self, "held", False)
-                or getattr(self, "approval_pending", False)
-            ):
-                continue
-            now = time.monotonic()
-            # Half-duplex echo gate: never stream our own playback back.
-            if now < self.playing_until + 0.35:
-                continue
-            if max(map(abs, memoryview(pcm).cast("h"))) > 650:
-                # Loudness is only a hint; turns are authorized by server
-                # transcription (see heard()).
-                self.voice = now
-            await self.send(
-                realtimeInput={
-                    "audio": {
-                        "mimeType": "audio/pcm;rate=16000",
-                        "data": base64.b64encode(pcm).decode(),
+            data = await self.duplex.next_frame()
+            if self.listening():
+                await self.send(
+                    realtimeInput={
+                        "audio": {"mimeType": "audio/pcm;rate=16000", "data": data}
                     }
-                }
-            )
+                )
 
     async def send(self, **obj):
         await self.ws.send(json.dumps(obj))
 
-    def reap_speaker(self):
-        p, self.speaker = self.speaker, None
-        self.playing_until = 0.0
-        if p and p.returncode is None:
-            try:
-                p.kill()
-            except ProcessLookupError:
-                pass
-        if p:
-            task = a.create_task(p.wait())
-            self.reapers.add(task)
-            task.add_done_callback(self.reapers.discard)
+    def interrupt(self):
+        # Invalidate queued actions immediately; reopening requires fresh speech.
+        self.epoch += 1
+        self.intent_reset()
+        self.turn_text = ""
+        self.turn_open = False
+        self.heard_at = 0.0
+        self.used = True
+        self.duplex.flush(discard_input=not self.listening())
 
     def new_turn(self):
         self.epoch += 1
@@ -312,7 +292,7 @@ class Session(DesktopScreen):
         self.turn_open = False
         self.heard_at = 0.0
         self.intent_reset()
-        self.reap_speaker()
+        self.duplex.flush()
         emit("status", "Paused · sharing stopped" if state else "Listening")
 
     def halt(self, why):
@@ -321,7 +301,7 @@ class Session(DesktopScreen):
         self.epoch += 1
         self.intent_reset()
         self.stop.set()
-        self.reap_speaker()
+        self.duplex.flush()
 
     def command(self):
         try:
@@ -333,6 +313,9 @@ class Session(DesktopScreen):
         if not data:
             self.halt("stdin_eof")
             return
+        self.consume(data)
+
+    def consume(self, data):
         self.stdin_buf += data
         *lines, self.stdin_buf = self.stdin_buf.split(b"\n")
         if len(self.stdin_buf) > 4096:
@@ -341,6 +324,14 @@ class Session(DesktopScreen):
             self.line(raw.decode("utf-8", "replace").strip())
 
     def line(self, line):
+        if line.startswith("mic "):
+            self.duplex.feed(line[4:], self.listening())
+            return
+        if line == "barge":
+            if self.listening():
+                log("barge")
+                self.interrupt()
+            return
         if line == "heartbeat":
             self.beat = time.monotonic()
         elif line == "stop":
@@ -591,18 +582,6 @@ class Session(DesktopScreen):
                 }
             return refused
 
-    async def play(self, data):
-        if not self.speaker or self.speaker.returncode is not None:
-            self.reap_speaker()
-            self.speaker = await self.pipe(True)
-        now = time.monotonic()
-        self.playing_until = max(self.playing_until, now) + len(data) / 48000
-        try:
-            self.speaker.stdin.write(data)
-            await a.wait_for(self.speaker.stdin.drain(), 1)
-        except (TimeoutError, OSError):
-            self.reap_speaker()
-
     async def receive(self):
         async for raw in self.ws:
             try:
@@ -627,12 +606,13 @@ class Session(DesktopScreen):
                 self.epoch += 1
                 log("tool_cancel")
             if sc.get("interrupted"):
-                self.intent_reset()
-                self.epoch += 1
-                self.reap_speaker()
+                log("interrupted")
+                self.interrupt()
             it = sc.get("inputTranscription")
             if (
                 not self.paused
+                and not getattr(self, "held", False)
+                and not self.stop.is_set()
                 and isinstance(it, dict)
                 and isinstance(it.get("text"), str)
                 and it["text"]
@@ -669,7 +649,13 @@ class Session(DesktopScreen):
                     except (KeyError, TypeError, ValueError):
                         log("malformed")
                         continue
-                    await self.play(data)
+                    if (
+                        not self.listening()
+                        or not self.turn_text
+                        or sc.get("interrupted")
+                    ):
+                        continue
+                    self.duplex.play(data)
                     log("playback")
             if sc.get("turnComplete"):
                 log("complete")
@@ -752,17 +738,11 @@ class Session(DesktopScreen):
 
             def read_commands():
                 while not self.stop.is_set():
-                    data = os.read(sys.stdin.fileno(), 1)
+                    data = os.read(sys.stdin.fileno(), 4096)
                     if not data:
                         loop.call_soon_threadsafe(self.halt, "stdin_eof")
                         return
-                    if data == b"\n":
-                        loop.call_soon_threadsafe(
-                            self.line, self.stdin_buf.decode("utf8", "replace").strip()
-                        )
-                        self.stdin_buf = b""
-                    elif len(self.stdin_buf) < 4096:
-                        self.stdin_buf += data
+                    loop.call_soon_threadsafe(self.consume, data)
 
             spawn_context_thread(read_commands, name="windwalker-control").start()
         else:
@@ -770,6 +750,11 @@ class Session(DesktopScreen):
             loop.add_reader(sys.stdin, self.command)
             loop.add_signal_handler(signal.SIGTERM, lambda: self.halt("sigterm"))
         log("desktop")
+        emit("audio-open", "")
+        if not await self.duplex.ready(self.stop):
+            if not self.stop.is_set():
+                emit("error", "Microphone unavailable · check desktop permissions")
+            return
         idem = str(uuid.uuid4())
         for attempt in range(2):
             try:
@@ -841,16 +826,7 @@ class Session(DesktopScreen):
             close_task = a.create_task(self.close(path))
             if self.inflight and not self.inflight.done():
                 await a.wait([self.inflight], timeout=3)
-            self.reap_speaker()
-            if self.mic and self.mic.returncode is None:
-                self.mic.kill()
-            if self.mic:
-                try:
-                    await a.wait_for(self.mic.communicate(), 2)
-                except TimeoutError:
-                    pass
-            if self.reapers:
-                await a.wait(self.reapers, timeout=1)
+            self.duplex.flush()
             await close_task
 
 

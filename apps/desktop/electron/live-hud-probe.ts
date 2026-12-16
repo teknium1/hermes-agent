@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain } from 'electron'
@@ -80,6 +81,8 @@ export function registerLiveHud(
   const labels = windwalkerLabels()
   const state = { startedAt: 0, phase: 'idle' as LiveHudPhase, paused: false, speak: false, status: '', error: '' }
   type Run = {
+    owner: Electron.WebContents
+    audioId: string
     child?: ChildProcessWithoutNullStreams
     abort?: AbortController
     timers: ReturnType<typeof setTimeout>[]
@@ -114,11 +117,36 @@ export function registerLiveHud(
     }
   }
 
+  const audio = (target: Run, kind: string, data = '') => {
+    if (!target.owner.isDestroyed()) {
+      target.owner.send('hermes:windwalker:audio', target.audioId, kind, data)
+    }
+  }
+
+  const workerAudio = (current: Run, kind: string, text: unknown) => {
+    if (kind === 'audio-open' && state.phase === 'starting') {
+      audio(current, 'open', process.env.HUD_QA ? 'private' : '')
+    }
+    if (kind === 'audio-flush') {
+      audio(current, 'flush')
+    }
+    if (
+      kind === 'audio-play' &&
+      state.phase === 'live' &&
+      state.speak &&
+      !state.paused &&
+      !current.approving &&
+      typeof text === 'string'
+    ) {
+      audio(current, 'play', text)
+    }
+  }
   // Single teardown per run; idempotent and scoped to that run.
   const finish = (target: Run, error = '') => {
     if (run !== target) {
       return
     }
+    audio(target, 'close')
     run = undefined
     target.approval?.abort()
     target.abort?.abort()
@@ -139,6 +167,7 @@ export function registerLiveHud(
       return
     }
     current.approval?.abort()
+    audio(current, 'close')
     current.abort?.abort() // closes consent/approval dialogs; Stop is never blocked behind them
     labels.clear()
     if (!current.child) {
@@ -245,6 +274,8 @@ export function registerLiveHud(
     const overlay = hud()
     const watched = [...new Set([overlay ?? owner])].filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
     const current: Run = {
+      owner: e.sender,
+      audioId: randomUUID(),
       abort: new AbortController(),
       timers: [],
       approving: false,
@@ -265,6 +296,7 @@ export function registerLiveHud(
         stop()
       }
     }
+    e.sender.once('did-start-loading', gone)
     e.sender.once('destroyed', gone)
     e.sender.once('render-process-gone', gone)
     for (const w of watched) {
@@ -273,6 +305,7 @@ export function registerLiveHud(
     }
     current.detach = () => {
       if (!e.sender.isDestroyed()) {
+        e.sender.removeListener('did-start-loading', gone)
         e.sender.removeListener('destroyed', gone)
         e.sender.removeListener('render-process-gone', gone)
       }
@@ -375,6 +408,10 @@ export function registerLiveHud(
       if (typeof kind !== 'string') {
         return
       }
+      if (kind.startsWith('audio-')) {
+        workerAudio(current, kind, text)
+        return
+      }
       if (kind === 'cancel-approval') {
         current.approval?.abort()
         return
@@ -409,6 +446,31 @@ export function registerLiveHud(
     return done
   })
 
+  ipcMain.on('hermes:windwalker:audio', (e, id, kind, data) => {
+    const current = run
+    if (
+      !current?.child ||
+      current.audioId !== id ||
+      e.sender !== current.owner ||
+      !owned(e) ||
+      state.phase === 'stopping'
+    ) {
+      return
+    }
+    if (kind === 'failed') {
+      set({ error: 'Microphone unavailable · check permissions and echo cancellation' })
+      stop()
+    } else if (kind === 'barge' && !state.paused && !current.approving) {
+      write(current, 'barge')
+    } else if (
+      kind === 'mic' &&
+      typeof data === 'string' &&
+      /^[A-Za-z0-9+/]{1366}==$/.test(data) &&
+      !current.child.stdin.writableNeedDrain
+    ) {
+      write(current, `mic ${data}`)
+    }
+  })
   ipcMain.on('hermes:live-hud:stop', e => {
     if (owned(e)) {
       stop()
@@ -422,6 +484,7 @@ export function registerLiveHud(
         current.approval?.abort()
         labels.clear()
       }
+      audio(current, paused ? 'pause' : 'resume')
       write(current, paused ? 'pause' : 'resume')
       set({ paused })
     }

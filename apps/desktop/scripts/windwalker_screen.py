@@ -18,7 +18,7 @@ import os
 import re
 import subprocess as sp
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageChops
 
@@ -86,6 +86,11 @@ def parse_xprop(out):
 
 
 class DesktopScreen:
+    if TYPE_CHECKING:
+
+        def interrupt(self) -> None: ...
+        def intent_reset(self) -> None: ...
+
     b: Any
     runtime = None
 
@@ -489,9 +494,7 @@ class DesktopScreen:
                 self.shots, self.recent, self.active = [], [], None
                 if not getattr(self, "held", False):
                     self.held = True
-                    self.epoch += 1
-                    if hasattr(self, "intent_reset"):
-                        self.intent_reset()
+                    self.interrupt()
                     rt.emit("status", "Sensitive window open · sharing held")
                     rt.log("held")
                 await a.sleep(0.5)

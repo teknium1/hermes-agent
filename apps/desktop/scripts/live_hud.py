@@ -136,9 +136,6 @@ def main() -> int:
         return 42
     if sys.argv[1:] == ["--check"]:
         return 0
-    from .windwalker_audio import preflight
-
-    preflight(os.getenv("HUD_SPEAK") == "1")
     from .windwalker import run
 
     return run(start_driver)
