@@ -8,7 +8,7 @@ import signal
 import subprocess as sp
 import sys
 import time
-import urllib.parse
+from . import windwalker_live as live_transport
 import uuid
 from pathlib import Path
 
@@ -218,7 +218,25 @@ class Session(DesktopScreen):
         self.beat = time.monotonic()
         self.stdin_buf = b""
         self.last_batch = (None, 0.0)
-        self.deadline = None
+        self.go_away = a.Event()
+        self.resume_handle = None
+
+        self.await_speech = False
+
+    def check_renewal(self):
+        # Never switch accounts or trust a cached tier. The gateway also binds
+        # renew and close to the original principal. Keep the last good token
+        # for close if the subscription lookup fails.
+        from .live_hud import eligible
+        from hermes_cli.nous_account import stored_token_account_info
+
+        global key
+        refreshed = resolve_nous_access_token(refresh_skew_seconds=180)
+        account = stored_token_account_info()
+        if not refreshed or account is None or not eligible(account):
+            return False
+        key = refreshed
+        return True
 
     def listening(self):
         return self.live and not (
@@ -232,6 +250,12 @@ class Session(DesktopScreen):
         while True:
             data = await self.duplex.next_frame()
             if self.listening():
+                if self.await_speech:
+                    # A resumed stream may repeat a transcription before we
+                    # have sent any fresh non-silent microphone input.
+                    samples = memoryview(base64.b64decode(data)).cast("h")
+                    if max(map(abs, samples)) > 500:
+                        self.await_speech = False
                 await self.send(
                     realtimeInput={
                         "audio": {"mimeType": "audio/pcm;rate=16000", "data": data}
@@ -283,6 +307,7 @@ class Session(DesktopScreen):
     def pause(self, state):
         self.epoch += 1
         self.paused = state
+        self.await_speech = True
         self.used = True
         self.sent = []
         self.recent.clear()
@@ -582,6 +607,17 @@ class Session(DesktopScreen):
                 }
             return refused
 
+    def connection_update(self, obj):
+        update = obj.get("sessionResumptionUpdate")
+        if isinstance(update, dict):
+            handle = update.get("newHandle")
+            self.resume_handle = (
+                handle if update.get("resumable") and isinstance(handle, str) else None
+            )
+        if "goAway" in obj:
+            self.go_away.set()
+            log("go_away")
+
     async def receive(self):
         async for raw in self.ws:
             try:
@@ -592,6 +628,7 @@ class Session(DesktopScreen):
             if not isinstance(obj, dict):
                 log("malformed")
                 continue
+            self.connection_update(obj)
             sc = obj.get("serverContent")
             sc = sc if isinstance(sc, dict) else {}
             cancel = obj.get("toolCallCancellation")
@@ -613,6 +650,7 @@ class Session(DesktopScreen):
                 not self.paused
                 and not getattr(self, "held", False)
                 and not self.stop.is_set()
+                and not self.await_speech
                 and isinstance(it, dict)
                 and isinstance(it.get("text"), str)
                 and it["text"]
@@ -680,21 +718,6 @@ class Session(DesktopScreen):
         log("cap")
         self.halt("cap")
 
-    def budget(self, r):
-        exp = r["session"].get("expires_at")
-        if isinstance(exp, str):
-            from datetime import datetime
-
-            try:
-                left = datetime.fromisoformat(exp).timestamp() - time.time()
-            except ValueError:
-                left = None
-            if left is not None and 0 < left - 3 <= 3600:
-                return min(135, left - 3)
-            if left is not None:
-                raise ValueError("Session already expired")
-        return 135
-
     async def close(self, path):
         closed = False
         status = None
@@ -755,14 +778,23 @@ class Session(DesktopScreen):
             if not self.stop.is_set():
                 emit("error", "Microphone unavailable · check desktop permissions")
             return
+        deadline = time.monotonic() + live_transport.LIMIT
         idem = str(uuid.uuid4())
         for attempt in range(2):
             try:
                 r = await a.to_thread(api, "POST", idem=idem, json=session_spec())
                 break
-            except OSError:
+            except OSError as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", 0)
+                if 400 <= status < 500:
+                    emit("error", live_transport.failure_message(exc))
+                    return
                 if attempt:
-                    raise
+                    emit(
+                        "error",
+                        "Could not confirm the live session · check Nous usage before retrying",
+                    )
+                    return
                 await a.sleep(1)
         receipt = r.get("session")
         sid = receipt.get("id") if isinstance(receipt, dict) else None
@@ -772,48 +804,30 @@ class Session(DesktopScreen):
         path = "/" + sid
         tasks = []
         try:
-            deadline = time.monotonic() + self.budget(r)
             if self.stop.is_set():
                 return
-            if not (
-                r["ws_url"]
-                == "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained"
-            ):
-                raise ValueError("Unexpected Live endpoint")
-            async with websockets.connect(
-                r["ws_url"]
-                + "?access_token="
-                + urllib.parse.quote(r["token"], safe=""),
-                close_timeout=1,
-                open_timeout=8,
-            ) as self.ws:
-                await self.send(setup={"model": "models/gemini-4-live"})
-                if "setupComplete" not in json.loads(
-                    await a.wait_for(self.ws.recv(), 7)
-                ):
-                    raise ValueError("Setup failed")
-                await a.sleep(0.28)
-                tasks = [
-                    a.create_task(fn())
-                    for fn in [
-                        self.video,
-                        self.audio,
-                        self.receive,
-                        self.actions,
-                        self.deadman,
-                        self.stop.wait,
-                    ]
-                ]
-                tasks.append(
-                    a.create_task(self.timer(max(0, deadline - time.monotonic())))
+            tasks = [
+                a.create_task(job)
+                for job in (
+                    live_transport.stream(self, path, r, deadline, api, emit, log),
+                    self.deadman(),
+                    self.stop.wait(),
+                    self.timer(max(0, deadline - time.monotonic())),
                 )
-                done, pending = await a.wait(tasks, return_when=a.FIRST_COMPLETED)
-                self.halt("done")
-                for t in pending:
-                    t.cancel()
-                await a.gather(*pending, return_exceptions=True)
-                for t in done:
-                    t.result()
+            ]
+            done, _ = await a.wait(tasks, return_when=a.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            websockets.WebSocketException,
+        ) as exc:
+            if not self.stop.is_set():
+                emit("error", live_transport.failure_message(exc))
+                log("connection_failure", error=type(exc).__name__)
         finally:
             self.stop.set()
             self.epoch += 1
@@ -827,6 +841,7 @@ class Session(DesktopScreen):
             if self.inflight and not self.inflight.done():
                 await a.wait([self.inflight], timeout=3)
             self.duplex.flush()
+            await a.gather(*tasks, return_exceptions=True)
             await close_task
 
 

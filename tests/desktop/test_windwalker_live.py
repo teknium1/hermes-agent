@@ -1,0 +1,127 @@
+"""Exercise the Live transport across accelerated, local-only WebSocket handoffs."""
+
+import asyncio
+import json
+import time
+import unittest
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+import websockets
+
+from apps.desktop.scripts import windwalker as worker, windwalker_live as live
+from apps.desktop.scripts.windwalker_intent import IntentGate
+
+
+class Bench(worker.Session, IntentGate):
+    actions_seen: list[str]
+
+    def check_renewal(self):
+        return True
+
+    async def video(self):
+        self.live = True
+        await self.stop.wait()
+
+    async def audio(self):
+        await self.stop.wait()
+
+    async def execute(self, call):
+        self.actions_seen.append(call["id"])
+        return {"delivered": 1}
+
+
+class Transport(unittest.IsolatedAsyncioTestCase):
+    async def test_twelve_windows_one_meter_no_replay(self):
+        session = Bench()
+        session.actions_seen = []
+        setups, renewals, replies = [], [], []
+        start = datetime.now(UTC)
+        deadline = time.monotonic() + 124
+
+        async def google(socket):
+            setup = json.loads(await socket.recv())["setup"]
+            setups.append(setup.get("sessionResumption", {}).get("handle"))
+            await socket.send(json.dumps({"setupComplete": {}}))
+            # Replay the same call on every socket. No duplicate effect or
+            # duplicate response, even though the old turn is in context.
+            await socket.send(
+                json.dumps(
+                    {
+                        "toolCall": {
+                            "functionCalls": [{"id": "call-a", "name": "desktop"}]
+                        }
+                    }
+                )
+            )
+            if len(setups) == 1:
+                replies.append(json.loads(await socket.recv()))
+            await socket.send(
+                json.dumps(
+                    {
+                        "sessionResumptionUpdate": {
+                            "resumable": True,
+                            "newHandle": str(len(setups)),
+                        }
+                    }
+                )
+            )
+            await socket.send(json.dumps({"goAway": {"timeLeft": "5s"}}))
+            await socket.wait_closed()
+
+        def receipt(number):
+            return {
+                "ws_url": live.ENDPOINT,
+                "token": "loopback",
+                "session": {
+                    "id": "gls_local",
+                    "segment": number,
+                    "expires_at": (
+                        start + timedelta(seconds=100 + 2 * number)
+                    ).isoformat(),
+                    "renew_from": (start - timedelta(seconds=1)).isoformat(),
+                },
+            }
+
+        def api(method, path, json):
+            renewals.append((method, path, json["segment"]))
+            return receipt(json["segment"])
+
+        async with websockets.serve(google, "127.0.0.1", 0) as server:
+            endpoint = f"ws://127.0.0.1:{next(iter(server.sockets)).getsockname()[1]}/"
+            with patch.object(live, "ENDPOINT", endpoint), patch.object(worker, "emit"):
+                await asyncio.wait_for(
+                    live.stream(
+                        session,
+                        "/gls_local",
+                        receipt(1),
+                        deadline,
+                        api,
+                        worker.emit,
+                        worker.log,
+                    ),
+                    15,
+                )
+        self.assertEqual(setups, [None] + list(map(str, range(1, 12))))
+        self.assertEqual(
+            renewals, [("POST", "/gls_local/renew", n) for n in range(2, 13)]
+        )
+        self.assertEqual(session.actions_seen, ["call-a"])
+        self.assertEqual(len(replies), 1)
+        self.assertFalse(session.live)
+        self.assertFalse(session.turn_text)
+        self.assertTrue(session.queue.empty())
+
+    async def test_paused_during_entitlement_read_cannot_renew(self):
+        session = Bench()
+
+        def pause():
+            session.paused = True
+            return True
+
+        with patch.object(session, "check_renewal", pause):
+            self.assertIsNone(
+                await live.renew(
+                    session, "/gls_local", live.Window(1, 0, 10), self.fail
+                )
+            )

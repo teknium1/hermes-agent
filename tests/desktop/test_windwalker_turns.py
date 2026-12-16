@@ -333,17 +333,87 @@ class Close(Base):
             W.api = old
         self.assertEqual(self.events[-1][0], "error")
 
-    def test_budget(self):
-        from datetime import datetime, timezone, timedelta
+    async def test_renew_retry_is_bound_to_one_segment_and_pause_cannot_spend(self):
+        from datetime import datetime, timedelta
+        from unittest.mock import patch
+        from apps.desktop.scripts import windwalker_live as live
 
-        exp = (datetime.now(UTC) + timedelta(seconds=300)).isoformat()
-        self.assertAlmostEqual(
-            self.s.budget({"session": {"expires_at": exp}}), 135, delta=2
+        now = datetime.now(UTC)
+        calls = []
+
+        def api(method, path, json):
+            calls.append((method, path, json))
+            if len(calls) == 1:
+                raise OSError("lost response")
+            return {
+                "session": dict(
+                    id="gls_x",
+                    segment=2,
+                    expires_at=(now + timedelta(seconds=604)).isoformat(),
+                    renew_from=(now + timedelta(seconds=544)).isoformat(),
+                )
+            }
+
+        window = live.Window(1, time.monotonic() - 30, time.monotonic() + 4)
+        with patch.object(self.s, "check_renewal", return_value=True):
+            renewed = await live.renew(self.s, "/gls_x", window, api)
+            self.assertEqual(renewed[1].number, 2)
+            self.s.pause(True)
+            self.assertIsNone(await live.renew(self.s, "/gls_x", window, api))
+            self.s.pause(False)
+            with patch.object(self.s, "check_renewal", return_value=False):
+                with self.assertRaises(PermissionError):
+                    await live.renew(self.s, "/gls_x", window, api)
+        self.assertEqual(calls, [("POST", "/gls_x/renew", {"segment": 2})] * 2)
+
+    async def test_reconnect_requires_new_speech_before_replayed_input(self):
+        self.s.live = True
+        self.s.await_speech = True
+        self.s.ws = FakeWS(
+            [
+                {"serverContent": {"inputTranscription": {"text": "Click Next"}}},
+                {"goAway": {"timeLeft": "12s"}},
+            ]
         )
-        self.assertEqual(self.s.budget({"session": {}}), 135)
-        past = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
-        with self.assertRaises(ValueError):
-            self.s.budget({"session": {"expires_at": past}})
+        await self.s.receive()
+        self.assertEqual(self.s.turn_text, "")
+        self.assertTrue(self.s.go_away.is_set())
+
+    def test_windows(self):
+        from datetime import datetime, timedelta
+        from apps.desktop.scripts.windwalker_live import Window
+
+        now = datetime.now(UTC)
+        receipt = dict(
+            id="gls_x",
+            segment=1,
+            expires_at=(now + timedelta(seconds=600)).isoformat(),
+            renew_from=(now + timedelta(seconds=540)).isoformat(),
+        )
+        window = Window.parse(receipt, "gls_x", 1)
+        self.assertAlmostEqual(window.end - time.monotonic(), 600, delta=2)
+        self.assertGreaterEqual(window.rotate, window.renew)
+        self.assertLess(window.rotate, window.end)
+        for change in [
+            dict(id="gls_y"),
+            dict(segment=2),
+            dict(expires_at="bad"),
+            dict(renew_from=None),
+            dict(expires_at=now.isoformat()),
+        ]:
+            with self.assertRaises(ValueError):
+                Window.parse(receipt | change, "gls_x", 1)
+
+    async def test_resumption_handle_invalidated_during_tool_call(self):
+        self.s.ws = FakeWS(
+            [{"sessionResumptionUpdate": {"resumable": True, "newHandle": "example"}}]
+        )
+        await self.s.receive()
+        self.assertEqual(self.s.resume_handle, "example")
+        self.s.ws = FakeWS([{"sessionResumptionUpdate": {"resumable": False}}])
+        await self.s.receive()
+        self.assertFalse(self.s.resume_handle)
+        self.assertNotIn("example", W.logfile.getvalue())
 
 
 if __name__ == "__main__":
