@@ -17,7 +17,7 @@ import { atom } from 'nanostores'
 import { $hudActive, canUseHud, openHud } from '@/store/hud'
 import { isHudWindow } from '@/store/windows'
 
-export type LiveHudEventKind = 'action' | 'error' | 'partial' | 'ready' | 'snapshot' | 'status' | 'stopped'
+export type LiveHudEventKind = 'action' | 'billable' | 'error' | 'partial' | 'ready' | 'snapshot' | 'status' | 'stopped'
 
 export interface LiveHudEvent {
   kind: LiveHudEventKind | string
@@ -76,6 +76,8 @@ export const IDLE_LIVE_HUD: LiveHudState = Object.freeze({
 const MAX_ACTIONS = 3
 /** If main never confirms a stop, stop waiting on it. */
 const STOP_FALLBACK_MS = 20000
+/** Bound waiting for the HUD window IPC so launch cannot hang indefinitely. */
+export const HUD_OPEN_TIMEOUT_MS = 10000
 
 export const $windwalkerSlot = atom<HTMLSpanElement | null>(null)
 export const $liveHud = atom<LiveHudState>(IDLE_LIVE_HUD)
@@ -131,6 +133,7 @@ function applySnapshot(state: LiveHudState, text: string, now: number): LiveHudS
   }
 
   const fresh = state.phase === 'idle' || state.phase === 'error'
+  const snapStartedAt = typeof snap.startedAt === 'number' && snap.startedAt > 0 ? snap.startedAt : null
 
   return {
     ...(fresh && phase !== 'error' ? IDLE_LIVE_HUD : state),
@@ -140,13 +143,11 @@ function applySnapshot(state: LiveHudState, text: string, now: number): LiveHudS
     phase,
     speak: snap.speak === true,
     startedAt:
-      phase === 'live'
-        ? typeof snap.startedAt === 'number' && snap.startedAt > 0
-          ? snap.startedAt
-          : (state.startedAt ?? now)
-        : phase === 'error'
-          ? null
-          : state.startedAt,
+      phase === 'error'
+        ? null
+        : phase === 'live'
+          ? (snapStartedAt ?? state.startedAt ?? now)
+          : (snapStartedAt ?? state.startedAt),
     status: typeof snap.status === 'string' ? snap.status : state.status
   }
 }
@@ -160,6 +161,8 @@ export function reduceLiveHudEvent(state: LiveHudState, event: LiveHudEvent, now
   switch (event.kind) {
     case 'snapshot':
       return applySnapshot(state, text, now)
+    case 'billable':
+      return sessionOpen(state.phase) ? { ...state, startedAt: state.startedAt ?? now } : state
     case 'ready':
       return sessionOpen(state.phase)
         ? {
@@ -177,8 +180,9 @@ export function reduceLiveHudEvent(state: LiveHudState, event: LiveHudEvent, now
     case 'status':
       return state.phase === 'idle' ? state : { ...state, status: text }
     case 'error':
-      // A manual Stop tears the worker down; whatever it reports then is not a failure.
-      return state.phase === 'idle' || state.phase === 'stopping'
+      // A manual Stop tears the worker down; whatever it reports then is not a failure
+      // unless closure of a billable session could not be confirmed.
+      return state.phase === 'idle' || (state.phase === 'stopping' && !text.includes('check usage'))
         ? state
         : {
             ...state,
@@ -305,11 +309,31 @@ export async function startLiveHud(speak = false): Promise<void> {
 
   const hostedByHud = !isHudWindow() && canUseHud()
 
-  if (hostedByHud && !$hudActive.get()) {
-    openHud()
-  }
-
   try {
+    if (hostedByHud && !$hudActive.get()) {
+      let timer: ReturnType<typeof setTimeout> | null = null
+
+      try {
+        await Promise.race([
+          openHud(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error('HUD did not open in time. Reopen the HUD and try again.')),
+              HUD_OPEN_TIMEOUT_MS
+            )
+          })
+        ])
+      } finally {
+        if (timer) {
+          clearTimeout(timer)
+        }
+      }
+    }
+
+    if (mine !== generation || $liveHud.get().phase !== 'starting') {
+      return
+    }
+
     await api.start(speak)
   } catch (error) {
     // Stopped, declined or relaunched meanwhile: not an error worth showing.

@@ -1,9 +1,11 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $hudActive } from '@/store/hud'
 import {
   $liveHud,
   $windwalkerSlot,
+  HUD_OPEN_TIMEOUT_MS,
   type LiveHudEvent,
   readWindwalkerPrefs,
   reduceLiveHudEvent,
@@ -284,5 +286,66 @@ describe('Hermes Windwalker (HUD host)', () => {
     const { container } = render(<LiveHudPanel />)
     await emit({ kind: 'status', text: 'Renewing connection…' })
     expect(container.querySelector('.live-hud-status')!.textContent).toBe('Renewing connection…')
+  })
+
+  it('awaits HUD open before calling liveHud.start from the main window', async () => {
+    $hudActive.set(false)
+    let resolveHudOpen: (() => void) | null = null
+    const hudOpen = vi.fn(
+      () =>
+        new Promise<{ ok: boolean }>(resolve => {
+          resolveHudOpen = () => resolve({ ok: true })
+        })
+    )
+    ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.hud = { open: hudOpen }
+
+    const pending = startLiveHud(true)
+    await Promise.resolve()
+    expect(hudOpen).toHaveBeenCalledTimes(1)
+    expect(start).not.toHaveBeenCalled()
+
+    resolveHudOpen!()
+    await vi.waitFor(() => expect(start).toHaveBeenCalledWith(true))
+
+    started!.resolve()
+    await pending
+  })
+
+  it('bounds waiting if HUD open never resolves and surfaces an error', async () => {
+    vi.useFakeTimers()
+    $hudActive.set(false)
+    const hudOpen = vi.fn(() => new Promise<{ ok: boolean }>(() => {}))
+    ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.hud = { open: hudOpen }
+
+    const pending = startLiveHud(false)
+    const rejected = expect(pending).rejects.toThrow(/HUD did not open in time/)
+    await vi.advanceTimersByTimeAsync(HUD_OPEN_TIMEOUT_MS)
+    await rejected
+    expect(start).not.toHaveBeenCalled()
+    expect($liveHud.get().phase).toBe('error')
+    expect($liveHud.get().error).toMatch(/HUD did not open in time/)
+  })
+
+  it('latches billable clock from billable event/snapshot and surfaces check-usage error during stopping', () => {
+    const starting = reduceLiveHudEvent(
+      $liveHud.get(),
+      snapshot({ phase: 'starting', startedAt: 1700000000000 }),
+      1700000005000
+    )
+    expect(starting.startedAt).toBe(1700000000000)
+
+    const viaEvent = reduceLiveHudEvent(
+      { ...$liveHud.get(), phase: 'starting' },
+      { kind: 'billable', text: '' },
+      1700000001234
+    )
+    expect(viaEvent.startedAt).toBe(1700000001234)
+
+    const unconfirmed = reduceLiveHudEvent(
+      { ...$liveHud.get(), phase: 'stopping' },
+      { kind: 'error', text: 'Live session close not confirmed · check usage' }
+    )
+    expect(unconfirmed.phase).toBe('error')
+    expect(unconfirmed.error).toMatch(/check usage/)
   })
 })

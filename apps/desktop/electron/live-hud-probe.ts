@@ -1,25 +1,215 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, powerMonitor } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, powerMonitor, systemPreferences } from 'electron'
 
 import { windwalkerLabels } from './windwalker-labels'
 
-const ESCAPE = 'Control+Alt+Escape'
 const ARG = '--hermes-live-hud'
 const WORKER_FILE = ['apps', 'desktop', 'scripts', 'live_hud.py']
 export const LIVE_HUD_HEARTBEAT_MS = 2000
 // Stop lets the worker settle the gateway session (12 s HTTP timeout) before SIGTERM.
 export const LIVE_HUD_TERM_MS = 15000
 export const LIVE_HUD_KILL_MS = 2000
+// Fallback wait after 'exit' if a descendant keeps stdio open so 'close' never fires.
+export const LIVE_HUD_CLOSE_DRAIN_MS = 500
 // Answers faster than a human can read the dialog are treated as injected input and denied.
 export const LIVE_HUD_APPROVAL_MIN_MS = 1200
 const APPROVAL_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i
 
 export type LiveHudPhase = 'starting' | 'live' | 'stopping' | 'idle' | 'error'
+export type EmergencyShortcut = { accelerator: string; label: string; fallback: boolean }
+export type LiveHudHandle = { hasActiveRun: () => boolean; shutdown: () => Promise<void> }
 type Sender = Electron.IpcMainEvent | Electron.IpcMainInvokeEvent
+
+export function emergencyShortcuts(platform: NodeJS.Platform = process.platform): readonly EmergencyShortcut[] {
+  const mac = platform === 'darwin'
+  return [
+    { accelerator: 'Control+Alt+Escape', label: mac ? 'Ctrl+Option+Esc' : 'Ctrl+Alt+Esc', fallback: false },
+    {
+      accelerator: 'CommandOrControl+Alt+Shift+Escape',
+      label: mac ? 'Cmd+Option+Shift+Esc' : 'Ctrl+Alt+Shift+Esc',
+      fallback: true
+    },
+    { accelerator: 'CommandOrControl+Shift+F12', label: mac ? 'Cmd+Shift+F12' : 'Ctrl+Shift+F12', fallback: true }
+  ]
+}
+
+function registerEmergencyShortcut(
+  onTrigger: () => void,
+  platform: NodeJS.Platform = process.platform
+): EmergencyShortcut | null {
+  for (const candidate of emergencyShortcuts(platform)) {
+    try {
+      if (globalShortcut.register(candidate.accelerator, onTrigger)) {
+        return candidate
+      }
+    } catch {
+      // Unsupported or unavailable accelerator on this desktop; try next fallback.
+    }
+  }
+  return null
+}
+
+const LINUX_SCREENSAVER_RE =
+  /interface=org\.(?:freedesktop|gnome|cinnamon|mate)\.ScreenSaver;\s*member=ActiveChanged\b/
+const LINUX_IMMEDIATE_LOCK_RE =
+  /interface=(?:org\.freedesktop\.login1\.Session;\s*member=Lock|com\.canonical\.Unity\.Session;\s*member=Locked)\b/
+const LINUX_PROPS_CHANGED_RE = /interface=org\.freedesktop\.DBus\.Properties;\s*member=PropertiesChanged\b/
+
+export function createLinuxLockParser(onLock: () => void): (line: string) => void {
+  let mode: 'idle' | 'screensaver' | 'login1-props' | 'locked-hint' = 'idle'
+  return line => {
+    if (line.startsWith('signal ')) {
+      mode = 'idle'
+      if (LINUX_IMMEDIATE_LOCK_RE.test(line)) {
+        onLock()
+      } else if (LINUX_SCREENSAVER_RE.test(line)) {
+        mode = 'screensaver'
+      } else if (LINUX_PROPS_CHANGED_RE.test(line)) {
+        mode = 'login1-props'
+      }
+      return
+    }
+    if (mode === 'screensaver') {
+      if (line.includes('boolean true')) {
+        mode = 'idle'
+        onLock()
+      } else if (line.includes('boolean false')) {
+        mode = 'idle'
+      }
+    } else if (mode === 'login1-props') {
+      if (line.includes('string "LockedHint"')) {
+        mode = 'locked-hint'
+      }
+    } else if (mode === 'locked-hint') {
+      if (line.includes('boolean true')) {
+        mode = 'idle'
+        onLock()
+      } else if (line.includes('boolean false') || line.includes(')')) {
+        mode = 'login1-props'
+      }
+    }
+  }
+}
+
+function watchLinuxScreenLock(onLock: () => void): () => void {
+  if (process.platform !== 'linux') {
+    return () => {}
+  }
+  const specs: string[][] = [
+    [
+      '--session',
+      "type='signal',interface='org.freedesktop.ScreenSaver',member='ActiveChanged'",
+      "type='signal',interface='org.gnome.ScreenSaver',member='ActiveChanged'",
+      "type='signal',interface='org.cinnamon.ScreenSaver',member='ActiveChanged'",
+      "type='signal',interface='org.mate.ScreenSaver',member='ActiveChanged'",
+      "type='signal',interface='com.canonical.Unity.Session',member='Locked'"
+    ],
+    [
+      '--system',
+      "type='signal',interface='org.freedesktop.login1.Session',member='Lock'",
+      "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.freedesktop.login1.Session'"
+    ]
+  ]
+  const procs: ChildProcess[] = []
+  const readers: ReturnType<typeof createInterface>[] = []
+  for (const args of specs) {
+    try {
+      const mon = spawn('dbus-monitor', args, { stdio: ['ignore', 'pipe', 'ignore'] })
+      mon.on('error', () => {})
+      procs.push(mon)
+      if (mon.stdout) {
+        const parse = createLinuxLockParser(onLock)
+        const rl = createInterface({ input: mon.stdout })
+        rl.on('line', parse)
+        readers.push(rl)
+      }
+    } catch {
+      // dbus-monitor unavailable on this host.
+    }
+  }
+  return () => {
+    for (const rl of readers) {
+      rl.close()
+    }
+    for (const mon of procs) {
+      try {
+        mon.kill()
+      } catch {
+        // already exited
+      }
+    }
+  }
+}
+
+async function ensureMacMicrophoneAccess(onWaiting: () => void): Promise<string | null> {
+  if (process.platform !== 'darwin') {
+    return null
+  }
+  const status = systemPreferences.getMediaAccessStatus?.('microphone')
+  if (status === 'granted') {
+    return null
+  }
+  if (status === 'denied' || status === 'restricted') {
+    return 'Microphone access is denied. Enable Microphone for Hermes in System Settings → Privacy & Security → Microphone.'
+  }
+  if (typeof systemPreferences.askForMediaAccess !== 'function') {
+    return null
+  }
+  onWaiting()
+  const granted = await systemPreferences.askForMediaAccess('microphone').catch(() => false)
+  return granted
+    ? null
+    : 'Microphone access is required for Windwalker. Allow Microphone for Hermes in System Settings → Privacy & Security → Microphone.'
+}
+
+function spawnErrorMessage(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  if (code === 'ENOENT') {
+    return 'Windwalker Python runtime was not found.'
+  }
+  const detail = error instanceof Error ? error.message : ''
+  return detail ? `Windwalker could not start (${detail}).` : 'Windwalker could not start.'
+}
+
+function workerExitError(opts: {
+  asked: boolean
+  billable: boolean
+  confirmed: boolean
+  existingError: string
+  phase: LiveHudPhase
+  code: number | null
+  signal: NodeJS.Signals | null
+}): string {
+  if (opts.existingError) {
+    return opts.existingError
+  }
+  if (opts.billable && !opts.confirmed) {
+    return 'Live session close not confirmed · check usage'
+  }
+  if (opts.code === 42) {
+    return 'Live HUD requires a verified paid Nous Portal subscription.'
+  }
+  if (opts.code === 2) {
+    return 'Windwalker cannot run on this display or desktop configuration.'
+  }
+  if (opts.asked) {
+    return ''
+  }
+  if (opts.signal) {
+    return `Windwalker stopped unexpectedly (${opts.signal}).`
+  }
+  if (opts.code !== 0) {
+    return `Windwalker exited unexpectedly (code ${opts.code}).`
+  }
+  if (opts.phase === 'starting') {
+    return 'Windwalker exited before connecting.'
+  }
+  return ''
+}
 
 declare const __HERMES_WINDWALKER_INTERNAL__: boolean | undefined
 
@@ -79,8 +269,17 @@ export const LIVE_HUD_APPROVAL_TITLE = 'Windwalker wants to act'
 export const LIVE_HUD_APPROVAL_MESSAGE = 'Allow this Windwalker operation?'
 export const LIVE_HUD_APPROVAL_BUTTONS = ['Deny', 'Allow'] as const
 
-export const consentDetail = (speak: boolean) =>
-  `${LIVE_HUD_CONSENT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n` + 'Stop at any time with Ctrl+Alt+Esc.'
+export const consentDetail = (
+  speak: boolean,
+  shortcut?: EmergencyShortcut,
+  platform: NodeJS.Platform = process.platform
+) => {
+  const primary = emergencyShortcuts(platform)[0]!.label
+  const stopLine = shortcut?.fallback
+    ? `${primary} is in use by another app. Stop at any time with ${shortcut.label} instead.`
+    : `Stop at any time with ${shortcut?.label ?? primary}.`
+  return `${LIVE_HUD_CONSENT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n${stopLine}`
+}
 
 const RENDERER_EXITS = ['destroyed', 'render-process-gone'] as const
 const WINDOW_EXITS = ['closed', 'hide'] as const
@@ -171,12 +370,13 @@ export function registerLiveHud(
   root: string,
   home: string,
   local: (id: number) => boolean,
-  packagedRuntime: () => Promise<LiveHudRuntime | null> = async () => null
-) {
+  packagedRuntime: () => Promise<LiveHudRuntime | null> = async () => null,
+  holdAudioWindow: (win: BrowserWindow) => () => void = () => () => {}
+): LiveHudHandle {
   const devPython = process.env.HERMES_DESKTOP_PYTHON
   const packaged = app.isPackaged
   if (!liveHudEnabled() || (!packaged && !devPython)) {
-    return // no handlers at all for public/web/unsupported hosts
+    return { hasActiveRun: () => false, shutdown: async () => {} } // no handlers at all for public/web/unsupported hosts
   }
   const resolveRuntime = async (): Promise<LiveHudRuntime | null> =>
     packaged ? packagedRuntime().catch(() => null) : { python: devPython!, root, env: {} }
@@ -193,15 +393,21 @@ export function registerLiveHud(
   type Run = {
     owner: Electron.WebContents
     audioId: string
+    shortcut: EmergencyShortcut
     child?: ChildProcessWithoutNullStreams
     abort?: AbortController
     timers: ReturnType<typeof setTimeout>[]
     heartbeat?: ReturnType<typeof setInterval>
     approval?: AbortController
+    billable?: boolean
     confirmed?: boolean
     approving: boolean
+    releaseAudioHold?: () => void
+    stopLockWatch?: () => void
     detach: () => void
     settle: (error?: Error) => void
+    settled: Promise<void>
+    resolveSettled: () => void
   }
   let run: Run | undefined
 
@@ -233,9 +439,30 @@ export function registerLiveHud(
     }
   }
 
+  const acquireAudioHold = (target: Run) => {
+    target.releaseAudioHold?.()
+    target.releaseAudioHold = undefined
+    const win = windows().find(w => w.webContents === target.owner) ?? BrowserWindow.fromWebContents(target.owner)
+    if (!win || win.isDestroyed()) {
+      return
+    }
+    try {
+      target.releaseAudioHold = holdAudioWindow(win)
+    } catch {
+      // Window not registered or tearing down.
+    }
+  }
+
+  const releaseAudioHold = (target: Run) => {
+    target.releaseAudioHold?.()
+    target.releaseAudioHold = undefined
+  }
+
   const workerAudio = (current: Run, kind: string, text: unknown) => {
     if (kind === 'audio-open' && state.phase === 'starting') {
-      audio(current, 'open', process.env.HUD_QA ? 'private' : '')
+      const mode = text === 'speak' || text === 'silent' ? text : state.speak ? 'speak' : 'silent'
+      acquireAudioHold(current)
+      audio(current, 'open', process.env.HUD_QA ? `private ${mode}` : mode)
     }
     if (kind === 'audio-flush') {
       audio(current, 'flush')
@@ -257,18 +484,22 @@ export function registerLiveHud(
       return
     }
     audio(target, 'close')
+    releaseAudioHold(target)
     run = undefined
     target.approval?.abort()
     target.abort?.abort()
     target.timers.forEach(clearTimeout)
     clearInterval(target.heartbeat)
+    target.stopLockWatch?.()
+    target.stopLockWatch = undefined
     target.detach()
-    globalShortcut.unregister(ESCAPE)
+    globalShortcut.unregister(target.shortcut.accelerator)
     labels.clear()
     const err = error || state.error
     target.settle(new Error(err || 'Windwalker stopped before connecting.'))
     set({ phase: err ? 'error' : 'idle', paused: false, error: err })
     send('stopped', '')
+    target.resolveSettled()
   }
 
   const stop = () => {
@@ -278,10 +509,11 @@ export function registerLiveHud(
     }
     current.approval?.abort()
     audio(current, 'close')
+    releaseAudioHold(current)
     current.abort?.abort() // closes consent/approval dialogs; Stop is never blocked behind them
     labels.clear()
     if (!current.child) {
-      finish(current) // still in consent: nothing spawned
+      finish(current) // still in consent or mic permission: nothing spawned
       return
     }
     write(current, 'stop')
@@ -343,12 +575,25 @@ export function registerLiveHud(
       }
       return
     }
+    if (kind === 'billable') {
+      current.billable = true
+      set({ startedAt: state.startedAt || Date.now() })
+      send(kind, text)
+      return
+    }
     if (kind === 'ready') {
       if (state.phase !== 'starting') {
         return
       }
+      current.billable = true
       set({ phase: 'live', startedAt: state.startedAt || Date.now(), status: text })
       current.settle()
+      send(kind, text)
+      if (current.shortcut.fallback) {
+        const primary = emergencyShortcuts()[0]!.label
+        send('action', `Emergency stop: ${current.shortcut.label} (${primary} was unavailable)`)
+      }
+      return
     } else if (kind === 'status') {
       if (text.startsWith('Paused')) {
         labels.clear()
@@ -372,8 +617,11 @@ export function registerLiveHud(
   })
 
   async function prepare(e: Electron.IpcMainInvokeEvent) {
-    if (!trusted(e)) {
+    if (!owned(e)) {
       throw new Error('Live HUD unavailable')
+    }
+    if (!local(e.sender.id)) {
+      throw new Error('Windwalker requires the local default profile.')
     }
     // Resolved before any state changes; a run started meanwhile still wins below.
     const runtime = await resolveRuntime()
@@ -393,8 +641,14 @@ export function registerLiveHud(
     if (run) {
       throw new Error(state.phase === 'stopping' ? 'Windwalker is still stopping.' : 'Windwalker is already running.')
     }
-    if (!globalShortcut.register(ESCAPE, stop)) {
-      throw new Error('Ctrl+Alt+Esc is unavailable. Free the shortcut before starting Windwalker.')
+    const shortcut = registerEmergencyShortcut(stop)
+    if (!shortcut) {
+      const labelsList = emergencyShortcuts()
+        .map(c => c.label)
+        .join(' or ')
+      throw new Error(
+        `Emergency stop shortcut (${labelsList}) is unavailable. Free one of these shortcuts before starting Windwalker.`
+      )
     }
     const wantSpeak = speak === true
     let settle: (error?: Error) => void = () => {}
@@ -402,11 +656,16 @@ export function registerLiveHud(
       settle = error => (error ? reject(error) : resolve())
     })
     done.catch(() => {})
+    let resolveSettled = () => {}
+    const settled = new Promise<void>(resolve => {
+      resolveSettled = resolve
+    })
     const owner = BrowserWindow.fromWebContents(e.sender)
     const watched = [...new Set([overlay ?? owner])].filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
     const current: Run = {
       owner: e.sender,
       audioId: randomUUID(),
+      shortcut,
       abort: new AbortController(),
       timers: [],
       approving: false,
@@ -414,7 +673,9 @@ export function registerLiveHud(
       settle: error => {
         settle(error)
         settle = () => {}
-      }
+      },
+      settled,
+      resolveSettled
     }
     run = current
     const end = () => {
@@ -446,7 +707,7 @@ export function registerLiveHud(
           type: 'question',
           title: LIVE_HUD_CONSENT_TITLE,
           message: LIVE_HUD_CONSENT_MESSAGE,
-          detail: consentDetail(wantSpeak),
+          detail: consentDetail(wantSpeak, shortcut),
           buttons: [...LIVE_HUD_CONSENT_BUTTONS],
           defaultId: 0,
           cancelId: 0,
@@ -471,6 +732,20 @@ export function registerLiveHud(
       throw new Error('Windwalker was not started.')
     }
 
+    const micError = await ensureMacMicrophoneAccess(() => {
+      if (run === current) {
+        set({ status: 'Waiting for microphone permission' })
+      }
+    })
+    if (run !== current || !trusted(e)) {
+      finish(current)
+      throw new Error('Windwalker was not started.')
+    }
+    if (micError) {
+      finish(current, micError)
+      throw new Error(micError)
+    }
+
     let child: ChildProcessWithoutNullStreams
     try {
       child = spawn(runtime.python, ['-u', '-m', 'apps.desktop.scripts.live_hud', '--desktop'], {
@@ -487,30 +762,45 @@ export function registerLiveHud(
         windowsHide: true
       })
     } catch (error) {
-      finish(current, 'Windwalker could not start.')
-      throw error
+      const msg = spawnErrorMessage(error)
+      finish(current, msg)
+      throw new Error(msg)
     }
     current.child = child
-    set({ status: 'Connecting', startedAt: Date.now() })
+    current.stopLockWatch = watchLinuxScreenLock(end)
+    set({ status: 'Connecting', startedAt: 0 })
     child.stdin.on('error', () => {})
     child.stderr.pipe(process.stderr, { end: false })
     // Independent of stdout traffic: the worker exits if this stops arriving.
     current.heartbeat = setInterval(() => write(current, 'heartbeat'), LIVE_HUD_HEARTBEAT_MS)
-    child.once('error', () => finish(current, 'Windwalker could not start.'))
-    child.once('exit', code => {
-      const asked = state.phase === 'stopping'
-      if (asked && code === null && state.startedAt && !current.confirmed) {
-        finish(current, 'Live session close not confirmed · check usage')
-        return
+    child.once('error', error => finish(current, spawnErrorMessage(error)))
+    let exitDrain: ReturnType<typeof setTimeout> | undefined
+    const completeExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (exitDrain) {
+        clearTimeout(exitDrain)
+        exitDrain = undefined
       }
       finish(
         current,
-        code === 42
-          ? 'Live HUD requires a verified paid Nous Portal subscription.'
-          : code && !asked
-            ? 'Live HUD could not start or lost its connection.'
-            : ''
+        workerExitError({
+          asked: state.phase === 'stopping',
+          billable: current.billable === true,
+          confirmed: current.confirmed === true,
+          existingError: state.error,
+          phase: state.phase,
+          code,
+          signal
+        })
       )
+    }
+    // Wait for 'close' so buffered stdout lines (closed, error, billable) drain before teardown.
+    child.once('close', (code, signal) => completeExit(code, signal))
+    child.once('exit', (code, signal) => {
+      if (run !== current || exitDrain) {
+        return
+      }
+      exitDrain = setTimeout(() => completeExit(code, signal), LIVE_HUD_CLOSE_DRAIN_MS)
+      current.timers.push(exitDrain)
     })
     createInterface({ input: child.stdout }).on('line', line => {
       if (run !== current) {
@@ -610,10 +900,43 @@ export function registerLiveHud(
       set({ paused })
     }
   })
-  app.on('before-quit', stop)
   // Suspend or lock ends the session (billing must not run unattended); it never auto-restarts.
   void app.whenReady().then(() => {
     powerMonitor.on('suspend', stop)
     powerMonitor.on('lock-screen', stop)
   })
+
+  const shutdown = async (): Promise<void> => {
+    const current = run
+    if (!current) {
+      return
+    }
+    stop()
+    if (run !== current) {
+      return
+    }
+    let failsafe: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      current.settled,
+      new Promise<void>(resolve => {
+        failsafe = setTimeout(() => {
+          if (run === current) {
+            try {
+              current.child?.kill('SIGKILL')
+            } catch {
+              // already dead
+            }
+            finish(
+              current,
+              current.billable && !current.confirmed ? 'Live session close not confirmed · check usage' : ''
+            )
+          }
+          resolve()
+        }, LIVE_HUD_TERM_MS + LIVE_HUD_KILL_MS + 1000)
+      })
+    ])
+    clearTimeout(failsafe)
+  }
+
+  return { hasActiveRun: () => run !== undefined, shutdown }
 }

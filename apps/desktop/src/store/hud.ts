@@ -43,7 +43,7 @@ export const $hudSession = atom<null | string>(null)
 export const canUseHud = (): boolean =>
   typeof window !== 'undefined' && typeof window.hermesDesktop?.hud?.open === 'function'
 
-export function openHud(sessionId?: null | string): void {
+export async function openHud(sessionId?: null | string): Promise<void> {
   const api = window.hermesDesktop?.hud
 
   if (!api) {
@@ -69,7 +69,7 @@ export function openHud(sessionId?: null | string): void {
 
   $hudActive.set(true)
   $hudSession.set(sessionId ?? null)
-  void api.open({ sessionId: sessionId ?? null, profile })
+  await api.open({ sessionId: sessionId ?? null, profile })
 }
 
 /** Leave HUD mode. Callable from either window — main closes the child, the

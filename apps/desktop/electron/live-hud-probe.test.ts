@@ -12,7 +12,12 @@ const h = vi.hoisted(() => {
     dialog: { showMessageBox: vi.fn() },
     spawn: vi.fn(),
     shortcuts: new Map<string, () => void>(),
-    power: new Map<string, () => void>()
+    blockedShortcuts: new Set<string>(),
+    power: new Map<string, () => void>(),
+    systemPreferences: {
+      getMediaAccessStatus: vi.fn(() => 'granted'),
+      askForMediaAccess: vi.fn(async () => true)
+    }
   }
 })
 
@@ -22,8 +27,9 @@ vi.mock('electron', () => ({
   screen: { getAllDisplays: () => [], getDisplayNearestPoint: () => ({ bounds: { x: 0, y: 0, width: 1, height: 1 } }) },
   dialog: h.dialog,
   powerMonitor: { on: (k: string, f: () => void) => h.power.set(k, f) },
+  systemPreferences: h.systemPreferences,
   globalShortcut: {
-    register: (k: string, f: () => void) => (h.shortcuts.set(k, f), true),
+    register: (k: string, f: () => void) => (h.blockedShortcuts.has(k) ? false : (h.shortcuts.set(k, f), true)),
     unregister: (k: string) => h.shortcuts.delete(k)
   },
   ipcMain: {
@@ -35,7 +41,10 @@ vi.mock('node:child_process', () => ({ spawn: h.spawn }))
 
 import {
   consentDetail,
+  createLinuxLockParser,
+  emergencyShortcuts,
   isApprovalId,
+  LIVE_HUD_CLOSE_DRAIN_MS,
   LIVE_HUD_TERM_MS,
   liveHudEnabled,
   liveHudRuntimeFrom,
@@ -113,15 +122,23 @@ const sender = () => {
   return wc
 }
 
-function setup() {
+function setup(localCheck: (id: number) => boolean = () => true) {
   const wc = sender()
   const win: any = Object.assign(new EventEmitter(), { webContents: wc, isDestroyed: () => false })
-  registerLiveHud(
+  const audioHolds = { acquired: 0, released: 0 }
+  const handle = registerLiveHud(
     () => win,
     () => null,
     '/r',
     '/h',
-    () => true
+    localCheck,
+    async () => null,
+    () => {
+      audioHolds.acquired += 1
+      return () => {
+        audioHolds.released += 1
+      }
+    }
   )
   const ev = { sender: wc, senderFrame: wc.mainFrame }
   const child: any = new EventEmitter()
@@ -131,10 +148,23 @@ function setup() {
   child.kill = vi.fn()
   const written: string[] = []
   child.stdin.on('data', (d: Buffer) => written.push(...d.toString().trim().split('\n')))
-  h.spawn.mockReturnValue(child)
+  const monitors: any[] = []
+  h.spawn.mockImplementation((cmd: string) => {
+    if (cmd === 'dbus-monitor') {
+      const mon: any = new EventEmitter()
+      mon.stdout = new PassThrough()
+      mon.kill = vi.fn()
+      monitors.push(mon)
+      return mon
+    }
+    return child
+  })
   const snaps = () =>
-    wc.send.mock.calls.filter((c: any) => c[1].kind === 'snapshot').map((c: any) => JSON.parse(c[1].text))
-  return { wc, ev, child, written, snaps }
+    wc.send.mock.calls.filter((c: any) => c[1]?.kind === 'snapshot').map((c: any) => JSON.parse(c[1].text))
+  const audioCalls = () =>
+    wc.send.mock.calls.filter((c: any) => c[0] === 'hermes:windwalker:audio').map((c: any) => c.slice(1))
+  const workerSpawns = () => h.spawn.mock.calls.filter((c: any) => c[0] !== 'dbus-monitor')
+  return { wc, win, ev, child, written, snaps, audioCalls, audioHolds, monitors, handle, workerSpawns }
 }
 
 const flush = () => new Promise(r => setImmediate(r))
@@ -145,8 +175,11 @@ beforeEach(() => {
   vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
   h.handlers.clear()
   h.shortcuts.clear()
+  h.blockedShortcuts.clear()
   h.spawn.mockReset()
   h.dialog.showMessageBox.mockReset()
+  h.systemPreferences.getMediaAccessStatus.mockReset().mockReturnValue('granted')
+  h.systemPreferences.askForMediaAccess.mockReset().mockResolvedValue(true)
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -256,7 +289,7 @@ test('live run: replay, clear->cleared, approvals, pause, graceful stop escalati
   assert.deepEqual(s.child.kill.mock.calls[0], ['SIGTERM'])
   vi.advanceTimersByTime(2000)
   assert.deepEqual(s.child.kill.mock.calls[1], ['SIGKILL'])
-  s.child.emit('exit', null)
+  s.child.emit('close', null, 'SIGKILL')
   assert.equal(s.snaps().at(-1).phase, 'error')
   assert.match(s.snaps().at(-1).error, /check usage/)
   assert.equal(h.shortcuts.size, 0)
@@ -271,7 +304,7 @@ test('heartbeat runs independently every 2s', async () => {
   vi.advanceTimersByTime(4100)
   await flush()
   assert.equal(s.written.filter(l => l === 'heartbeat').length, 2)
-  s.child.emit('exit', 1)
+  s.child.emit('close', 1, null)
   assert.equal(s.snaps().at(-1).phase, 'error')
 })
 test('status lines Reconnecting… and Listening pass through as status', async () => {
@@ -288,7 +321,9 @@ test('status lines Reconnecting… and Listening pass through as status', async 
   s.child.stdout.write(JSON.stringify({ kind: 'status', text: 'Listening' }) + '\n')
   await flush()
   assert.equal(s.snaps().at(-1).status, 'Listening')
-  s.child.emit('exit', 0)
+  s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+  await flush()
+  s.child.emit('close', 0, null)
 })
 
 test('a public packaged bundle registers no Windwalker handlers', async () => {
@@ -346,7 +381,15 @@ test('internal packaged bundle spawns the resolved payload runtime after consent
       stderr: new PassThrough(),
       kill: vi.fn()
     })
-    h.spawn.mockReturnValue(child)
+    h.spawn.mockImplementation((cmd: string) => {
+      if (cmd === 'dbus-monitor') {
+        const mon: any = new EventEmitter()
+        mon.stdout = new PassThrough()
+        mon.kill = vi.fn()
+        return mon
+      }
+      return child
+    })
     h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
     const p = h.handlers.get('hermes:live-hud:start')!(ev, false)
     await flush()
@@ -360,7 +403,9 @@ test('internal packaged bundle spawns the resolved payload runtime after consent
     assert.equal(options.env.HERMES_HOME, '/h')
     child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
     await p
-    child.emit('exit', 0)
+    child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+    await flush()
+    child.emit('close', 0, null)
   } finally {
     process.env = saved
     vi.unstubAllGlobals()
@@ -384,11 +429,274 @@ for (const trigger of ['suspend', 'lock-screen', 'render-process-gone', 'did-sta
     }
     assert.ok(s.written.includes('stop'))
     assert.equal(s.snaps().at(-1).phase, 'stopping')
-    s.child.emit('exit', 0)
+    s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+    await flush()
+    s.child.emit('close', 0, null)
     assert.equal(s.snaps().at(-1).phase, 'idle')
-    assert.equal(h.spawn.mock.calls.length, 1)
+    assert.equal(s.workerSpawns().length, 1)
   })
 }
+
+test('audio-open passes speak/silent mode and holds window unthrottled until close', async () => {
+  const s = setup()
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p = h.handlers.get('hermes:live-hud:start')!(s.ev, true)
+  await flush()
+  s.child.stdout.write(JSON.stringify({ kind: 'audio-open', text: 'speak' }) + '\n')
+  await flush()
+  assert.equal(s.audioHolds.acquired, 1)
+  assert.equal(s.audioHolds.released, 0)
+  assert.deepEqual(s.audioCalls().at(-1)!.slice(1), ['open', 'private speak'])
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p
+  h.handlers.get('hermes:live-hud:stop')!(s.ev)
+  assert.equal(s.audioHolds.released, 1)
+  s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+  await flush()
+  s.child.emit('close', 0, null)
+  assert.equal(s.audioHolds.released, 1)
+
+  // Silent mode (speak=false) passes 'private silent' in QA.
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p2 = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  await flush()
+  s.child.stdout.write(JSON.stringify({ kind: 'audio-open', text: 'silent' }) + '\n')
+  await flush()
+  assert.deepEqual(s.audioCalls().at(-1)!.slice(1), ['open', 'private silent'])
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p2
+  s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+  await flush()
+  s.child.emit('close', 0, null)
+})
+
+test('billable clock starts on billable event, not spawn; pre-billable stop ends idle', async () => {
+  const s = setup()
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  const rejected = assert.rejects(p)
+  await flush()
+  assert.equal(s.snaps().at(-1).startedAt, 0)
+  h.handlers.get('hermes:live-hud:stop')!(s.ev)
+  s.child.emit('close', 0, null)
+  await rejected
+  assert.equal(s.snaps().at(-1).phase, 'idle')
+
+  // Emitting billable latches startedAt before ready.
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p2 = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  await flush()
+  assert.equal(s.snaps().at(-1).startedAt, 0)
+  s.child.stdout.write(JSON.stringify({ kind: 'billable', text: '' }) + '\n')
+  await flush()
+  const billableAt = s.snaps().at(-1).startedAt
+  assert.ok(billableAt > 0)
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p2
+  assert.equal(s.snaps().at(-1).startedAt, billableAt)
+  s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+  await flush()
+  s.child.emit('close', 0, null)
+})
+
+test('worker close vs exit: waits for buffered closed line and catches silent numeric exits', async () => {
+  const s = setup()
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  await flush()
+  s.child.stdout.write(JSON.stringify({ kind: 'billable', text: '' }) + '\n')
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p
+  h.handlers.get('hermes:live-hud:stop')!(s.ev)
+  // 'exit' arrives before stdout drains 'closed', then 'close' arrives after drain.
+  s.child.emit('exit', 0, null)
+  s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+  await flush()
+  s.child.emit('close', 0, null)
+  assert.equal(s.snaps().at(-1).phase, 'idle')
+
+  // Silent numeric exit (code 0) after billable WITHOUT 'closed' surfaces unconfirmed close error.
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p2 = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  await flush()
+  s.child.stdout.write(JSON.stringify({ kind: 'billable', text: '' }) + '\n')
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p2
+  h.handlers.get('hermes:live-hud:stop')!(s.ev)
+  s.child.emit('close', 0, null)
+  assert.equal(s.snaps().at(-1).phase, 'error')
+  assert.match(s.snaps().at(-1).error, /check usage/)
+
+  // If 'exit' fires and 'close' never arrives, drain fallback completes teardown.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p3 = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  await flush()
+  s.child.stdout.write(JSON.stringify({ kind: 'billable', text: '' }) + '\n')
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p3
+  h.handlers.get('hermes:live-hud:stop')!(s.ev)
+  s.child.emit('exit', 1, null)
+  vi.advanceTimersByTime(LIVE_HUD_CLOSE_DRAIN_MS)
+  assert.equal(s.snaps().at(-1).phase, 'error')
+  assert.match(s.snaps().at(-1).error, /check usage/)
+})
+
+test('quit shutdown handle awaits confirmed worker settlement', async () => {
+  const s = setup()
+  assert.equal(s.handle.hasActiveRun(), false)
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  await flush()
+  s.child.stdout.write(JSON.stringify({ kind: 'billable', text: '' }) + '\n')
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p
+  assert.equal(s.handle.hasActiveRun(), true)
+
+  let done = false
+  const shuttingDown = s.handle.shutdown().then(() => {
+    done = true
+  })
+  await flush()
+  assert.ok(s.written.includes('stop'))
+  assert.equal(done, false)
+  s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+  await flush()
+  s.child.emit('close', 0, null)
+  await shuttingDown
+  assert.equal(done, true)
+  assert.equal(s.handle.hasActiveRun(), false)
+  assert.equal(s.snaps().at(-1).phase, 'idle')
+})
+
+test('Linux lock detection stops active run via D-Bus signals and cleans up monitors', async () => {
+  const hits: number[] = []
+  const parse = createLinuxLockParser(() => hits.push(1))
+  parse('signal time=1 path=/ScreenSaver; interface=org.freedesktop.ScreenSaver; member=ActiveChanged')
+  parse('   boolean false')
+  assert.equal(hits.length, 0)
+  parse('signal time=2 path=/ScreenSaver; interface=org.gnome.ScreenSaver; member=ActiveChanged')
+  parse('   boolean true')
+  assert.equal(hits.length, 1)
+  parse('signal time=3 path=/org/freedesktop/login1/session/_32; interface=org.freedesktop.login1.Session; member=Lock')
+  assert.equal(hits.length, 2)
+  parse('signal time=4 interface=org.freedesktop.DBus.Properties; member=PropertiesChanged')
+  parse('   string "org.freedesktop.login1.Session"')
+  parse('   string "LockedHint"')
+  parse('   variant boolean true')
+  assert.equal(hits.length, 3)
+
+  const s = setup()
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  await flush()
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p
+  assert.equal(s.monitors.length, 2)
+  s.monitors[0].stdout.write(
+    'signal time=1 path=/ScreenSaver; interface=org.freedesktop.ScreenSaver; member=ActiveChanged\n   boolean true\n'
+  )
+  await flush()
+  assert.ok(s.written.includes('stop'))
+  assert.equal(s.snaps().at(-1).phase, 'stopping')
+  s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+  await flush()
+  s.child.emit('close', 0, null)
+  assert.equal(s.monitors[0].kill.mock.calls.length, 1)
+  assert.equal(s.monitors[1].kill.mock.calls.length, 1)
+})
+
+test('emergency shortcut falls back with explicit user feedback and fails when all are taken', async () => {
+  const s = setup()
+  h.blockedShortcuts.add('Control+Alt+Escape')
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  await flush()
+  const dialogDetail = h.dialog.showMessageBox.mock.calls[0]![0].detail as string
+  assert.match(dialogDetail, /Ctrl\+Alt\+Esc is in use by another app/)
+  assert.match(dialogDetail, /Ctrl\+Alt\+Shift\+Esc instead/)
+  assert.ok(h.shortcuts.has('CommandOrControl+Alt+Shift+Escape'))
+
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p
+  const actions = s.wc.send.mock.calls.filter((c: any) => c[1]?.kind === 'action').map((c: any) => c[1].text)
+  assert.ok(actions.some((t: string) => t.includes('Ctrl+Alt+Shift+Esc')))
+
+  h.shortcuts.get('CommandOrControl+Alt+Shift+Escape')!()
+  assert.ok(s.written.includes('stop'))
+  s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+  await flush()
+  s.child.emit('close', 0, null)
+  assert.equal(h.shortcuts.size, 0)
+
+  for (const c of emergencyShortcuts('linux')) {
+    h.blockedShortcuts.add(c.accelerator)
+  }
+  await assert.rejects(
+    h.handlers.get('hermes:live-hud:start')!(s.ev, false),
+    /Ctrl\+Alt\+Esc or Ctrl\+Alt\+Shift\+Esc or Ctrl\+Shift\+F12/
+  )
+})
+
+test('macOS microphone permission gate blocks denied access and requests when not determined', async () => {
+  vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+  const saved = { ...process.env }
+  delete process.env.HUD_QA
+  process.env.HUD_WINDWALKER_DEV = '1'
+  process.env.HERMES_DESKTOP_PYTHON = '/py'
+  try {
+    const s = setup()
+    h.systemPreferences.getMediaAccessStatus.mockReturnValueOnce('denied')
+    h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+    await assert.rejects(h.handlers.get('hermes:live-hud:start')!(s.ev, false), /System Settings.*Microphone/)
+    assert.equal(s.workerSpawns().length, 0)
+
+    h.systemPreferences.getMediaAccessStatus.mockReturnValueOnce('not-determined')
+    h.systemPreferences.askForMediaAccess.mockResolvedValueOnce(false)
+    h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+    await assert.rejects(h.handlers.get('hermes:live-hud:start')!(s.ev, false), /Microphone access is required/)
+    assert.equal(h.systemPreferences.askForMediaAccess.mock.calls.length, 1)
+    assert.equal(s.workerSpawns().length, 0)
+
+    h.systemPreferences.getMediaAccessStatus.mockReturnValueOnce('not-determined')
+    h.systemPreferences.askForMediaAccess.mockResolvedValueOnce(true)
+    h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+    const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+    await flush()
+    await flush()
+    assert.equal(s.workerSpawns().length, 1)
+    s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+    await p
+    s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+    await flush()
+    s.child.emit('close', 0, null)
+  } finally {
+    process.env = saved
+  }
+})
+
+test('specific errors for non-default profile, seat config exit 2, and missing Python runtime', async () => {
+  const nonLocal = setup(() => false)
+  await assert.rejects(
+    h.handlers.get('hermes:live-hud:start')!(nonLocal.ev, false),
+    /local default profile/
+  )
+
+  const s = setup()
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  const rejected = assert.rejects(p, /display or desktop configuration/)
+  await flush()
+  s.child.emit('close', 2, null)
+  await rejected
+
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p2 = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  const rejected2 = assert.rejects(p2, /Python runtime was not found/)
+  await flush()
+  s.child.emit('error', Object.assign(new Error('spawn /py ENOENT'), { code: 'ENOENT' }))
+  await rejected2
+})
 
 test('packaged runtime: payload python or source python, never a launcher or a payload without the worker', () => {
   const yes = () => true
