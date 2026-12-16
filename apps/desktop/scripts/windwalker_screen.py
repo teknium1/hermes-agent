@@ -18,6 +18,7 @@ import os
 import re
 import subprocess as sp
 import time
+from typing import Any
 
 from PIL import Image, ImageChops
 
@@ -85,6 +86,7 @@ def parse_xprop(out):
 
 
 class DesktopScreen:
+    b: Any
     runtime = None
 
     # ----- plumbing -------------------------------------------------------
@@ -202,6 +204,56 @@ class DesktopScreen:
             if left <= x < left + width and top <= y < top + height:
                 return w
         return None
+
+    def control_context(self, op):
+        # Inspect the actual target just before dispatch, including after a focus change.
+        keyboard = op["action"] == "key"
+        frontmost = getattr(self, "frontmost", None)
+        native_point = getattr(self, "native_point", None)
+        if callable(frontmost) and callable(native_point):
+            row = frontmost()
+            wid, pid, title = (
+                int(row["window_id"]),
+                int(row["pid"]),
+                row.get("title", ""),
+            )
+            if not keyboard:
+                x, y = native_point(op)
+        else:
+            if keyboard:
+                wid, pid = self.current()
+                row = next((w for w in self.windows() if int(w[0], 16) == wid), None)
+            else:
+                x, y = self.point(op, self.size)
+                row = self.target(x, y)
+            if not row:
+                return (None, "", "")
+            wid, pid, title = int(row[0], 16), int(row[2]), row[9]
+        if self.blocked(row):
+            raise ValueError("Protected window")
+        try:
+            elements = self.b.capture(mode="ax", pid=pid, window_id=wid).elements
+        except (RuntimeError, OSError, ValueError, TimeoutError):
+            elements = []  # canvas applications can lack accessibility data
+        labels = []
+        for e in elements:
+            if keyboard:
+                if not e.attributes.get("focused"):
+                    continue
+            else:
+                left, top, w, h = e.bounds
+                if not (left <= x < left + w and top <= y < top + h):
+                    continue
+            if e.label and e.role.casefold() not in (
+                "axwindow",
+                "window",
+                "frame",
+                "axtextarea",
+                "axtextfield",
+                "entry",
+            ):
+                labels.append(e.label[:160])
+        return ((wid, pid), title or "", " ".join(labels[:6]))
 
     def describe(self, wid):
         """Row for a window missing from the client list (transients, popups)."""

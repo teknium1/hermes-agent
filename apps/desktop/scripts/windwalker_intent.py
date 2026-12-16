@@ -11,47 +11,52 @@ _DRAW = re.compile(
     r"show me where|draw|on (?:my |the )?screen|caption\w*)\b",
     re.IGNORECASE,
 )
-# Match the actual utterance, never merely the presence of a verb.
-_NAVIGATION = {
-    "pageup": "page up",
-    "pagedown": "page down",
-    "up": "up",
-    "down": "down",
-    "left": "left",
-    "right": "right",
-    "ctrl+home": "go to the top",
-    "ctrl+end": "go to the bottom",
-}
+# Confirmation follows the consequence, not the gesture used to trigger it.
+_RISKS = (
+    (
+        "Account sign-in",
+        r"sign[ -]?in|log[ -]?in|continue with (?:google|apple|microsoft|github)|connect (?:my |your )?account|oauth",
+    ),
+    (
+        "Grant access",
+        r"allow|grant|authori[sz]e|trust this|permissions?|full disk access|share (?:my |your )?(?:screen|location)|make admin|invite (?:a |the )?user",
+    ),
+    (
+        "Payment or transfer",
+        r"pay(?:ment| now)?|buy(?: now)?|purchase|place (?:the |my )?order|checkout|transfer (?:funds|money)|wire money|subscribe",
+    ),
+    (
+        "Destructive change",
+        r"delete (?:all|forever|permanently|account|project|repository|workspace|the file|this file)|permanently delete|erase|wipe|empty (?:the )?trash|factory reset|revoke access|discard changes",
+    ),
+    (
+        "External action",
+        r"publish|send (?:the |this |an? )?(?:email|message|invite)|share publicly|make public|confirm order|submit (?:the |my )?(?:application|order|payment)|install (?:software|extension|app)",
+    ),
+)
+_PATTERNS = [
+    (reason, re.compile(r"\b(?:" + pattern + r")\b", re.IGNORECASE))
+    for reason, pattern in _RISKS
+]
 
 
-def routine_request(step, transcript):
-    """Allow a single grounded operation. Never grant an accompanying action."""
-    words = re.sub(r"^please\s+", "", transcript.strip(), flags=re.IGNORECASE).removesuffix(".")
-    op = step["action"]
-    if op == "focus":
-        return bool(
-            re.fullmatch(
-                r"(?:focus|switch to|bring up|show|go to|activate) (?:the )?"
-                + re.escape(step["text"]),
-                words,
-                re.IGNORECASE,
-            )
-        )
-    if op == "scroll":
-        return words.casefold() == "scroll " + step["direction"]
-    if op == "key":
-        return words.casefold() == _NAVIGATION.get(step["key"])
-    if op == "type":
-        # Literal dictation only. No substitutions, newlines, destination changes or submission.
-        match = re.fullmatch(
-            r"(?:type|dictate) (?:the words |the word )?(.+)", words, re.IGNORECASE
-        )
-        return bool(
-            match
-            and match[1] == step["text"]
-            and re.fullmatch(r"[\w ,.'!?-]+", step["text"])
-        )
-    return False
+def risk_reason(text):
+    return next((reason for reason, pattern in _PATTERNS if pattern.search(text)), None)
+
+
+def control_risk(label):
+    if label.strip().casefold() in {
+        "delete",
+        "remove account",
+        "move to trash",
+        "send",
+        "install",
+        "confirm purchase",
+        "approve",
+        "accept invite",
+    }:
+        return "Consequential action"
+    return risk_reason(label)
 
 
 def operation_summary(step):
@@ -71,15 +76,31 @@ def approval_summary(steps, transcript):
     """Fail closed on ambiguous drawing requests. Never infer consent from the screen."""
     if not steps or not transcript.strip():
         raise ValueError("No spoken instruction")
+    if re.match(
+        r"^(?:please )?(?:do not|don't|stop|cancel|never)\b",
+        transcript.strip(),
+        re.IGNORECASE,
+    ):
+        raise ValueError("Cancelled instruction")
     actions = {op["action"] for op in steps}
     if actions <= {"label", "clear"}:
         return None
     if actions & {"label", "clear"} or _DRAW.search(transcript):
         raise ValueError("Do not edit applications when labeling the screen")
-    if len(steps) == 1 and routine_request(steps[0], transcript):
+    if actions <= {"focus", "scroll"}:
         return None
-    return "\n".join(
-        f"{i}. {operation_summary(step)}" for i, step in enumerate(steps, 1)
+    reason = risk_reason(transcript)
+    for op in steps:
+        if op["action"] in ("click", "double_click", "key"):
+            reason = reason or control_risk(str(op.get("target", "")))
+    if not reason:
+        return None
+    return (
+        reason
+        + "\n"
+        + "\n".join(
+            f"{i}. {operation_summary(step)}" for i, step in enumerate(steps, 1)
+        )
     )
 
 
@@ -87,6 +108,7 @@ class IntentGate:
     if TYPE_CHECKING:
 
         def guard(self, epoch: int) -> None: ...
+        def control_context(self, op): ...
 
     _heard = ""
     _decision = None
@@ -124,8 +146,33 @@ class IntentGate:
             self._decision.set_result(verb == "approve")
         return True
 
+    async def check_target(self, op, epoch):
+        if op["action"] not in (
+            "click",
+            "double_click",
+            "key",
+        ):
+            return
+        if op["action"] == "key" and op["key"] not in ("return", "space", "ctrl+v"):
+            return
+        target = await asyncio.to_thread(self.control_context, op)
+        self.guard(epoch)
+        reason = risk_reason(target[1]) or control_risk(target[2])
+        if not reason:
+            return
+        if reason == self._confirmed_reason:
+            self._confirmed_reason = None
+            return
+        await self.confirm(
+            f"{reason}\n{operation_summary(op)}\nControl: {target[2][:100]}", epoch
+        )
+        if target != await asyncio.to_thread(self.control_context, op):
+            raise ValueError("Target changed after approval")
+        self.guard(epoch)
+
     async def authorize(self, steps, epoch):
         self.guard(epoch)
+        self._confirmed_reason = None
         summary = approval_summary(steps, self._heard)
         if all(op["action"] in ("label", "clear") for op in steps):
             return
@@ -138,18 +185,26 @@ class IntentGate:
                 raise ValueError("Cancelled")
             self.guard(epoch)
             if summary:
-                self._decision = asyncio.get_running_loop().create_future()
-                self._request = secrets.token_hex(16)
-                print(
-                    json.dumps(
-                        {"kind": "approve", "text": summary, "id": self._request}
-                    ),
-                    flush=True,
-                )
-                if not await asyncio.wait_for(self._decision, 25):
-                    raise ValueError("Input not approved")
-                self.guard(epoch)
+                await self.confirm(summary, epoch)
+                self._confirmed_reason = summary.splitlines()[0]
         except TimeoutError as exc:
             raise ValueError("Approval expired") from exc
         finally:
             self._request = self._decision = self._cleared = None
+
+    async def confirm(self, summary, epoch):
+        self.guard(epoch)
+        try:
+            self._decision = asyncio.get_running_loop().create_future()
+            self._request = secrets.token_hex(16)
+            print(
+                json.dumps({"kind": "approve", "text": summary, "id": self._request}),
+                flush=True,
+            )
+            if not await asyncio.wait_for(self._decision, 25):
+                raise ValueError("Input not approved")
+            self.guard(epoch)
+        except TimeoutError as exc:
+            raise ValueError("Approval expired") from exc
+        finally:
+            self._request = self._decision = None

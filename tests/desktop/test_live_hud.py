@@ -77,29 +77,52 @@ class TestDesktopApproval(unittest.IsolatedAsyncioTestCase):
         ]:
             with self.assertRaises(ValueError):
                 approval_summary(edit, words)
-        self.assertIn("Type", approval_summary(edit, "Overnight Project Atlas"))
-        for key in ("return", "ctrl+v", "ctrl+l", "ctrl+s"):
-            self.assertIn(
-                key, approval_summary([{"action": "key", "key": key}], "do that")
-            )
 
-    def test_direct_speech_does_not_authorize_an_extra_step(self):
-        edit = {"action": "type", "text": "green apple"}
-        self.assertIsNone(approval_summary([edit], "Type the words green apple."))
-        self.assertIsNone(
-            approval_summary([{"action": "key", "key": "pagedown"}], "Page down.")
-        )
-        for words in (
-            "Do not type green apple",
-            "Type red apple",
-            "Type green apple into Notes",
+    def test_approval_follows_consequence_not_gesture(self):
+        click = {"action": "click", "x": 400, "y": 700}
+        steps = [
+            click,
+            {"action": "key", "key": "ctrl+v"},
+            {"action": "key", "key": "return"},
+        ]
+        self.assertIsNone(approval_summary(steps, "Paste that into search and run it"))
+        self.assertIsNone(approval_summary([click], "click there"))
+        for label in (
+            "Sign in",
+            "Allow microphone access",
+            "Place order",
+            "Delete forever",
         ):
-            self.assertIsNotNone(approval_summary([edit], words))
-        self.assertIsNotNone(
-            approval_summary(
-                [edit, {"action": "key", "key": "return"}], "Type green apple."
+            self.assertIsNotNone(
+                approval_summary([{**click, "target": label}], "click there")
             )
-        )
+            self.assertIsNotNone(approval_summary(steps, label))
+        with self.assertRaises(ValueError):
+            approval_summary([click], "Don't click that")
+
+    async def test_permission_button_overrides_bland_speech(self):
+        class Gate(IntentGate):
+            _confirmed_reason = None
+
+            def guard(self, epoch):
+                pass
+
+            def control_context(self, op):
+                return ((7, 2), "Browser", self.control)
+
+        gate = Gate()
+        gate.control = "Next"
+        click = {"action": "click", "x": 400, "y": 700}
+        await gate.check_target(click, 1)
+        gate.control = "Allow access"
+        task = asyncio.create_task(gate.check_target(click, 1))
+        async with asyncio.timeout(2):
+            while not gate.approval_pending:
+                await asyncio.sleep(0)
+        gate.control = "Sign in"
+        gate.intent_reply("approve " + gate._request)
+        with self.assertRaisesRegex(ValueError, "Target changed"):
+            await task
 
     async def test_approval_is_single_use_and_cannot_cross_turns(self):
         class Gate(IntentGate):
@@ -110,9 +133,9 @@ class TestDesktopApproval(unittest.IsolatedAsyncioTestCase):
         g = Gate()
 
         async def request():
-            g.intent_heard("save the file")
+            g.intent_heard("Sign in to my account")
             task = asyncio.create_task(
-                g.authorize([{"action": "key", "key": "ctrl+s"}], 1)
+                g.authorize([{"action": "key", "key": "return"}], 1)
             )
             await asyncio.sleep(0)
             g.intent_reply("cleared")
