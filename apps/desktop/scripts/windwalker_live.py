@@ -258,6 +258,8 @@ async def connected(session, ws, window, resumed, emit, log):
     if resumed:
         history = ""
         if not native:
+            # Discard now even if this replacement retires before sharing.
+            session.end_gap(False)
             history = session.checkpoint.text()
             if history:
                 # Seed historical data without requesting a model turn. Only new

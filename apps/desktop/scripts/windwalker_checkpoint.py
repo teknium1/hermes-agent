@@ -62,6 +62,12 @@ class Checkpoint:
         self.reply = ""
         self.app = ""
         self.omit_reply = False
+        self.private_turn = False
+
+    def observe(self, text):
+        # Speech recognition may split a secret across turns or a pause.
+        if SECRET_PHRASE.search(text):
+            self.private_turn = self.omit_reply = True
 
     def heard_reply(self, chunk):
         """Accumulate the assistant's spoken transcript for the open turn."""
@@ -70,7 +76,11 @@ class Checkpoint:
     def turn(self, user, assistant=None, interrupted=False):
         """Record one finalized exchange; partial text is never passed here."""
         if user:
-            self.omit_reply = bool(SECRET_PHRASE.search(user))
+            # Suppress both sides of the sensitive exchange and the following
+            # utterance, which may be the value spoken after a pause.
+            flagged = bool(SECRET_PHRASE.search(user))
+            self.omit_reply = self.private_turn or flagged
+            self.private_turn = flagged
         said = "[redacted]" if user and self.omit_reply else clean(user)
         reply = (
             ""

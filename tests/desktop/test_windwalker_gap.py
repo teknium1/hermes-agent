@@ -92,6 +92,31 @@ class Gap(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.s.await_speech)  # buffered speech is fresh input
         self.assertFalse(self.s.duplex.gap_active())
 
+    async def test_back_to_back_handoffs_preserve_only_native_audio(self):
+        self.reconnect_gap()
+        self.mic(1, 2)
+        self.s.ws = FakeWS([{"serverContent": {"interrupted": True}}])
+        await self.s.receive()
+        self.reconnect_gap()
+        self.mic(3, 4)
+        self.s.live = True
+        self.s.end_gap(True)
+        self.assertEqual(await self.pump_audio(4), [1, 2, 3, 4])
+
+    async def test_overflow_after_first_frame_notifies_once_and_resume_waits(self):
+        events = []
+        W.emit = self.s.duplex.emit = lambda k,t: events.append((k,t))
+        self.reconnect_gap()
+        self.s.pause(True)
+        self.s.pause(False)
+        self.assertNotIn(("status", "Listening"), events)
+        self.mic(*range(audio.GAP_FRAMES))
+        self.s.live = True
+        self.s.end_gap(True)
+        self.mic(333, 334)
+        self.assertEqual(sum("repeat" in msg for _,msg in events), 1)
+        self.assertEqual(await self.pump_audio(1), [334])
+
     async def test_context_loss_discards_buffered_audio(self):
         self.reconnect_gap()
         self.mic(3, 4)

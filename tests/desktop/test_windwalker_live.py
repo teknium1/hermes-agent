@@ -160,6 +160,13 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         session.checkpoint.turn("my password is: CrabBerry", "Noted CrabBerry")
         session.checkpoint.turn("my passphrase is clear sky near water", "sky near water")
         session.checkpoint.turn("code is 482 913")
+        session.checkpoint.turn("My password is")
+        session.checkpoint.turn("winter cherry orchard", "winter cherry orchard")
+        session.pause(True)
+        session.pause(False)
+        from tests.desktop.test_windwalker_turns import FakeWS
+        session.ws = FakeWS([{"serverContent": {"outputTranscription": {"text": "late echo"}, "turnComplete": True}}])
+        await session.receive()
         attempts, requests, history = [], [], []
         now = datetime.now(UTC)
 
@@ -219,7 +226,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempts, [None, "gone", "gone", None])
         self.assertEqual(requests, [("POST", "", session.create_request)])
         self.assertIn("blue lighthouse", history[0])
-        for private in ("CrabBerry", "sky near water", "913"):
+        for private in ("CrabBerry", "sky near water", "913", "winter cherry", "late echo"):
             self.assertNotIn(private, history[0])
         self.assertTrue(session.await_speech)
         self.assertFalse(session.actions_seen)

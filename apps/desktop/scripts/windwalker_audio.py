@@ -40,6 +40,9 @@ class DuplexAudio:
                 self.gap.clear()
                 return
             if self.overflowed or len(self.gap) >= GAP_FRAMES:
+                if self.replaying:
+                    self.lost_audio()
+                    return
                 self.overflowed = True
                 self.gap.clear()
                 return
@@ -55,8 +58,9 @@ class DuplexAudio:
 
     def begin_gap(self, holdable):
         # Frames still queued were never sent: they lead the gap, once.
-        self.gap = deque()
-        self.overflowed = False
+        if self.gap is None or not holdable:
+            self.gap = deque()
+            self.overflowed = False
         self.replaying = False
         while not self.frames.empty():
             frame = self.frames.get_nowait()
@@ -75,6 +79,10 @@ class DuplexAudio:
         self.replaying = True
         return True
 
+    def lost_audio(self):
+        self.close_gap()
+        self.emit("action", "Audio interrupted · repeat your instruction")
+
     def close_gap(self):
         self.gap = None
         self.overflowed = False
@@ -91,7 +99,7 @@ class DuplexAudio:
             at, data = self.gap.popleft()
             if time.monotonic() - at <= GAP_SECONDS:
                 return data
-            self.gap.clear()
+            self.lost_audio()
         if self.replay_pending():
             self.close_gap()  # drained: live frames use the queue again
         return None

@@ -452,7 +452,8 @@ class Session(DesktopScreen):
         self.turn_open = False
         self.heard_at = 0.0
         self.used = True
-        self.duplex.flush(discard_input=not (self.listening() or rotating and self.holdable()))
+        keep = self.holdable() and (self.live or rotating or self.duplex.gap_active())
+        self.duplex.flush(discard_input=not keep)
 
     def new_turn(self):
         self.epoch += 1
@@ -473,6 +474,7 @@ class Session(DesktopScreen):
         self.turn_open = True
         self.turn_text = (self.turn_text + tx)[-2000:]
         self.pending_transcript = (self.pending_transcript + tx)[-2000:]
+        self.checkpoint.observe(self.pending_transcript)
         if len(re.findall(r"\w", self.turn_text)) >= 2:
             self.heard_at = now
         if re.fullmatch(
@@ -500,7 +502,8 @@ class Session(DesktopScreen):
         self.heard_at = 0.0
         self.intent_reset()
         self.duplex.flush()
-        emit("status", "Paused · sharing stopped" if state else "Listening")
+        status = "Listening" if self.live else "Reconnecting…"
+        emit("status", "Paused · sharing stopped" if state else status)
 
     def halt(self, why):
         if not self.stop.is_set():
@@ -835,6 +838,12 @@ class Session(DesktopScreen):
             self.go_away.set()
             log("go_away")
 
+    def record_reply(self, transcript):
+        if isinstance(transcript, dict) and transcript.get("text"):
+            log("reply")
+            if not self.await_speech and self.holdable():
+                self.checkpoint.heard_reply(transcript["text"])
+
     async def receive(self):
         async for raw in self.ws:
             try:
@@ -888,10 +897,7 @@ class Session(DesktopScreen):
                     self.queue.put_nowait({**call, "_epoch": self.epoch})
             if self.paused:
                 continue
-            ot = sc.get("outputTranscription")
-            if isinstance(ot, dict) and ot.get("text"):
-                log("reply")
-                self.checkpoint.heard_reply(ot["text"])
+            self.record_reply(sc.get("outputTranscription"))
             mt = sc.get("modelTurn")
             if mt:
                 self.last_output = time.monotonic()
