@@ -73,7 +73,7 @@ export const IDLE_LIVE_HUD: LiveHudState = Object.freeze({
 
 const MAX_ACTIONS = 3
 /** If main never confirms a stop, stop waiting on it. */
-const STOP_FALLBACK_MS = 9000
+const STOP_FALLBACK_MS = 20000
 
 export const $windwalkerSlot = atom<HTMLSpanElement | null>(null)
 export const $liveHud = atom<LiveHudState>(IDLE_LIVE_HUD)
@@ -355,7 +355,7 @@ export function stopLiveHud(): void {
     stopFallback = null
 
     if ($liveHud.get().phase === 'stopping') {
-      $liveHud.set(IDLE_LIVE_HUD)
+      patch({ phase: 'error', error: 'Could not confirm the session ended. Check Nous usage before restarting.' })
     }
   }, STOP_FALLBACK_MS)
 }

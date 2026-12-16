@@ -1,0 +1,47 @@
+# Windwalker internal test guide
+
+Use a dedicated desktop with test documents and notifications off. Windwalker shares your **whole desktop**, not just the active app, and sends microphone audio and screen frames directly to Google Gemini Live. It can click, type, paste and switch apps without asking. Sensitive-window checks and approval prompts are not a guarantee. Keep credentials, real transactions and confidential work off the test desktop.
+
+## Start from this branch
+
+Use an independent checkout, not your running installation. Follow [Desktop setup](BUILDING.md#development-assets-and-verification) first. From the repository root:
+
+**macOS / Linux (Bash)**
+
+```bash
+source ./activate
+pnpm install --frozen-lockfile
+export HERMES_DESKTOP_HERMES_ROOT="$PWD"
+export HERMES_DESKTOP_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+HUD_WINDWALKER_DEV=1 pnpm --dir apps/desktop run dev
+```
+
+**Windows (PowerShell)**
+
+```powershell
+. .\activate.ps1
+pnpm install --frozen-lockfile
+$env:HERMES_DESKTOP_HERMES_ROOT = (Get-Location).Path
+$env:HERMES_DESKTOP_PYTHON = python -c 'import sys; print(sys.executable)'
+$env:HUD_WINDWALKER_DEV = '1'
+pnpm --dir apps/desktop run dev
+```
+
+Sign in with a paid, active Nous subscription. A credit balance alone is not sufficient. `python -m apps.desktop.scripts.live_hud --check` checks entitlement from the activated checkout without starting a stream (0 eligible, 42 not verified). Use the same profile as Desktop.
+
+- Allow the microphone and screen/control permissions for the app. macOS needs Screen Recording and Accessibility; restart after changing permissions. Use non-elevated target apps on Windows. On Linux prefer X11 with `wmctrl`, `xdotool`, `xprop`, `xrandr` and the managed computer-use driver. Wayland is experimental and requires a supported driver and compositor.
+- Choose **HUD → Hermes Windwalker**, optionally enable **Speak back**, then **Continue → Share and start**. Ordinary HUD chat is separate. Start with a blank editor and Calculator.
+- **Stop** or **Ctrl+Alt+Esc** ends the session. Pause stops sharing, not billing. The session ends rather than renewing if paused at handoff. Do not leave a running test unattended. If the app cannot confirm closure, check Nous usage before restarting.
+- Estimated cost: $0.023/min, one-minute minimum, about $1.38/hour, up to two hours per session. The gateway can decline a renewal. Expect a short interruption at handoff; check the current application before repeating an unfinished instruction. A context-reset notice means previous conversational context is unavailable.
+
+## Test checklist
+
+1. Cancel native consent and confirm ordinary HUD still works. Start again; check elapsed time and the cost estimate.
+2. Ask for a floating label over a button, then clear it. Click a harmless control by name. Dictate text into a disposable document and verify the actual text. Ask for undo.
+3. With Speak back on, interrupt a long answer with a correction. Record separately whether the voice stopped and the correct operation happened.
+4. Ask Windwalker to remember a unique phrase. Check recall and a fresh operation after a renewal. Look for repeated clicks or queued edits. Check pause, resume, lock, emergency stop and billing settlement separately.
+5. Report the build SHA, OS, display layout, audio setup, approximate elapsed time, what you asked, what actually changed, and whether closure was confirmed. Use synthetic examples. Do not post private transcripts, screen captures, OAuth data, resumption handles or raw WebSocket URLs.
+
+## Internal packages
+
+From a clean checkout of this branch, set `HERMES_DESKTOP_WINDWALKER_INTERNAL=1` **during both payload preparation and Electron bundling** using the [local test build](BUILDING.md#local-test-build). Do not reuse a public payload. A runtime environment variable cannot enable the feature in an ordinary packaged build. This is an internal test path, not a release or publishing instruction.

@@ -164,7 +164,7 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect($liveHud.get().phase).toBe('idle')
   })
 
-  it('a stop main never confirms falls back to idle', async () => {
+  it('an unconfirmed stop never silently claims billing ended', async () => {
     vi.useFakeTimers()
     $liveHud.set(reduceLiveHudEvent({ ...$liveHud.get(), phase: 'starting' }, { kind: 'ready', text: '' }))
     stopLiveHud()
@@ -172,7 +172,10 @@ describe('Hermes Windwalker (HUD host)', () => {
     vi.advanceTimersByTime(5000)
     expect($liveHud.get().phase).toBe('stopping')
     vi.advanceTimersByTime(4500)
-    expect($liveHud.get().phase).toBe('idle')
+    expect($liveHud.get().phase).toBe('stopping')
+    vi.advanceTimersByTime(12000)
+    expect($liveHud.get().phase).toBe('error')
+    expect($liveHud.get().error).toMatch(/usage/i)
   })
 
   it('late mount converges on the authoritative snapshot replay', () => {

@@ -10,6 +10,7 @@ from datetime import datetime
 import websockets
 
 LIMIT = 7200
+DETACH_SECONDS = 2
 ENDPOINT = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained"
 
 
@@ -128,7 +129,7 @@ async def pump(session, window, deadline):
         await a.gather(*tasks, rotate, return_exceptions=True)
 
 
-async def renew(session, path, window, api):
+async def renew(session, path, window, api, current=None):
     # Explicit segment numbers make a lost response retry a re-mint, not a
     # second charge. Never create a replacement session behind the user's back.
     if session.stop.is_set() or session.paused or getattr(session, "held", False):
@@ -136,6 +137,11 @@ async def renew(session, path, window, api):
     if not await a.to_thread(session.check_renewal):
         raise PermissionError("Subscription could not be confirmed")
     number = window.number + int(time.monotonic() >= window.renew)
+    # Google allows the same ephemeral credential with a resumption handle
+    # during its original lifetime, even with uses=1. A new paid window always
+    # requires a gateway renewal. See Live API ephemeral-tokens documentation.
+    if current and session.resume_handle and number == window.number:
+        return current, window
     for attempt in range(2):
         if session.stop.is_set() or session.paused or getattr(session, "held", False):
             return None
@@ -204,7 +210,11 @@ async def stream(session, path, response, deadline, api, emit, log):
         if remints >= 2 and time.monotonic() < window.renew:
             raise RuntimeError("Connection unstable")
         emit("status", "Reconnecting…")
-        renewed = await renew(session, path, window, api)
+        # Give the retired stream time to detach before presenting its handle.
+        # Stop and deadman tasks stay active during this interruptible gap.
+        if session.resume_handle:
+            await a.sleep(DETACH_SECONDS)
+        renewed = await renew(session, path, window, api, response)
         if not renewed or session.paused:
             if not session.stop.is_set():
                 emit("error", "Sharing was paused at renewal · session ended")

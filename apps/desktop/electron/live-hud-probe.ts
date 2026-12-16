@@ -82,16 +82,52 @@ export const LIVE_HUD_APPROVAL_BUTTONS = ['Deny', 'Allow'] as const
 export const consentDetail = (speak: boolean) =>
   `${LIVE_HUD_CONSENT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n` + 'Stop at any time with Ctrl+Alt+Esc.'
 
-const RENDERER_EXITS = ['did-start-loading', 'destroyed', 'render-process-gone'] as const
+const RENDERER_EXITS = ['destroyed', 'render-process-gone'] as const
 const WINDOW_EXITS = ['closed', 'hide'] as const
+
+// A rail launch creates the always-on-top HUD before it has painted. Wait for
+// reveal before attaching navigation guards or its initial load cancels Start.
+async function revealForConsent(overlay: BrowserWindow | null) {
+  if (!overlay || overlay.isVisible()) {
+    return
+  }
+  await new Promise<void>((resolve, reject) => {
+    const ready = () => finish(true)
+    const failed = () => finish(false)
+    const timer = setTimeout(failed, 15000)
+    function finish(ok: boolean) {
+      clearTimeout(timer)
+      overlay?.removeListener('show', ready)
+      overlay?.removeListener('closed', failed)
+      if (ok) {
+        resolve()
+      } else {
+        reject(new Error('Reopen the HUD and try again.'))
+      }
+    }
+    overlay.once('show', ready)
+    overlay.once('closed', failed)
+  })
+}
+
+function promptAboveHud(overlay: BrowserWindow | null, options: Electron.MessageBoxOptions) {
+  return overlay && !overlay.isDestroyed() ? dialog.showMessageBox(overlay, options) : dialog.showMessageBox(options)
+}
 
 // Navigation, crash or teardown of the owner or overlay renderer, or the overlay window
 // closing/hiding, stops the run. Nothing restarts it. Returns the detach.
 function guard(sender: Electron.WebContents, watched: BrowserWindow[], gone: () => void, end: () => void) {
   const renderers = [...new Set([sender, ...watched.map(w => w.webContents)])]
+  const navigate = (event: { isMainFrame: boolean; isSameDocument: boolean }) => {
+    if (event.isMainFrame && !event.isSameDocument) {
+      gone()
+    }
+  }
+  renderers.forEach(wc => wc.on('did-start-navigation', navigate))
   renderers.forEach(wc => RENDERER_EXITS.forEach(name => wc.once(name as 'destroyed', gone)))
   watched.forEach(w => WINDOW_EXITS.forEach(name => w.once(name as 'closed', end)))
   return () => {
+    renderers.filter(wc => !wc.isDestroyed()).forEach(wc => wc.removeListener('did-start-navigation', navigate))
     renderers
       .filter(wc => !wc.isDestroyed())
       .forEach(wc => RENDERER_EXITS.forEach(name => wc.removeListener(name as 'destroyed', gone)))
@@ -265,7 +301,7 @@ export function registerLiveHud(
     const opened = Date.now()
     let allowed = false
     try {
-      const { response } = await dialog.showMessageBox({
+      const { response } = await promptAboveHud(hud(), {
         type: 'warning',
         title: LIVE_HUD_APPROVAL_TITLE,
         message: LIVE_HUD_APPROVAL_MESSAGE,
@@ -320,15 +356,25 @@ export function registerLiveHud(
     }
   })
 
-  ipcMain.handle('hermes:live-hud:start', async (e, speak: unknown = false) => {
+  async function prepare(e: Electron.IpcMainInvokeEvent) {
     if (!trusted(e)) {
       throw new Error('Live HUD unavailable')
     }
     // Resolved before any state changes; a run started meanwhile still wins below.
     const runtime = await resolveRuntime()
+    const overlay = hud()
+    await revealForConsent(overlay)
+    if (overlay !== hud() || !trusted(e)) {
+      throw new Error('HUD changed. Start Windwalker again.')
+    }
     if (!runtime) {
       throw new Error('Windwalker is not available in this install.')
     }
+    return { runtime, overlay }
+  }
+
+  ipcMain.handle('hermes:live-hud:start', async (e, speak: unknown = false) => {
+    const { runtime, overlay } = await prepare(e)
     if (run) {
       throw new Error(state.phase === 'stopping' ? 'Windwalker is still stopping.' : 'Windwalker is already running.')
     }
@@ -342,7 +388,6 @@ export function registerLiveHud(
     })
     done.catch(() => {})
     const owner = BrowserWindow.fromWebContents(e.sender)
-    const overlay = hud()
     const watched = [...new Set([overlay ?? owner])].filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
     const current: Run = {
       owner: e.sender,
@@ -370,11 +415,11 @@ export function registerLiveHud(
     current.detach = guard(e.sender, watched, gone, end)
     set({ startedAt: 0, phase: 'starting', paused: false, speak: wantSpeak, status: 'Waiting for consent', error: '' })
 
-    // Native consent is authoritative, asked on every launch, deliberately unparented.
+    // Keep authoritative native consent above the always-on-top HUD.
     let consent = 0
     try {
       consent = (
-        await dialog.showMessageBox({
+        await promptAboveHud(overlay, {
           type: 'question',
           title: LIVE_HUD_CONSENT_TITLE,
           message: LIVE_HUD_CONSENT_MESSAGE,

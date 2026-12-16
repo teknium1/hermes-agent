@@ -60,13 +60,19 @@ test('packaged builds enable only when the internal flag was baked in, on suppor
   const x11 = { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }
   // Public packaged build: off everywhere, whatever the environment says.
   for (const platform of ['win32', 'darwin', 'linux'] as const) {
-    assert.equal(liveHudEnabled({ ...x11, HUD_WINDWALKER_DEV: '1', HERMES_DESKTOP_PYTHON: '/py' }, true, platform, false), false)
+    assert.equal(
+      liveHudEnabled({ ...x11, HUD_WINDWALKER_DEV: '1', HERMES_DESKTOP_PYTHON: '/py' }, true, platform, false),
+      false
+    )
   }
   assert.equal(liveHudEnabled({}, true, 'win32', true), true)
   assert.equal(liveHudEnabled({}, true, 'darwin', true), true)
   assert.equal(liveHudEnabled(x11, true, 'linux', true), true)
   assert.equal(liveHudEnabled({ WAYLAND_DISPLAY: 'wayland-0' }, true, 'linux', true), false)
-  assert.equal(liveHudEnabled({ WAYLAND_DISPLAY: 'wayland-0', CUA_DRIVER_RS_ENABLE_WAYLAND: '1' }, true, 'linux', true), true)
+  assert.equal(
+    liveHudEnabled({ WAYLAND_DISPLAY: 'wayland-0', CUA_DRIVER_RS_ENABLE_WAYLAND: '1' }, true, 'linux', true),
+    true
+  )
   assert.equal(liveHudEnabled({}, true, 'linux', true), false) // headless
   assert.equal(liveHudEnabled({}, true, 'freebsd', true), false)
   assert.equal(liveHudEnabled({ ...x11, ...seat }, true, 'linux', true), false) // QA rig env never on packaged
@@ -145,6 +151,35 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+test('rail launch waits for HUD reveal and parents consent above the overlay', async () => {
+  const main = sender()
+  const overlay = Object.assign(new EventEmitter(), {
+    webContents: sender(),
+    isDestroyed: () => false,
+    isVisible: () => false
+  }) as any
+  const owner = { webContents: main, isDestroyed: () => false } as any
+  registerLiveHud(
+    () => owner,
+    () => overlay,
+    '/r',
+    '/h',
+    () => true
+  )
+  h.dialog.showMessageBox.mockResolvedValue({ response: 0 })
+  const pending = h.handlers.get('hermes:live-hud:start')!({ sender: main, senderFrame: main.mainFrame }, false)
+  const declined = assert.rejects(pending)
+  await flush()
+  overlay.webContents.emit('did-start-loading')
+  assert.equal(h.dialog.showMessageBox.mock.calls.length, 0)
+  overlay.isVisible = () => true
+  overlay.emit('show')
+  await declined
+  assert.equal(h.dialog.showMessageBox.mock.calls[0][0], overlay)
+  assert.equal(overlay.listenerCount('show'), 0)
+  assert.equal(h.spawn.mock.calls.length, 0)
 })
 
 test('declined native consent never spawns and ends idle', async () => {
@@ -261,7 +296,14 @@ test('a public packaged bundle registers no Windwalker handlers', async () => {
   delete process.env.HUD_QA
   try {
     // A public bundle (no baked flag) registers nothing at all.
-    registerLiveHud(() => win, () => null, '/r', '/h', () => true, async () => ({ python: '/p', root: '/x', env: {} }))
+    registerLiveHud(
+      () => win,
+      () => null,
+      '/r',
+      '/h',
+      () => true,
+      async () => ({ python: '/p', root: '/x', env: {} })
+    )
     assert.equal(h.handlers.size, 0)
   } finally {
     process.env = saved
@@ -281,12 +323,24 @@ test('internal packaged bundle spawns the resolved payload runtime after consent
     const win: any = Object.assign(new EventEmitter(), { webContents: wc, isDestroyed: () => false })
     const ev = { sender: wc, senderFrame: wc.mainFrame }
     let runtime: any = null
-    mod.registerLiveHud(() => win, () => null, '/r', '/h', () => true, async () => runtime)
+    mod.registerLiveHud(
+      () => win,
+      () => null,
+      '/r',
+      '/h',
+      () => true,
+      async () => runtime
+    )
     await assert.rejects(h.handlers.get('hermes:live-hud:start')!(ev, false), /not available/)
     assert.equal(h.dialog.showMessageBox.mock.calls.length, 0) // no consent asked for a missing worker
     runtime = { python: '/payload/python', root: '/payload/repo', env: { PYTHONPATH: '/payload/repo' } }
     const child: any = new EventEmitter()
-    Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() })
+    Object.assign(child, {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn()
+    })
     h.spawn.mockReturnValue(child)
     h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
     const p = h.handlers.get('hermes:live-hud:start')!(ev, false)
@@ -308,7 +362,7 @@ test('internal packaged bundle spawns the resolved payload runtime after consent
   }
 })
 
-for (const trigger of ['suspend', 'lock-screen', 'render-process-gone', 'did-start-loading'] as const) {
+for (const trigger of ['suspend', 'lock-screen', 'render-process-gone', 'did-start-navigation'] as const) {
   test(`${trigger} stops the live run and never respawns`, async () => {
     const s = setup()
     h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
@@ -319,7 +373,9 @@ for (const trigger of ['suspend', 'lock-screen', 'render-process-gone', 'did-sta
     if (trigger === 'suspend' || trigger === 'lock-screen') {
       h.power.get(trigger)!()
     } else {
-      s.wc.emit(trigger)
+      s.wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+      assert.ok(!s.written.includes('stop'))
+      s.wc.emit(trigger, { isMainFrame: true, isSameDocument: false })
     }
     assert.ok(s.written.includes('stop'))
     assert.equal(s.snaps().at(-1).phase, 'stopping')
@@ -333,18 +389,33 @@ test('packaged runtime: payload python or source python, never a launcher or a p
   const yes = () => true
   const base = { env: { A: '1' }, bootstrap: false }
   const bundled = {
-    ...base, kind: 'python', command: '/res/agent-payload/bin/hermes', args: [], root: '/res/agent-payload/repo',
-    ticketCommand: '/res/agent-payload/python/bin/python3', ticketEnv: { PYTHONPATH: '/res/agent-payload/repo:/sp' }
+    ...base,
+    kind: 'python',
+    command: '/res/agent-payload/bin/hermes',
+    args: [],
+    root: '/res/agent-payload/repo',
+    ticketCommand: '/res/agent-payload/python/bin/python3',
+    ticketEnv: { PYTHONPATH: '/res/agent-payload/repo:/sp' }
   }
   assert.deepEqual(liveHudRuntimeFrom(bundled, yes), {
-    python: '/res/agent-payload/python/bin/python3', root: '/res/agent-payload/repo',
+    python: '/res/agent-payload/python/bin/python3',
+    root: '/res/agent-payload/repo',
     env: { A: '1', PYTHONPATH: '/res/agent-payload/repo:/sp' }
   })
-  const source = { ...base, kind: 'python', command: '/h/hermes-agent/venv/bin/python', args: ['-m', 'hermes_cli.main'], root: '/h/hermes-agent' }
+  const source = {
+    ...base,
+    kind: 'python',
+    command: '/h/hermes-agent/venv/bin/python',
+    args: ['-m', 'hermes_cli.main'],
+    root: '/h/hermes-agent'
+  }
   assert.equal(liveHudRuntimeFrom(source, yes)?.python, '/h/hermes-agent/venv/bin/python')
   assert.equal(liveHudRuntimeFrom({ ...source, args: ['gateway'] }, yes), null) // launcher, not an interpreter
   assert.equal(liveHudRuntimeFrom({ ...source, bootstrap: true }, yes), null)
   const seen: string[] = []
-  assert.equal(liveHudRuntimeFrom(bundled, f => (seen.push(f), false)), null) // public payload: no worker
+  assert.equal(
+    liveHudRuntimeFrom(bundled, f => (seen.push(f), false)),
+    null
+  ) // public payload: no worker
   assert.match(seen[0]!.replaceAll('\\', '/'), /agent-payload\/repo\/apps\/desktop\/scripts\/live_hud\.py$/)
 })

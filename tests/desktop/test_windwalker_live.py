@@ -92,7 +92,11 @@ class Transport(unittest.IsolatedAsyncioTestCase):
 
         async with websockets.serve(google, "127.0.0.1", 0) as server:
             endpoint = f"ws://127.0.0.1:{next(iter(server.sockets)).getsockname()[1]}/"
-            with patch.object(live, "ENDPOINT", endpoint), patch.object(worker, "emit"):
+            with (
+                patch.object(live, "ENDPOINT", endpoint),
+                patch.object(live, "DETACH_SECONDS", 0),
+                patch.object(worker, "emit"),
+            ):
                 await asyncio.wait_for(
                     live.stream(
                         session,
