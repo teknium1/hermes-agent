@@ -1,6 +1,7 @@
 import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
+import { isMacPlatform } from '@/lib/platform'
 
 /**
  * Hermes Windwalker copy: rail menu, in-app setup step and the live strip.
@@ -25,14 +26,13 @@ const en = {
     'Choose how it replies, then continue. Hermes asks you to confirm in a system dialog before anything is shared.',
   shares:
     'Your microphone and your entire desktop go directly to Google (Gemini Live) using a temporary token from Nous while the session runs.',
-  acts: 'Windwalker can click, paste and edit across apps without asking. It asks when it detects a high-risk action, like signing in or granting access. Visible notifications are shared too.',
+  acts: 'Windwalker can click, paste and edit without asking. It asks if it detects a sign-in or access grant, but can miss one. Hide private content and notifications. Nearby voices and media can trigger actions.',
   cost: (perMinute: string, maxCost: string) =>
     `Billed to Nous credits at ${perMinute}/min, minimum 1 minute per billing window, including early renewals (about ${maxCost} for a full session).`,
   cap: (limit: string) => `Each session runs up to ${limit}, then ends on its own.`,
   renew:
     'The connection renews automatically during a session and may drop for a moment. Anything you had not finished saying is not replayed: say it again.',
-  pauseStop:
-    'Pause stops sharing, but billing continues. If you are paused when the connection is due to renew, the session ends instead. Stop (or Ctrl+Alt+Esc) ends billing.',
+  pauseStop: `Pause stops sharing, but billing continues. If you are paused when the connection is due to renew, the session ends. Use Stop or ${isMacPlatform() ? 'Ctrl+Option+Esc' : 'Ctrl+Alt+Esc'} before leaving.`,
   speak: 'Speak back',
   speakHint: 'Spoken replies. Off: Windwalker acts silently. Only this choice is remembered.',
   nextStep: 'Next: a system dialog asks you to allow sharing.',

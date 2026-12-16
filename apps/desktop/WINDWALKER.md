@@ -2,6 +2,10 @@
 
 Use a dedicated desktop with test documents and notifications off. Windwalker shares your **whole desktop**, not just the active app, and sends microphone audio and screen frames directly to Google Gemini Live. It can click, type, paste and switch apps without asking. Sensitive-window checks and approval prompts are not a guarantee. Keep credentials, real transactions and confidential work off the test desktop.
 
+**Before sharing:** Use the default local profile. Mute other audio and use headphones: speech from a video or someone nearby can be mistaken for a command. Close terminals, including ones embedded in editors, password managers, system settings, and private browser tabs. Minimize the terminal that launched Desktop. A privacy hold is not a guarantee that sensitive content has been hidden. Use one display for initial tests.
+
+On Windows and macOS, use the primary display and an ordinary, non-elevated app with accessibility controls. The native driver may hold sharing rather than blanking an individual window, and will refuse clicks it cannot match to a control. On Linux, use an X11 test session with a window manager. Stop before locking or leaving the desktop: not all Linux screen lockers report that the session is locked.
+
 ## Start from this branch
 
 Use an independent checkout, not your running installation. Follow [Desktop setup](BUILDING.md#development-assets-and-verification) first. From the repository root:
