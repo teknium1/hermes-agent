@@ -1363,6 +1363,13 @@ class Session(SpeechSettle, DesktopScreen):
     def add_tab_evidence(self, receipt, tab_steps):
         if tab_steps:
             receipt["verified_tab_steps"] = tab_steps
+            if receipt["delivered"] == 1 and receipt.get("fresh_frame"):
+                # The OS verified this operation, not the user's broader task.
+                receipt.update(verified=True, outcome="tab_selected",
+                               note="The requested tab was selected. Do not click it again. "
+                                    "If switching tabs was the entire request, stop now. "
+                                    "Only continue with distinct remaining instructions.")
+                return
             if receipt["outcome"] == "no_visible_effect":
                 receipt["outcome"] = "unverified"
                 receipt["note"] = self.result_note(bool(receipt["followups_left"]), True, receipt["delivered"])

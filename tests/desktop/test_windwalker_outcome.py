@@ -92,6 +92,22 @@ class Outcome(Base):
         self.assertNotIn("Travel", json.dumps(r))
         self.assertNotEqual(r["outcome"], "no_visible_effect")
 
+    async def test_single_verified_switch_does_not_invite_another_click(self):
+        from apps.desktop.scripts.windwalker_tabs import SelectedTabWindow
+        self.speak("Switch to the Harbor tab")
+        self.frames(self.before)
+        async def step(op, epoch):
+            return SelectedTabWindow(10)
+        self.s.step = step
+        req = call("tab", [click(114, 14)])
+        r = await self.s.execute(req)
+        await self.s.respond(req, r)
+        wire = self.responses()[-1]["response"]
+        self.assertEqual(wire["outcome"], "tab_selected")
+        self.assertTrue(wire["verified"])
+        self.assertNotIn("Verify the specific effect", wire["note"])
+        self.assertIn("Do not click", wire["note"])
+
     async def test_no_fresh_frame_leaves_outcome_unknown(self):
         self.speak("Save the file")
         self.frames(None)
