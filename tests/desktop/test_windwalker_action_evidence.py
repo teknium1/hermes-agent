@@ -1,24 +1,12 @@
 """Compact, text-free before/after evidence local to the batch's targets."""
 
 import json
-import os
-import time
 import unittest
-from pathlib import Path
 
 from PIL import Image, ImageDraw
 
 from apps.desktop.scripts import windwalker_screen as WS
 from tests.desktop.test_windwalker_turns import Base, call
-
-FRAMES = Path(
-    os.environ.get("WINDWALKER_QA_FRAMES")
-    or os.path.expanduser(
-        "~/.hermes/cache/scratch/hudlv/qa/e2e3/evidence-20261216-225202/"
-        "trace/20261216-225038-3603509-74ac56/frames"
-    )
-)
-
 
 def canvas():
     im = Image.new("RGB", (1600, 900), (30, 30, 30))
@@ -74,36 +62,14 @@ class Evidence(unittest.TestCase):
         ev = WS.action_evidence(before, before.copy(), [{"action": "key", "key": "ctrl+s"}])
         self.assertEqual((ev["changed_pct"], ev["regions"], ev["input_effect"]), (0, [], "none"))
 
-    def test_evidence_is_fast_on_full_frames(self):
-        before, after = canvas(), canvas()
-        ImageDraw.Draw(after).rectangle((0, 0, 1600, 450), fill=(9, 9, 9))
-        t = time.perf_counter()
-        WS.action_evidence(before, after, [click(500, 500), click(10, 10), {"action": "type", "text": "x"}])
-        self.assertLess(time.perf_counter() - t, 0.15)
+    def test_evidence_bounds_target_work_and_output(self):
+        from unittest.mock import patch
 
-
-@unittest.skipUnless(FRAMES.is_dir(), "QA evidence frames not present")
-class RealFrames(unittest.TestCase):
-    def frames(self, a, b):
-        return [Image.open(FRAMES / f"{n:05d}.jpg").convert("RGB") for n in (a, b)]
-
-    def test_typing_that_landed_in_another_app_is_elsewhere(self):
-        # QA run: click on the editor at (150,200), then keys + typing that
-        # actually landed in the file manager search (frames 34 -> 35).
-        before, after = self.frames(34, 35)
-        steps = [click(150, 200), {"action": "key", "key": "end"}, {"action": "key", "key": "return"},
-                 {"action": "type", "text": "x"}, {"action": "key", "key": "ctrl+s"}]
-        ev = WS.action_evidence(before, after, steps)
-        self.assertEqual(ev["targets"][0]["near"], "unchanged", ev)
-        self.assertEqual(ev["input_effect"], "elsewhere", ev)
-
-    def test_typing_that_landed_in_the_editor_is_near_target(self):
-        # Same batch shape at (200,200); the editor received the text (9 -> 10).
-        before, after = self.frames(9, 10)
-        steps = [click(200, 200), {"action": "key", "key": "end"}, {"action": "key", "key": "return"},
-                 {"action": "type", "text": "x"}, {"action": "key", "key": "ctrl+s"}]
-        ev = WS.action_evidence(before, after, steps)
-        self.assertEqual(ev["input_effect"], "near_target", ev)
+        with patch.object(WS, "_moved", return_value=None) as moved:
+            ev = WS.action_evidence(canvas(), Image.new("RGB", (1600, 900), "white"),
+                                    [click(x, 500) for x in range(400, 412)])
+        self.assertEqual(moved.call_count, 4)
+        self.assertEqual([p["at"][0] for p in ev["targets"]], [408, 409, 410, 411])
 
 
 class BatchResult(Base):

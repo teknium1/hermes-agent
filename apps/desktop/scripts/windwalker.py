@@ -1168,6 +1168,7 @@ class Session(DesktopScreen):
                 if not self.recent:
                     raise ValueError("No current frame")
                 before = (self.recent[-1], self.active)
+                delivered_steps = []
                 for requested in steps:
                     op = (
                         requested.copy()
@@ -1193,6 +1194,7 @@ class Session(DesktopScreen):
                                 self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
                             raise
                     n += 1
+                    delivered_steps.append(op)
                     self.checkpoint.actions([requested], 1)
                     if not annotations:
                         self.acted_at = time.monotonic()
@@ -1201,7 +1203,7 @@ class Session(DesktopScreen):
                     self.sent.append(action_identity(requested))
                     emit("action", op.get("key") or op.get("text") or op["action"])
                     await a.sleep(0.12)
-            return await self.batch_result(epoch, annotations, chain, n, steps, before)
+            return await self.batch_result(epoch, annotations, chain, n, delivered_steps, before)
         except (
             ValueError,
             AssertionError,
