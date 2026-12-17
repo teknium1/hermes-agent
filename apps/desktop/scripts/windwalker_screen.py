@@ -476,7 +476,12 @@ class DesktopScreen:
             raise ValueError("Window unreadable") from e
 
     def blocked(self, w):
-        """Protected from input: HUD/labels, terminals, prompts, and unidentifiable windows."""
+        """Protected from input: HUD/labels, terminals, prompts, and unidentifiable windows.
+
+        In user-initiated direct mode (HUD_WINDWALKER_DIRECT=1) the broad
+        title/app blacklist is dropped; the HUD, credential surfaces and
+        unidentifiable windows stay protected.
+        """
         title, cls = w[9].strip(), w[7].strip()
         return bool(
             w[2] == self.owner()
@@ -485,7 +490,7 @@ class DesktopScreen:
             or not title
             or cls in ("", "N/A")
             or SENSITIVE.search(title + " " + cls)
-            or PROTECTED.search(title + " " + cls)
+            or (not direct_mode() and PROTECTED.search(title + " " + cls))
         )
 
     def sensitive(self, w):
