@@ -18,6 +18,7 @@ from urllib3.exceptions import NewConnectionError
 from .windwalker_screen import DesktopScreen
 from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
+from .windwalker_intent import incomplete_instruction
 from . import windwalker_trace as trace
 
 from hermes_cli.auth import resolve_nous_access_token
@@ -517,7 +518,14 @@ FOLLOWUP_HINTS = {
     "Already done": "Input already sent, outcome unknown. Inspect the screen; observe if needed. Do not replay.",
     "Follow-up limit": "Too many follow-up batches for one request. End your turn and tell the user what is left.",
     "Follow-up expired": "Too long since the last step. End your turn and wait for new speech.",
+    "Earlier request": "That text was typed for an earlier request. Do only what the latest speech asks; if unclear, end your turn.",
 }
+# Speech that deliberately asks for an earlier edit again.
+_REPEAT = re.compile(r"\b(?:again|repeat\w*|same|once more)\b", re.IGNORECASE)
+
+
+def _words(text):
+    return " ".join(str(text).casefold().split())
 
 
 class Session(DesktopScreen):
@@ -530,6 +538,7 @@ class Session(DesktopScreen):
         self.epoch = 0
         self.stop = a.Event()
         self.sent = []
+        self.prior_typed = []
         self.no_action_epoch = None
         self.last_call = 0.0
         self.used = True
@@ -650,8 +659,25 @@ class Session(DesktopScreen):
         keep = self.holdable() and (self.live or rotating or self.duplex.gap_active())
         self.duplex.flush(discard_input=not keep)
 
+    def remember_turn_edits(self):
+        # Text typed for an earlier request must not leak into the next one.
+        typed = [_words(op["text"]) for op in self.sent if op.get("action") == "type"]
+        self.prior_typed = (typed + self.prior_typed)[:20]
+
+    def stale_edit(self, steps):
+        spoken = _words(self.turn_text)
+        if _REPEAT.search(spoken):
+            return False
+        return any(
+            op.get("action") == "type"
+            and (text := _words(op.get("text", ""))) in self.prior_typed
+            and text not in spoken
+            for op in steps
+        )
+
     def new_turn(self):
         self.epoch += 1
+        self.remember_turn_edits()
         self.sent = []
         self.used = False
         self.heard_at = 0.0
@@ -689,6 +715,7 @@ class Session(DesktopScreen):
         self.checkpoint.reply = self.pending_transcript = ""
         self.await_speech = True
         self.used = True
+        self.remember_turn_edits()
         self.sent = []
         self.recent.clear()
         self.shots = []
@@ -927,6 +954,10 @@ class Session(DesktopScreen):
         # trailing one without adding a second wait or changing replay identity.
         if len(steps) > 1 and steps[-1] == {"action": "observe"}:
             steps.pop()
+        if self.stale_edit(steps):
+            log("stale_edit_blocked")
+            self.batch_refusal = "Earlier request"
+            return []
         if not self.used:
             return steps
         chain = getattr(self, "chain", None)
@@ -1057,6 +1088,15 @@ class Session(DesktopScreen):
                 **({"duplicate": True} if reason in ("Already done", "Replay blocked") else {}),
                 "error": ("Repeated input skipped." if reason == "Already done" else f"{reason}. Nothing was done. Do not retry."),
                 "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
+            }
+        if not followup and incomplete_instruction(self.turn_text):
+            # Speech cut off mid-request: refuse without consuming the turn so
+            # the finished sentence can still act.
+            log("incomplete_blocked")
+            return {
+                "delivered": 0,
+                "error": "Incomplete spoken instruction. Nothing was done.",
+                "hint": "Wait for the user to finish the request. Do not guess the rest.",
             }
         chain = getattr(self, "chain", None) if followup else None
         self.last_call = time.monotonic()

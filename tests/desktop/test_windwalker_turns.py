@@ -217,6 +217,43 @@ class Turns(Base):
             self.assertIn("error", await self.s.execute(c))
 
 
+class CrossTurn(Base):
+    """Trace evidence-20261216-225202: turn 2 retyped turn 1's edit elsewhere."""
+
+    TYPE = {"action": "type", "text": "apples and oranges"}
+
+    def finish_turn(self):
+        self.speak("in the text editor add a new last line that says apples and oranges")
+        self.s.sent = [{"action": "key", "key": "end"}, dict(self.TYPE)]
+        self.s.used = True
+        self.s.new_turn()
+
+    def test_prior_turn_text_not_retyped_by_unrelated_request(self):
+        self.finish_turn()
+        self.speak("In the file manager, create a new folder named Archive")
+        steps = [{"action": "click", "x": 150, "y": 200}, dict(self.TYPE), {"action": "key", "key": "ctrl+s"}]
+        self.assertEqual(self.s.requested_steps(call("x", steps)), [])
+        self.assertEqual(self.s.batch_refusal, "Earlier request")
+
+    def test_deliberate_repetition_still_types(self):
+        for words in ("type apples and oranges again", "Do that again", "add Apples and  Oranges here too"):
+            with self.subTest(words=words):
+                self.finish_turn()
+                self.speak(words)
+                self.assertEqual(self.s.requested_steps(call("x", [dict(self.TYPE)])), [self.TYPE])
+
+    async def test_incomplete_request_waits_without_consuming_turn(self):
+        self.speak("In the file manager, create a")
+        r = await self.s.execute(call("a", [LABEL]))
+        self.assertIn("Incomplete", r["error"])
+        self.assertFalse(self.s.used)
+        self.assertEqual(self.s.authorized, [])
+        self.s.show_label = lambda op: None
+        self.speak(" new folder named Archive")
+        r = await self.s.execute(call("b", [LABEL]))
+        self.assertEqual(r["delivered"], 1)
+
+
 class Receive(Base):
     async def test_talk_over_keeps_microphone_prefix_but_pause_discards_it(self):
         import base64

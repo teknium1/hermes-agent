@@ -121,6 +121,25 @@ def operation_summary(step):
     return f"{name.replace('_', ' ').capitalize()} at {step['x'] / 10:g}%, {step['y'] / 10:g}%"
 
 
+# Speech cut off mid-request ("create a", "rename it to") names no target yet.
+_DANGLING = re.compile(
+    r"(?:^|\W)(?:a|an|the|to|into|onto|of|for|with|from|named|called|titled|saying|says|and|or|then|my|your)[,:]?$",
+    re.IGNORECASE,
+)
+
+
+def incomplete_instruction(transcript):
+    text = transcript.strip()
+    return bool(
+        re.fullmatch(
+            r"(?:please )?(?:select|click|open|type|press|click the|select the)[.!?]*",
+            text,
+            re.IGNORECASE,
+        )
+        or _DANGLING.search(text)
+    )
+
+
 def approval_summary(steps, transcript):
     """Fail closed on ambiguous drawing requests. Never infer consent from the screen."""
     if not steps or not transcript.strip():
@@ -138,11 +157,7 @@ def approval_summary(steps, transcript):
     ):
         raise ValueError("Cancelled instruction")
     actions = {op["action"] for op in steps}
-    if re.fullmatch(
-        r"(?:please )?(?:select|click|open|type|press|click the|select the)[.!?]*",
-        transcript.strip(),
-        re.IGNORECASE,
-    ):
+    if incomplete_instruction(transcript):
         raise ValueError("Incomplete spoken instruction")
     if actions <= {"label", "clear"}:
         return None
