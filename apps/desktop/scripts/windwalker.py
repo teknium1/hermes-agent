@@ -495,7 +495,7 @@ FOLLOWUP_HINTS = {
     "Already done": "That input was already sent; its outcome is unverified. Inspect the screen; if it did not take effect, use a different target or ask.",
     "Follow-up limit": "Too many follow-up batches for one request. End your turn and tell the user what is left.",
     "Follow-up expired": "Too long since the last step. End your turn and wait for new speech.",
-    "Earlier request": "That text was typed for an earlier request. Do only what the latest speech asks; if it needs text, ask the user in one short sentence what to type, then end your turn.",
+    "Earlier request": "That text belongs to an earlier request; its delivery is unconfirmed. Do only what the latest speech asks; if it needs text, ask the user in one short sentence what to type, then end your turn.",
 }
 
 
