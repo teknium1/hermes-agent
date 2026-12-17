@@ -662,67 +662,136 @@ class NativeScreen(DesktopScreen):
         # Some accessible names append a changing memory metric to the title.
         return re.sub(r"\s+-\s+memory usage(?:\s*-|:)\s*[\d.,]+\s*[kmgt]?b$", "", (label or "").strip().casefold())
 
-    def focus_tab(self, rows, want, epoch):
-        # Inactive tabs have no top-level window title. Search visible app
-        # windows for a unique exact accessibility name, never page links.
-        candidates = [r for r in rows if r.get("can_focus", True) and r.get("title") and not self.sensitive(r)]
-        if len(candidates) > 6:
-            raise ValueError("Ambiguous window")
+    def tab_reader(self):
+        """UI Automation tab reader on Windows (hierarchy + selection state); None elsewhere."""
+        from .windwalker_tabs import uia_reader
 
-        def tabs(row):
-            self.guard(epoch)
-            pid, wid = int(row["pid"]), int(row["window_id"])
-            elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements
-            return [e for e in elements if e.role.casefold() == "tabitem"
-                    and self.tab_title(e.label) == want
-                    # Window-scoped UIA snapshots can omit both per-element IDs.
-                    # Reject explicit conflicts and re-check focus before dispatch.
-                    and e.pid in (0, pid) and e.window_id in (0, wid) and not terminal_control(e)]
+        return uia_reader()
 
-        matches = [r for r in candidates for _ in tabs(r)]
-        if not matches:
-            raise ValueError("No window")
-        if len(matches) != 1:
+    def title_names_tab(self, wid, name):
+        live = next((w for w in self.visible() if w.get("window_id") == wid), None)
+        from .windwalker_tabs import title_names
+
+        return bool(live) and title_names(str(live.get("title", "")), name)
+
+    def tab_windows(self, rows):
+        return [r for r in rows if r.get("can_focus", True) and r.get("title") and not self.blocked(r)
+                and not self.sensitive(r)]
+
+    def select_tab(self, title, epoch, ordinal=0, scope="auto", rows=None):
+        """Parent API: select the one tab named ``title`` among visible app windows and verify it.
+
+        Returns ``windwalker_tabs.TabResult``. Raises ValueError with a worker refusal reason:
+        "No window" / "Ambiguous window" before any input, "Focus unavailable" when the tab did not
+        report selected afterwards (input was sent once and is never retried), "Stopped" on Stop.
+        """
+        from . import windwalker_tabs as tabs
+
+        rows = self.tab_windows(self.visible() if rows is None else rows)
+        if len(rows) > 8:
             raise ValueError("Ambiguous window")
-        row = matches[0]
-        wid = self.activate_window(row, epoch)
-        current = tabs(row)
-        if len(current) != 1 or self.current() != (wid, row["pid"]):
+        reader = self.tab_reader() or SomTabReader(self)
+        try:
+            return tabs.select_tab(
+                title, rows, reader, ordinal=ordinal, scope=scope, timeout=0.6,
+                guard=lambda: self.guard(epoch), mark=lambda: self.mark(epoch),
+                activate=lambda row: self.activate_tab_window(row, epoch),
+                title_says=self.title_names_tab, ready=self.tab_focus_ready,
+            )
+        except tabs.TabError as exc:
+            raise ValueError(str(exc)) from exc
+        except OSError as exc:
+            raise ValueError("Focus unavailable") from exc
+
+    def tab_focus_ready(self, tab):
+        if self.current() != (tab.hwnd, tab.pid):
             raise ValueError("Target changed")
-        self.mark(epoch)  # stop gate after the final focus check, immediately before the click
-        result = self.b.click(element=current[0].index, click_count=1, delivery_mode="foreground")
-        if not getattr(result, "ok", False):
-            raise ValueError("Input unavailable")
-        self.settle(wid)
-        if self.current()[0] != wid:
-            raise ValueError("Focus changed")
-        # An unchanged foreground HWND does not prove the tab switched. Require fresh evidence
-        # (the tab reports selected, or the window title now names it); never re-click.
-        if not self.tab_selected(row, want, epoch):
-            raise ValueError("Focus unavailable")
+
+    def activate_tab_window(self, row, epoch):
+        wid = self.activate_window(row, epoch)
+        if self.current() != (wid, row["pid"]):
+            raise ValueError("Target changed")
         return wid
 
-    def tab_selected(self, row, want, epoch, timeout=0.6):
-        wid, pid = int(row["window_id"]), int(row["pid"])
-        end = time.monotonic() + timeout
-        while True:
+    def focus_tab(self, rows, want, epoch):
+        # Inactive tabs have no top-level window title: resolve the spoken title against the tabs of
+        # visible app windows (chrome tabs before page tabs), select exactly one, verify its state.
+        return self.select_tab(want, epoch, rows=rows).hwnd
+
+    def tab_target(self, op):
+        """``(title, ordinal)`` when a click names a tab to switch to (Windows), else None."""
+        if sys.platform != "win32" or op.get("action") not in ("click", "double_click"):
+            return None
+        from .windwalker_tabs import tab_request
+
+        return tab_request(str(op.get("target", "")))
+
+    def visual_tab_click(self, op, epoch, wid, pid, elements, geometry, request):
+        """A click that names a tab selects that tab by name across the whole strip, not by the
+        model's point. Chrome tabs win over page tabs; duplicates refuse; selection is verified."""
+        from . import windwalker_tabs as tabs
+
+        title, ordinal = request
+        som = SomTabReader(self, {(wid, pid): elements}, element_click=False)
+        reader = self.tab_reader() or som
+        try:
+            found = reader.tabs(wid, pid, documents=False)
+            if not tabs.candidates(found, title):
+                found += reader.tabs(wid, pid, documents=True)
+        except OSError:
+            # UI Automation unavailable for this window (COM failure, elevated target): use the snapshot.
+            self.rt().log("tab_reader_failed")
+            reader = som
+            found = reader.tabs(wid, pid, documents=False)
+        try:
+            target = tabs.resolve(found, title, ordinal)
+        except tabs.TabError as exc:
+            self.rt().log("tab_resolve", code=exc.code, matches=exc.matches, tabs=len(found))
+            raise ValueError("Ambiguous tab" if exc.code == "ambiguous_tab" else "Tab not found") from exc
+        row = next((w for w in self.visible() if w.get("window_id") == wid and w.get("pid") == pid), None)
+        if row is None or self.blocked(row):
+            raise ValueError("Focus changed")
+
+        def click(x, y):
+            self.point_guard(wid, pid, x, y, geometry)
             self.guard(epoch)
-            live = next((w for w in self.visible() if w.get("window_id") == wid and w.get("pid") == pid), None)
-            title = self.tab_title(str((live or {}).get("title", "")))
-            if re.search(r"(?<!\w)" + re.escape(want) + r"(?!\w)", title):
-                return True
-            try:
-                elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements or []
-            except (RuntimeError, OSError, ValueError, TimeoutError, AttributeError):
-                elements = []
-            for e in elements:
-                if e.role.casefold() == "tabitem" and self.tab_title(e.label) == want:
-                    attrs = getattr(e, "attributes", None) or {}
-                    if any(attrs.get(k) is True for k in ("selected", "is_selected", "SelectionItem.IsSelected")):
-                        return True
-            if time.monotonic() >= end:
-                return False
-            time.sleep(0.1)
+            if self.current() != (wid, pid):
+                raise ValueError("Focus changed")
+            self.point_guard(wid, pid, x, y, geometry)
+            self.mark(epoch)
+            self.physical_click(x, y, 1)
+
+        def same_window(_row):
+            if self.current() != (wid, pid):
+                raise ValueError("Focus changed")
+            return wid
+
+        try:
+            result = tabs.select_tab(
+                target.name, [row], reader, pinned=target, timeout=0.8,
+                guard=lambda: self.guard(epoch), mark=lambda: self.mark(epoch), activate=same_window,
+                click=click, title_says=self.title_names_tab, ready=self.tab_focus_ready,
+            )
+        except tabs.TabError as exc:
+            self.rt().log("tab_select", code=exc.code)
+            if exc.code in ("not_selected", "no_select_route"):
+                raise ValueError("Tab not confirmed") from exc
+            raise ValueError(str(exc)) from exc
+        self.rt().log("tab_select", method=result.method, document=result.in_document, verified=result.verified)
+        return wid
+
+    def physical_click(self, x, y, count):
+        try:
+            # No pid/window_id: x, y are true physical screen pixels (get_screen_size space).
+            r = self.b.call_tool(
+                "click",
+                {"x": int(x), "y": int(y), "scope": "desktop", "button": "left", "count": count},
+                timeout=10.0,
+            )
+        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+            raise ValueError("Input unavailable") from exc
+        if not isinstance(r, dict) or r.get("isError"):
+            raise ValueError("Input unavailable")  # never replay a click through another route
 
     def activate_window(self, row, epoch):
         wid, pid = int(row["window_id"]), int(row["pid"])
@@ -824,6 +893,9 @@ class NativeScreen(DesktopScreen):
         # Resolve a named control against the current tree before risk checks.
         # Never substitute a differently named button after a page change.
         if sys.platform == "win32" and self.native_size:
+            request = self.tab_target(op)
+            if request:
+                return self.align_named_tab(op, elements, x, y, request)
             x, y = self.align_named_button(op, elements, x, y)
         # Windows UIA tab rectangles overlap neighbouring tabs and their Close buttons.
         target = str(op.get("target", "")).casefold()
@@ -854,6 +926,23 @@ class NativeScreen(DesktopScreen):
         if self.hit(elements, x, y).role.casefold() != "tabitem":
             raise ValueError("Ambiguous target")
         return x, y
+
+    def align_named_tab(self, op, elements, x, y, request):
+        """Point a named-tab click at that tab anywhere in the strip (the model's x is often a tab or
+        two off on a thin strip), clear of its Close button. Unresolved names keep the point; the
+        click itself then refuses with the precise reason before any input."""
+        from . import windwalker_tabs as tabs
+
+        try:
+            target = tabs.resolve(tabs.som_tabs(elements, 0, 0), *request)
+        except tabs.TabError:
+            return x, y
+        point = tabs.safe_point(target)
+        if point is None:
+            return x, y
+        w, h = self.native_size
+        op["x"], op["y"] = round(point[0] * 1000 / w), round(point[1] * 1000 / h)
+        return self.native_point(op)
 
     # ----- Windows visual-first point clicks ---------------------------------
     def physical_click_ready(self) -> bool:
@@ -958,8 +1047,9 @@ class NativeScreen(DesktopScreen):
         """Physical point click from the frame the model saw. AX is optional: canvases, games, empty
         or lazy UIA trees all work. Protection comes from focus/geometry, not from an element match."""
         self.fresh()
-        if self.label_hidden(op):
-            raise ValueError("Target changed")
+        request = self.tab_target(op)
+        if not request and self.label_hidden(op):
+            raise ValueError("Target changed")  # a named tab is resolved by name, not by the hidden point
         seen_geometry = getattr(self, "_requested_geometry", None) or self.frame_geometry()
         self.recent_grab()
         wid, pid = self.current()
@@ -973,6 +1063,8 @@ class NativeScreen(DesktopScreen):
             element = self.hit(elements, x, y) if elements else None
         except ValueError:
             element = None  # overlapping or no element under the point: not a reason to refuse
+        if request:
+            return self.visual_tab_click(op, epoch, wid, pid, elements, seen_geometry, request)
         if element is not None and (
             (element.window_id and element.window_id != wid)
             or (element.pid and element.pid != pid)
@@ -986,18 +1078,7 @@ class NativeScreen(DesktopScreen):
             raise ValueError("Focus changed")
         self.point_guard(wid, pid, x, y, seen_geometry)  # last check, immediately before input
         self.mark(epoch)
-        try:
-            # No pid/window_id: x, y are true physical screen pixels (get_screen_size space).
-            r = self.b.call_tool(
-                "click",
-                {"x": int(x), "y": int(y), "scope": "desktop", "button": "left",
-                 "count": 2 if name == "double_click" else 1},
-                timeout=10.0,
-            )
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
-            raise ValueError("Input unavailable") from exc
-        if not isinstance(r, dict) or r.get("isError"):
-            raise ValueError("Input unavailable")  # never replay a click through another route
+        self.physical_click(x, y, 2 if name == "double_click" else 1)
         time.sleep(0.08)
         return self.current()[0]  # a click that raised a protected surface stops the batch
 
@@ -1084,3 +1165,33 @@ class NativeScreen(DesktopScreen):
         if getattr(self, "_translated", False) and op.get("action") == "key":
             return  # already validated against the portable key grammar before translation
         super().validate(op)
+
+
+class SomTabReader:
+    """Tab source from the driver's flat SOM snapshot (names + bounds, no hierarchy, rarely state).
+
+    ``select`` clicks the tab's own accessibility element when ``element_click`` (no pixel, so no
+    Close button); otherwise it returns False and the caller clicks a ``safe_point``.
+    """
+
+    def __init__(self, screen, cached=None, element_click=True):
+        self.screen, self.cached, self.element_click = screen, dict(cached or {}), element_click
+
+    def tabs(self, hwnd, pid, documents=False):
+        from .windwalker_tabs import som_tabs
+
+        if documents:
+            return []  # a flat snapshot cannot tell page tabs apart; everything counts as the strip
+        elements = self.cached.pop((hwnd, pid), None)
+        if elements is None:
+            elements = self.screen.b.capture(mode="som", pid=pid, window_id=hwnd).elements or []
+        return som_tabs(elements, hwnd, pid)
+
+    def select(self, tab):
+        if not self.element_click:
+            return False
+        r = self.screen.b.click(element=tab.index, click_count=1, delivery_mode="foreground")
+        if not getattr(r, "ok", False):
+            raise ValueError("Input unavailable")
+        return True
+

@@ -1,5 +1,8 @@
 # Model-facing refusal reasons: fixed strings only, never screen text.
+from .windwalker_tabs import TAB_HINTS, TAB_PRE_DISPATCH
+
 REFUSAL_HINTS = {
+    **TAB_HINTS,
     "Window unavailable": "The driver lost the window. Previous input may have landed; do not repeat it.",
     "Ambiguous window": "No unique window matched; ask which window.",
     "Invalid title": "Use a short visible window title.",
@@ -55,7 +58,7 @@ def refusal_reason(exc):
 
 # Lookup misses that the window code raises before any input. With no
 # mark() during the step they prove nothing reached the desktop.
-PRE_DISPATCH_REASONS = frozenset({"No window", "Ambiguous window"})
+PRE_DISPATCH_REASONS = frozenset({"No window", "Ambiguous window"}) | TAB_PRE_DISPATCH
 
 
 def refusal(reason, delivered=0, attempted=None):

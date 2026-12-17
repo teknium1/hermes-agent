@@ -1,0 +1,377 @@
+"""Semantic tab selection (display-free): strip vs document tabs, ambiguity, close buttons, verified state."""
+
+import os
+import sys
+import unittest
+from unittest import mock
+
+from apps.desktop.scripts import windwalker_tabs as tabs
+from apps.desktop.scripts.windwalker_tabs import Tab, TabError
+from tests.desktop.test_windwalker_native import OWNER, Fake, el, win
+
+
+def tab(name, *, key=None, strip="strip", doc=False, selected=False, hwnd=10, pid=100,
+        rect=(0, 0, 200, 30), blockers=()):
+    return Tab(name=name, key=key or f"{strip}/{name}", strip=strip, in_document=doc, selected=selected,
+               hwnd=hwnd, pid=pid, rect=rect, blockers=tuple(blockers))
+
+
+class Reader:
+    """Fake UIA reader: ``tree`` maps hwnd -> (strip tabs, document tabs); select flips state."""
+
+    def __init__(self, tree, select_ok=True, flip=True):
+        self.tree, self.select_ok, self.flip, self.calls = tree, select_ok, flip, []
+
+    def tabs(self, hwnd, pid, documents=False):
+        self.calls.append(("tabs", hwnd, documents))
+        strip, docs = self.tree.get(hwnd, ([], []))
+        return list(docs if documents else strip)
+
+    def select(self, t):
+        self.calls.append(("select", t.key))
+        if self.select_ok and self.flip:
+            for group in self.tree[t.hwnd]:
+                for i, other in enumerate(group):
+                    if other.strip == t.strip:
+                        group[i] = other._replace(selected=other.key == t.key)
+        return self.select_ok
+
+
+class Resolve(unittest.TestCase):
+    def test_strip_tab_beats_same_named_document_tab(self):
+        strip, page = tab("Travel"), tab("Travel", strip="page", doc=True)
+        self.assertEqual(tabs.resolve([page, strip], "travel"), strip)
+        self.assertEqual(tabs.resolve([page, strip], "travel", scope="document"), page)
+
+    def test_exact_beats_prefix_and_prefix_beats_word(self):
+        exact, prefix, word = tab("Travel"), tab("Travel - Booking"), tab("My Travel plans")
+        self.assertEqual(tabs.resolve([word, prefix, exact], "Travel"), exact)
+        self.assertEqual(tabs.resolve([word, prefix], "travel"), prefix)
+        self.assertEqual(tabs.resolve([word], "travel"), word)
+
+    def test_status_suffix_is_not_part_of_the_title(self):
+        t = tab("Travel - Memory usage - 24.5 MB")
+        self.assertEqual(tabs.resolve([t, tab("Travel plans")], "travel"), t)
+
+    def test_same_tier_duplicates_are_ambiguous_never_first(self):
+        with self.assertRaises(TabError) as ctx:
+            tabs.resolve([tab("Inbox", key="a"), tab("Inbox", key="b", hwnd=11)], "inbox")
+        self.assertEqual(str(ctx.exception), "Ambiguous window")
+        self.assertEqual(ctx.exception.code, "ambiguous_tab")
+
+    def test_fragments_and_short_words_do_not_match(self):
+        with self.assertRaisesRegex(TabError, "No window"):
+            tabs.resolve([tab("Travel")], "tra")
+        with self.assertRaisesRegex(TabError, "No window"):
+            tabs.resolve([tab("Travelogue")], "travel")
+
+    def test_disabled_tabs_are_not_targets(self):
+        with self.assertRaisesRegex(TabError, "No window"):
+            tabs.resolve([tab("Travel")._replace(enabled=False)], "travel")
+
+
+class SafePoint(unittest.TestCase):
+    def test_point_avoids_close_and_mute_buttons(self):
+        t = tab("Travel", rect=(100, 0, 300, 30), blockers=[(270, 5, 290, 25), (250, 5, 268, 25)])
+        x, y = tabs.safe_point(t)
+        self.assertTrue(100 <= x < 250 and 0 <= y < 30)
+        for left, top, right, bottom in t.blockers:
+            self.assertFalse(left - 4 <= x <= right + 4 and top <= y <= bottom)
+
+    def test_fully_covered_or_empty_tab_has_no_point(self):
+        self.assertIsNone(tabs.safe_point(tab("x", rect=(0, 0, 20, 20), blockers=[(0, 0, 20, 20)])))
+        self.assertIsNone(tabs.safe_point(tab("x", rect=(0, 0, 0, 0))))
+
+
+class SelectTab(unittest.TestCase):
+    def run_select(self, reader, title="travel", windows=None, **kw):
+        windows = windows or [dict(window_id=10, pid=100, title="Work")]
+        events = []
+        kw.setdefault("activate", lambda row: events.append(("activate", row["window_id"])) or row["window_id"])
+        result = tabs.select_tab(title, windows, reader, guard=lambda: events.append("guard"),
+                                 mark=lambda: events.append("mark"), timeout=0.2, **kw)
+        return result, events
+
+    def test_selects_strip_tab_through_pattern_and_verifies_state(self):
+        strip = [tab("Work", selected=True), tab("Travel")]
+        page = [tab("Travel", strip="page", doc=True)]
+        reader = Reader({10: (strip, page)})
+        result, events = self.run_select(reader, click=lambda *_: self.fail("clicked"))
+        self.assertEqual((result.hwnd, result.name, result.method, result.verified), (10, "Travel", "select", True))
+        self.assertEqual([c for c in reader.calls if c[0] == "select"], [("select", "strip/Travel")])
+        self.assertLess(events.index("mark"), len(events))
+
+    def test_document_tabs_are_read_only_when_no_strip_tab_matches(self):
+        reader = Reader({10: ([tab("Work", selected=True)], [tab("Billing", strip="page", doc=True)])})
+        result, _ = self.run_select(reader, title="billing")
+        self.assertTrue(result.in_document)
+        self.assertIn(("tabs", 10, True), reader.calls)
+        reader = Reader({10: ([tab("Travel")], [tab("Travel", strip="page", doc=True)])})
+        self.run_select(reader)
+        self.assertNotIn(("tabs", 10, True), reader.calls)  # strip hit: page content never walked
+
+    def test_already_selected_tab_is_not_reselected(self):
+        reader = Reader({10: ([tab("Travel", selected=True)], [])})
+        result, events = self.run_select(reader)
+        self.assertEqual(result.method, "already")
+        self.assertFalse(any(c[0] == "select" for c in reader.calls))
+        self.assertIn(("activate", 10), events)
+
+    def test_unchanged_state_fails_once_never_retries(self):
+        reader = Reader({10: ([tab("Work", selected=True), tab("Travel")], [])}, flip=False)
+        with self.assertRaises(TabError) as ctx:
+            self.run_select(reader)
+        self.assertEqual((str(ctx.exception), ctx.exception.code), ("Focus unavailable", "not_selected"))
+        self.assertEqual(sum(c[0] == "select" for c in reader.calls), 1)
+
+    def test_sibling_still_selected_is_not_success(self):
+        strip = [tab("Work", selected=True), tab("Travel")]
+        reader = Reader({10: (strip, [])}, flip=False)
+        reader.select = lambda t: strip.__setitem__(1, strip[1]._replace(selected=True)) or True
+        with self.assertRaisesRegex(TabError, "Focus unavailable"):
+            self.run_select(reader)
+
+    def test_unknown_state_uses_window_title_evidence(self):
+        strip = [tab("Travel", selected=None)]
+        reader = Reader({10: (strip, [])}, flip=False)
+        result, _ = self.run_select(reader, title_says=lambda hwnd, name: name == "Travel")
+        self.assertTrue(result.verified)
+        with self.assertRaisesRegex(TabError, "Focus unavailable"):
+            self.run_select(Reader({10: ([tab("Travel", selected=None)], [])}, flip=False),
+                            title_says=lambda hwnd, name: False)
+
+    def test_pattern_unavailable_clicks_clear_of_close_button(self):
+        strip = [tab("Work", selected=True), tab("Travel", rect=(200, 0, 400, 30), blockers=[(370, 5, 390, 25)])]
+        reader = Reader({10: (strip, [])}, select_ok=False)
+        clicks = []
+
+        def click(x, y):
+            clicks.append((x, y))
+            strip[:] = [strip[0]._replace(selected=False), strip[1]._replace(selected=True)]
+
+        result, _ = self.run_select(reader, click=click)
+        self.assertEqual(result.method, "click")
+        ((x, y),) = clicks
+        self.assertTrue(200 <= x < 366 and 0 <= y < 30)
+
+    def test_pattern_unavailable_without_click_route_refuses(self):
+        reader = Reader({10: ([tab("Travel")], [])}, select_ok=False)
+        with self.assertRaisesRegex(TabError, "Focus unavailable"):
+            self.run_select(reader)
+
+    def test_target_vanishing_after_activation_refuses_before_input(self):
+        reader = Reader({10: ([tab("Travel")], [])})
+
+        def activate(row):
+            reader.tree[10] = ([tab("Work", selected=True)], [])  # the tab closed meanwhile
+            return 10
+
+        with self.assertRaises(TabError) as ctx:
+            self.run_select(reader, activate=activate)
+        self.assertEqual(str(ctx.exception), "Target changed")
+        self.assertFalse(any(c[0] == "select" for c in reader.calls))
+
+    def test_stop_before_input_never_selects(self):
+        reader = Reader({10: ([tab("Travel")], [])})
+
+        def mark():
+            raise ValueError("Stopped")
+
+        with self.assertRaisesRegex(ValueError, "Stopped"):
+            tabs.select_tab("travel", [dict(window_id=10, pid=100)], reader, guard=lambda: None, mark=mark,
+                            activate=lambda row: 10, timeout=0.1)
+        self.assertFalse(any(c[0] == "select" for c in reader.calls))
+
+    def test_cross_window_duplicates_are_ambiguous(self):
+        reader = Reader({10: ([tab("Travel", hwnd=10)], []), 11: ([tab("Travel", hwnd=11, key="b")], [])})
+        with self.assertRaisesRegex(TabError, "Ambiguous window"):
+            self.run_select(reader, windows=[dict(window_id=10, pid=100), dict(window_id=11, pid=100)])
+        self.assertFalse(any(c[0] == "select" for c in reader.calls))
+
+
+class Platform(unittest.TestCase):
+    def test_uia_reader_is_absent_off_windows(self):
+        if sys.platform != "win32":
+            self.assertIsNone(tabs.uia_reader())
+
+
+@mock.patch.dict(os.environ, {"HUD_OWNER_PID": OWNER})
+class NativeIntegration(unittest.TestCase):
+    def native(self, reader, elements=()):
+        s = Fake([win(10, 100, "Work", "App", 1)], list(elements))
+        s.tab_reader = lambda: reader
+        return s
+
+    def test_focus_picks_strip_tab_when_page_has_same_named_tab(self):
+        # Driver SOM sees two indistinguishable "Travel" TabItems (strip + page content).
+        a, b = el(8, 10, 10, 80, 25, wid=0, pid=0), el(9, 10, 300, 80, 25, wid=0, pid=0)
+        a.role = b.role = "TabItem"
+        a.label = b.label = "Travel"
+        reader = Reader({10: ([tab("Work", selected=True), tab("Travel")], [tab("Travel", strip="p", doc=True)])})
+        s = self.native(reader, [a, b])
+        with mock.patch.object(sys, "platform", "win32"):
+            self.assertEqual(s.focus(dict(action="focus", text="Travel"), 0), 10)
+        self.assertEqual([c for c in reader.calls if c[0] == "select"], [("select", "strip/Travel")])
+        self.assertFalse(any(c[0] == "click" for c in s.calls))
+
+    def test_select_tab_api_by_title(self):
+        reader = Reader({10: ([tab("Work", selected=True), tab("Travel")], [])})
+        s = self.native(reader)
+        with mock.patch.object(sys, "platform", "win32"):
+            result = s.select_tab("Travel", 0)
+        self.assertEqual((result.hwnd, result.verified), (10, True))
+
+    def test_select_tab_refuses_hermes_and_protected_windows(self):
+        reader = Reader({10: ([tab("Travel")], [])})
+        s = Fake([win(10, int(OWNER), "Hermes", "Hermes", 1)])
+        s.tab_reader = lambda: reader
+        with mock.patch.object(sys, "platform", "win32"), self.assertRaisesRegex(ValueError, "No window"):
+            s.select_tab("Travel", 0)
+        self.assertEqual(reader.calls, [])
+
+    def test_no_reader_keeps_driver_tree_route(self):
+        t = el(8, 10, 10, 80, 25, wid=0, pid=0)
+        t.role, t.label = "TabItem", "Travel"
+        s = self.native(None, [t])
+        click = s.b.click
+        s.b.click = lambda **k: (s.wins[0].update(title="Travel - App"), click(**k))[1]
+        with mock.patch.object(sys, "platform", "win32"):
+            self.assertEqual(s.focus(dict(action="focus", text="Travel"), 0), 10)
+        self.assertIn(("click", 8, 1, "foreground"), s.calls)
+
+
+def strip_elements(*names, y=0, h=14, width=80, start=120):
+    """A browser-like strip: each TabItem with a child Close button at its right edge."""
+    out, x = [], start
+    for i, name in enumerate(names):
+        item = el(2 * i + 1, x, y, width, h, wid=0, pid=0)
+        item.role, item.label = "TabItem", name
+        close = el(2 * i + 2, x + width - 18, y + 2, 14, h - 4, wid=0, pid=0)
+        close.role, close.label = "Button", "Close"
+        out += [item, close]
+        x += width
+    return out
+
+
+@mock.patch.dict(os.environ, {"HUD_OWNER_PID": OWNER})
+class VisualTabClick(unittest.TestCase):
+    """The real trace: target 'Twitter tab' at x390 y14 lands on a neighbour; then x235."""
+
+    def setUp(self):
+        from apps.desktop.scripts import windwalker_native as native
+        from apps.desktop.scripts import windwalker_win32 as api
+        from tests.desktop.test_windwalker_visual_click import RECT, owner
+
+        self.apps = [win(10, 100, "Google - Browser", z=5)]
+        for p in (mock.patch.object(native, "sys", mock.Mock(platform="win32")),
+                  mock.patch.object(api, "point_owner", side_effect=lambda x, y: owner()),
+                  mock.patch.object(api, "window_geometry", side_effect=lambda wid: (100, RECT))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def seeded(self, elements, retitle=None, reader=None):
+        from tests.desktop.test_windwalker_visual_click import WinFake
+
+        s = WinFake(self.apps, elements)
+        s.tab_reader = lambda: reader
+        s.seed()
+        if retitle:
+            tool = s.b.call_tool
+
+            def call_tool(name, args, timeout=0):
+                out = tool(name, args, timeout)
+                if name == "click":
+                    s.wins[0]["title"] = retitle
+                return out
+
+            s.b.call_tool = call_tool
+        return s
+
+    @staticmethod
+    def click(target, x=390, y=14):
+        return {"action": "click", "x": x, "y": y, "target": target}
+
+    def test_named_tab_is_clicked_by_name_not_by_the_neighbouring_point(self):
+        # Tabs: Docs 120-200, Twitter 200-280 (close 262-276), Google 280-360, Mail 360-440.
+        s = self.seeded(strip_elements("Docs", "Twitter", "Google", "Mail"), retitle="Twitter - Browser")
+        s.act(self.click("Twitter tab"), 0)
+        (point,) = s.points()
+        self.assertTrue(200 <= point[1] < 258, point)  # inside Twitter, left of its Close button
+        self.assertEqual(point[2], 7)
+        self.assertFalse([c for c in s.calls if c[0] == "click"])  # one route only
+
+    def test_duplicate_names_refuse_with_an_ordinal_resolution(self):
+        s = self.seeded(strip_elements("Twitter", "Mail", "Twitter"))
+        with self.assertRaisesRegex(ValueError, "^Ambiguous tab$"):
+            s.act(self.click("Twitter tab"), 0)
+        self.assertFalse(s.points())
+        s = self.seeded(strip_elements("Twitter", "Mail", "Twitter"), retitle="Twitter - Browser")
+        s.act(self.click("second Twitter tab"), 0)
+        (point,) = s.points()
+        self.assertTrue(280 <= point[1] < 360, point)
+
+    def test_unknown_name_never_clicks_the_tab_under_the_point(self):
+        s = self.seeded(strip_elements("Docs", "Twitter", "Google", "Mail"))
+        with self.assertRaisesRegex(ValueError, "^Tab not found$"):
+            s.act(self.click("Reddit tab"), 0)
+        self.assertFalse(s.points())
+
+    def test_click_without_selection_evidence_is_reported_once_not_retried(self):
+        s = self.seeded(strip_elements("Docs", "Twitter", "Google"))
+        with self.assertRaisesRegex(ValueError, "^Tab not confirmed$"):
+            s.act(self.click("Twitter tab"), 0)
+        self.assertEqual(len(s.points()), 1)
+
+    def test_uia_selection_needs_no_pixel_and_verifies_state(self):
+        reader = Reader({10: ([tab("Docs", selected=True), tab("Twitter"),
+                               tab("Twitter", strip="page", doc=True)], [])})
+        s = self.seeded(strip_elements("Docs", "Twitter"), reader=reader)
+        s.act(self.click("Twitter tab"), 0)
+        self.assertFalse(s.points())
+        self.assertEqual([c for c in reader.calls if c[0] == "select"], [("select", "strip/Twitter")])
+
+    def test_uia_failure_falls_back_to_the_snapshot(self):
+        reader = Reader({})
+        reader.tabs = mock.Mock(side_effect=OSError("COM unavailable"))
+        s = self.seeded(strip_elements("Docs", "Twitter", "Google", "Mail"), retitle="Twitter - Browser", reader=reader)
+        s.act(self.click("Twitter tab"), 0)
+        (point,) = s.points()
+        self.assertTrue(200 <= point[1] < 258, point)
+
+    def test_close_and_relative_tab_targets_keep_the_point_route(self):
+        s = self.seeded([])
+        s.act(self.click("next tab", 500, 500), 0)
+        s.seed()
+        s.act(self.click("Close tab", 500, 500), 0)
+        self.assertEqual([p[1:3] for p in s.points()], [(500, 250), (500, 250)])
+
+    def test_risk_context_describes_the_named_tab(self):
+        s = self.seeded(strip_elements("Docs", "Twitter", "Google", "Mail"))
+        op = self.click("Twitter tab")
+        x, y = s.align_tab(op, s.elements, *s.native_point(op))
+        self.assertTrue(200 <= x < 258 and y == 7, (x, y))
+
+
+class WorkerReasons(unittest.TestCase):
+    def test_tab_refusals_reach_the_model_with_fixed_hints(self):
+        from apps.desktop.scripts.windwalker import PRE_DISPATCH_REASONS, REFUSAL_HINTS, refusal_reason
+
+        for reason in ("Ambiguous tab", "Tab not found", "Tab not confirmed"):
+            self.assertEqual(refusal_reason(ValueError(reason)), reason)
+            self.assertIn(reason, REFUSAL_HINTS)
+        self.assertLessEqual({"Ambiguous tab", "Tab not found"}, PRE_DISPATCH_REASONS)
+        self.assertNotIn("Tab not confirmed", PRE_DISPATCH_REASONS)  # a click was sent
+
+
+class Requests(unittest.TestCase):
+    def test_tab_request_parsing(self):
+        self.assertEqual(tabs.tab_request("Twitter tab"), ("twitter", 0))
+        self.assertEqual(tabs.tab_request("switch to the Inbox tab"), ("inbox", 0))
+        self.assertEqual(tabs.tab_request("second Inbox tab"), ("inbox", 2))
+        self.assertEqual(tabs.tab_request("Inbox tab 3"), ("inbox", 3))
+        for generic in ("next tab", "Close tab", "new tab", "tab", "third tab", "Search box"):
+            self.assertIsNone(tabs.tab_request(generic), generic)
+
+
+if __name__ == "__main__":
+    unittest.main()
