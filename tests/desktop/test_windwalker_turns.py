@@ -320,6 +320,150 @@ class Receive(Base):
         self.assertNotIn(("action", "here"), self.events)
 
 
+
+def label(text):
+    return {**LABEL, "text": text}
+
+
+class Followups(Base):
+    """Multi-batch autonomy: follow-ups continue one spoken request."""
+
+    def setUp(self):
+        super().setUp()
+        self.s.show_label = lambda op: None
+
+    async def test_followup_needs_no_extra_speech(self):
+        self.speak()
+        first = await self.s.execute(call("a", [label("one")]))
+        self.assertEqual(first["delivered"], 1)
+        self.assertEqual(first["followups_left"], W.FOLLOWUP_BATCHES)
+        self.assertIn("send ONLY the next steps", first["note"])
+        second = await self.s.execute(call("b", [label("two")]))
+        self.assertEqual(second["delivered"], 1)
+        self.assertEqual(second["batch"], 2)
+        self.assertEqual(len(self.s.authorized), 2)
+
+    async def test_followup_not_bound_to_eight_second_speech_gate(self):
+        self.speak()
+        await self.s.execute(call("a", [label("one")]))
+        self.s.heard_at -= 30  # speech long gone; chain is still live
+        self.assertEqual((await self.s.execute(call("b", [label("two")])))["delivered"], 1)
+
+    async def test_first_batch_still_needs_fresh_speech(self):
+        self.speak()
+        self.s.heard_at -= 9
+        self.assertIn("Expired", (await self.s.execute(call("a", [LABEL])))["error"])
+
+    async def test_followup_window_expires(self):
+        self.speak()
+        await self.s.execute(call("a", [label("one")]))
+        self.s.chain["at"] -= W.FOLLOWUP_WINDOW + 1
+        r = await self.s.execute(call("b", [label("two")]))
+        self.assertEqual(r["delivered"], 0)
+        self.assertIn("Follow-up expired", r["error"])
+        self.assertIn("Do not retry", r["error"])
+        self.assertTrue(r["hint"])
+
+    async def test_followup_batches_bounded(self):
+        self.speak()
+        results = [
+            await self.s.execute(call(f"c{i}", [label(f"t{i}")]))
+            for i in range(W.FOLLOWUP_BATCHES + 2)
+        ]
+        delivered = [r["delivered"] for r in results]
+        self.assertEqual(delivered, [1] * (W.FOLLOWUP_BATCHES + 1) + [0])
+        self.assertIn("end your turn", results[-2]["note"])
+        self.assertEqual(results[-2]["followups_left"], 0)
+        self.assertIn("Follow-up limit", results[-1]["error"])
+
+    async def test_repeated_batch_is_not_progress(self):
+        self.speak()
+        await self.s.execute(call("a", [label("one")]))
+        await self.s.execute(call("b", [label("two")]))
+        r = await self.s.execute(call("c", [label("one")]))
+        self.assertEqual(r["delivered"], 0)
+        self.assertIn("Already done", r["error"])
+
+    async def test_resent_prefix_is_trimmed(self):
+        self.speak()
+        await self.s.execute(call("a", [label("one")]))
+        r = await self.s.execute(call("b", [label("one"), label("two")]))
+        self.assertEqual(r["delivered"], 1)
+        self.assertEqual(self.s.authorized[-1][0], [label("two")])
+
+    async def test_cancellation_ends_chain(self):
+        self.speak()
+        await self.s.execute(call("a", [label("one")]))
+        self.s.ws = FakeWS([{"toolCallCancellation": {"ids": ["zz"]}}])
+        await self.s.receive()
+        r = await self.s.execute(call("b", [label("two")]))
+        self.assertEqual(r["delivered"], 0)
+        self.assertIn("Replay blocked", r["error"])
+
+    async def test_refusal_ends_chain(self):
+        self.speak()
+        await self.s.execute(call("a", [label("one")]))
+        self.s.deny = True
+        self.assertIn("error", await self.s.execute(call("b", [label("two")])))
+        self.s.deny = False
+        r = await self.s.execute(call("c", [label("three")]))
+        self.assertIn("Replay blocked", r["error"])
+
+    async def test_new_speech_starts_a_new_chain(self):
+        self.speak()
+        for i in range(W.FOLLOWUP_BATCHES + 1):
+            await self.s.execute(call(f"c{i}", [label(f"t{i}")]))
+        self.s.turn_open = False
+        self.s.last_chunk -= 5
+        self.speak("now another one")
+        r = await self.s.execute(call("n", [label("fresh")]))
+        self.assertEqual((r["delivered"], r["batch"]), (1, 1))
+
+    async def test_stale_queued_call_never_runs(self):
+        self.speak()
+        stale = {**call("s", [label("one")]), "_epoch": self.s.epoch - 1}
+        await self.s.handle_call(stale)
+        [resp] = self.responses()
+        self.assertEqual(resp["response"]["delivered"], 0)
+        self.assertIn("Turn changed", resp["response"]["error"])
+        self.assertEqual(self.s.authorized, [])
+
+    async def test_resent_queued_or_cancelled_id_not_requeued(self):
+        self.speak()
+        self.s.cancelled.add("x")
+        self.s.ws = FakeWS(
+            [
+                {"toolCall": {"functionCalls": [call("q", [label("one")])]}},
+                {"toolCall": {"functionCalls": [call("q", [label("one")]), call("x", [LABEL])]}},
+            ]
+        )
+        await self.s.receive()
+        self.assertEqual(self.s.queue.qsize(), 1)
+
+    async def test_observes_after_input_only(self):
+        self.speak()
+        seen = []
+
+        async def observe(epoch):
+            seen.append(epoch)
+            self.assertFalse(self.s.lock.locked())
+            return True
+
+        self.s.observe_after_action = observe
+        r = await self.s.execute(call("a", [label("one")]))
+        self.assertEqual(seen, [])  # annotations are not input
+        self.assertNotIn("fresh_frame", r)
+
+        async def step(op, epoch):
+            pass
+
+        self.s.validate = lambda op: None
+        self.s.step = step
+        r = await self.s.execute(call("b", [{"action": "key", "key": "tab"}]))
+        self.assertEqual((r["delivered"], r["fresh_frame"]), (1, True))
+        self.assertEqual(seen, [self.s.epoch])
+
+
 class Close(Base):
     async def test_parent_lost_during_playback_cannot_preempt_close(self):
         def broken(kind, text):

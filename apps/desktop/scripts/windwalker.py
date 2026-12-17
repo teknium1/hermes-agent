@@ -391,6 +391,21 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
     }
 
 
+# Follow-up batches let the model finish a multi-step request after observing
+# each result, without the user repeating themselves. Bounded so a confused
+# model cannot loop: extra batches per spoken turn, total steps per turn, and
+# the longest pause between a delivered batch and its follow-up.
+FOLLOWUP_BATCHES = 4
+TURN_STEPS = 24
+FOLLOWUP_WINDOW = 20.0
+FOLLOWUP_HINTS = {
+    "Replay blocked": "This call repeats finished or cancelled work. End this turn and wait for new speech.",
+    "Already done": "Those steps were already delivered. Send only new steps, or end your turn.",
+    "Follow-up limit": "Too many follow-up batches for one request. End your turn and tell the user what is left.",
+    "Follow-up expired": "Too long since the last step. End your turn and wait for new speech.",
+}
+
+
 class Session(DesktopScreen):
     # Bound by live_transport.stream before starting this socket's tasks.
     ws: websockets.ClientConnection
@@ -674,18 +689,30 @@ class Session(DesktopScreen):
                 self.queue.task_done()
 
     async def handle_call(self, call):
-        if call["id"] in self.answered:
+        cid = call["id"]
+        getattr(self, "queued", set()).discard(cid)
+        if cid in self.answered:
+            return
+        if cid in self.cancelled:
+            # Gemini forgets cancelled ids; answering one would confuse it.
+            log("cancelled_skip")
             return
         if call.get("_epoch", self.epoch) != self.epoch:
-            await self.respond(call, {"error": "Turn changed. Do not retry."})
-            return
-        if call["id"] in self.cancelled:
-            log("cancelled_skip")
+            # Queued before an interruption, cancellation or pause: never replay.
+            log("stale_call")
+            await self.respond(
+                call,
+                {
+                    "delivered": 0,
+                    "error": "Turn changed before this call ran; nothing was done. Do not retry.",
+                    "hint": "Wait for the user's next instruction.",
+                },
+            )
             return
         try:
             result = await self.execute(call)
         except a.CancelledError:
-            self.answered.add(call["id"])
+            self.answered.add(cid)
             raise
         if result is not None:
             await self.respond(call, result)
@@ -720,6 +747,17 @@ class Session(DesktopScreen):
             raise ValueError("Timed out")
 
     def requested_steps(self, call):
+        """Steps to run for *call*; [] when malformed or a replay.
+
+        The first batch of a spoken turn is authorized by that speech. Later
+        batches in the same turn (epoch) are follow-ups: the model observed the
+        result of its previous batch and continues the same request. They need
+        no extra speech, but are bounded (FOLLOWUP_BATCHES, TURN_STEPS,
+        FOLLOWUP_WINDOW) and may not repeat a delivered batch. Any interruption,
+        cancellation, pause or refusal changes the epoch or closes the chain.
+        The reason for an empty result is left in ``self.blocked``.
+        """
+        self.blocked = None
         args = call.get("args")
         steps = args.get("steps") if isinstance(args, dict) else None
         if (
@@ -728,57 +766,94 @@ class Session(DesktopScreen):
             or not all(isinstance(op, dict) for op in steps)
         ):
             log("malformed_call")
+            self.blocked = "Invalid step"
             return []
         steps = [canonical_step(op) for op in steps]
-        # Descriptive metadata must not defeat replay protection.
-        # Gemini can issue a partial batch while speech is still arriving.
-        # A continuation needs more transcribed speech, not just another call.
-        if self.used:
-            if not self.sent or self.heard_at < self.last_call + 0.2:
-                log("duplicate_blocked")
-                return []
-            for k in range(min(len(self.sent), len(steps)), 0, -1):
-                if self.sent[-k:] == [action_identity(op) for op in steps[:k]]:
-                    steps = steps[k:]
-                    break
-            if not steps or any(
+        if not self.used:
+            return steps
+        chain = getattr(self, "chain", None)
+        if not self.sent or not chain or chain["epoch"] != self.epoch:
+            log("duplicate_blocked")
+            self.blocked = "Replay blocked"
+            return []
+        # Descriptive metadata must not defeat replay protection. A model that
+        # resends the tail of the delivered batch gets only the new steps.
+        for k in range(min(len(self.sent), len(steps)), 0, -1):
+            if self.sent[-k:] == [action_identity(op) for op in steps[:k]]:
+                steps = steps[k:]
+                break
+        fp = json.dumps([action_identity(op) for op in steps], sort_keys=True)
+        if (
+            not steps
+            or fp in chain["fps"]
+            or any(
                 action_identity(op) in self.sent
                 for op in steps
-                if op.get("action") in ("type", "click", "double_click")
-                or op.get("key") in ("ctrl+v", "return", "ctrl+z")
-            ):
-                log("duplicate_blocked")
-                return []
-            log("continuation")
+                if op.get("action") == "type"
+                or op.get("key") in ("ctrl+v", "ctrl+z")
+            )
+        ):
+            # Same edit again is a replay loop, not progress.
+            log("duplicate_blocked")
+            self.blocked = "Already done"
+            return []
+        if chain["batches"] > FOLLOWUP_BATCHES:
+            log("followup_limit")
+            self.blocked = "Follow-up limit"
+            return []
+        if time.monotonic() - chain["at"] > FOLLOWUP_WINDOW:
+            log("followup_stale")
+            self.blocked = "Follow-up expired"
+            return []
+        log("continuation", batch=chain["batches"])
         return steps
 
     async def execute(self, call):
         if self.paused or self.stop.is_set():
-            return {"error": "Paused. Do not retry."}
+            return {"delivered": 0, "error": "Paused. Do not retry."}
         epoch = self.epoch
+        followup = self.used
         steps = self.requested_steps(call)
         if not steps:
-            if self.used:
-                # A schema correction invites an endless retry after a completed
-                # turn. Acknowledge the no-op without claiming delivery.
-                return {"executed": 0, "error": "Replay blocked. End this turn and wait for new speech. Do not retry."}
-            return refusal("Invalid step")
+            reason = getattr(self, "blocked", None) or "Invalid step"
+            if reason == "Invalid step" and not followup:
+                return refusal(reason)
+            # A schema correction after delivery invites an endless retry:
+            # acknowledge the no-op without claiming delivery.
+            return {
+                "delivered": 0,
+                "error": f"{reason}. Nothing was done. Do not retry.",
+                "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
+            }
+        chain = getattr(self, "chain", None) if followup else None
         self.last_call = time.monotonic()
         log(
             "proposal",
             actions=[str(op.get("action"))[:20] for op in steps],
             delay=round(time.monotonic() - self.heard_at, 3),
+            followup=followup,
         )
         n = 0
         try:
+            # Speech authorizes the first batch only while fresh; a follow-up
+            # is authorized by the live chain checked in requested_steps().
+            fresh = followup or 0 < time.monotonic() - self.heard_at < 8
+            budget = (
+                TURN_STEPS - len(self.sent)
+                if followup
+                else min(12, TURN_STEPS - len(self.sent))
+            )
             if not (
                 not self.paused
                 and self.turn_text.strip()
-                and 0 < time.monotonic() - self.heard_at < 8
-                and 1 <= len(steps) <= 12 - len(self.sent)
+                and fresh
+                and 1 <= len(steps) <= min(12, budget)
             ):
                 raise ValueError("Expired or invalid speech turn")
             self.used = True
+            if chain is None:
+                chain = self.chain = {"epoch": epoch, "batches": 0, "fps": [], "at": 0.0}
+            chain["batches"] += 1
             for op in steps:
                 self.validate(op)
             annotations = [op for op in steps if op["action"] in ("label", "clear")]
@@ -787,6 +862,7 @@ class Session(DesktopScreen):
             if conflicting_history(steps):
                 log("conflicting_batch_blocked")
                 emit("action", "Mixed edits and undo blocked · repeat one request")
+                self.chain = None
                 return refusal("Mixed edits and undo")
             fp = json.dumps(
                 [action_identity(op) for op in steps],
@@ -798,6 +874,7 @@ class Session(DesktopScreen):
                 and time.monotonic() - self.last_batch[1] < 10
             ):
                 raise ValueError("Replayed batch")
+            chain["fps"].append(fp)
             self.guard(epoch)
             observed = self.active
             await self.authorize(steps, epoch)
@@ -836,9 +913,32 @@ class Session(DesktopScreen):
                     self.sent.append(action_identity(requested))
                     emit("action", op.get("key") or op.get("text") or op["action"])
                     await a.sleep(0.12)
+            observed_frame = None
+            observe = getattr(self, "observe_after_action", None)
+            if not annotations and callable(observe):
+                # Outside self.lock: the frame scheduler may need it. The model
+                # should judge its next step from the screen after this input.
+                observed_frame = bool(await observe(epoch))
+                self.guard(epoch)
+            chain["at"] = time.monotonic()
+            followups = max(0, FOLLOWUP_BATCHES + 1 - chain["batches"])
+            steps_left = max(0, TURN_STEPS - len(self.sent))
+            more = followups > 0 and steps_left > 0
             return {
                 "delivered": n,
-                "note": "Do not repeat completed steps. If the same speech continued with more instructions, send ONLY the remaining steps. Otherwise wait.",
+                "steps": [str(op.get("action")) for op in steps],
+                "batch": chain["batches"],
+                "followups_left": followups if steps_left else 0,
+                "steps_left": steps_left if followups else 0,
+                **({} if observed_frame is None else {"fresh_frame": observed_frame}),
+                "note": (
+                    "Done. Look at the new screen. If the user's request needs more steps, "
+                    "send ONLY the next steps now; never repeat completed steps. "
+                    "If the request is finished, end your turn."
+                    if more
+                    else "Done. Step budget for this request is used: end your turn, "
+                    "tell the user what is left, and wait for new speech."
+                ),
             }
         except (
             ValueError,
@@ -852,6 +952,8 @@ class Session(DesktopScreen):
         ) as e:
             reason = refusal_reason(e)
             log("refused", reason=reason, delivered=n)
+            # A refused batch ends the chain: no follow-up may build on it.
+            self.chain = None
             self.checkpoint.actions(steps[n:], 0, refused=reason)
             emit("action", f"Action blocked · {reason}")
             return refusal(reason, n)
@@ -899,6 +1001,9 @@ class Session(DesktopScreen):
                 )
                 self.intent_reset()
                 self.epoch += 1
+                # Cancelled work ends the follow-up chain: later calls in this
+                # turn would build on steps the model no longer expects.
+                self.chain = None
                 log("tool_cancel")
             if sc.get("interrupted"):
                 log("interrupted")
@@ -920,12 +1025,21 @@ class Session(DesktopScreen):
                 if not isinstance(call, dict) or not isinstance(call.get("id"), str):
                     log("malformed_call")
                     continue
-                if call["id"] in self.answered:
+                queued = getattr(self, "queued", None)
+                if queued is None:
+                    queued = self.queued = set()
+                if call["id"] in self.answered or call["id"] in queued:
+                    # A resumed stream may resend a call already handled or
+                    # still waiting: running it twice would replay input.
                     log("replayed_id")
+                    continue
+                if call["id"] in self.cancelled:
+                    log("cancelled_skip")
                     continue
                 if self.paused or self.stop.is_set() or getattr(self, "held", False):
                     await self.respond(call, {"error": "Paused. Do not retry."})
                 else:
+                    queued.add(call["id"])
                     self.queue.put_nowait({**call, "_epoch": self.epoch})
             if self.paused:
                 continue
