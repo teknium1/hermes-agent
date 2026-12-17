@@ -940,6 +940,11 @@ class NativeScreen(DesktopScreen):
             hits = candidates(strip, title)
             if hits and norm(hits[0].name) == title:
                 return title, 0
+            # Live often drops the spoken ordinal from the click label. Prefer a
+            # literal title (e.g. First Aid) above, then resolve among exact twins.
+            named = tab_request(title + " tab")
+            if named and named[1] and any(norm(t.name) == named[0] for t in strip):
+                return named
             if len(hits) == 1 and len(title.split()) >= 2 and re.search(r"\b(?:tab|instead)\b", spoken):
                 return norm(hits[0].name), 0
         return model

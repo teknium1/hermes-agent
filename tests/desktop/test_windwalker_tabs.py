@@ -546,6 +546,17 @@ class VisualTabClick(unittest.TestCase):
             self.assertFalse([c for c in s.calls if c[0] == "click"])
             self.assertFalse(s.points())
 
+    def test_spoken_duplicate_position_survives_a_model_target_without_it(self):
+        s = self.seeded(strip_elements("Docs", "Maple Street Budget - Audio playing",
+                                       "Maple Street Budget", "Maple Street Budget"))
+        for position, ordinal in (("second", 2), ("last", -1), ("fourth", 4)):
+            s.turn_text = f"Go to the {position} Maple Street budget tab. Set the project name to Blue Orchard."
+            for target in ("Maple Street Budget tab", "first Maple Street Budget tab"):
+                self.assertEqual(s.tab_target(self.click(target, x=390)), ("maple street budget", ordinal))
+        self.assertIsNone(s.tab_target(self.click("button", x=320, y=650)))
+        s.sent = [{"action": "click"}]
+        self.assertEqual(s.tab_target(self.click("Maple Street Budget tab")), ("maple street budget", 0))
+
     def test_spoken_switch_overrides_near_match_only_on_strip(self):
         for words in ("Actually, no. Go to the Maple Street Budget tab instead.",
                       "Switch to the Maple Street Budget.",
