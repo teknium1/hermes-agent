@@ -56,7 +56,13 @@ export class PlaybackReference {
     if (power < 1e-7) {
       return false
     }
+    // Searching 7680 delays with 128 points finds a chance match for most
+    // independent voiced frames (measured 28-65% on real TTS double talk), and
+    // a match zeroes the user's words. Echo comes back on a stable delay, so a
+    // match must either be near-exact or repeat the previous frame's delay.
     const h = this.history
+    let best = 0,
+      bestLag = -1
     for (let offset = h.length - mic.length; offset >= 0; offset--) {
       let cross = 0,
         energy = 0
@@ -65,10 +71,17 @@ export class PlaybackReference {
         cross += x * mic[i]!
         energy += x * x
       }
-      if (energy > 0.00001 && cross * cross > 0.32 * power * energy) {
-        return true
+      if (energy > 0.00001) {
+        const score = (cross * cross) / (power * energy)
+        if (score > best) {
+          best = score
+          bestLag = h.length - offset
+        }
       }
     }
-    return false
+    const steady = this.lag > 0 && Math.abs(bestLag - this.lag) <= 8
+    this.lag = best > 0.32 ? bestLag : 0
+    return best > 0.85 || (steady && best > 0.5)
   }
+  private lag = 0
 }
