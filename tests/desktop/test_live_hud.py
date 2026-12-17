@@ -180,6 +180,9 @@ class TestDesktopApproval(unittest.IsolatedAsyncioTestCase):
             {"action": "key", "key": "return"},
         ]
         self.assertIsNone(approval_summary(steps, "Paste that into search and run it"))
+        from apps.desktop.scripts.windwalker_intent import default_button_risk
+        self.assertFalse(default_button_risk("Shortcut to https://example.com/sign-in"))
+        self.assertTrue(default_button_risk("Sign in to https://example.com"))
         self.assertIsNone(approval_summary([click], "click there"))
         self.assertIsNone(approval_summary([click], "View the listing. Don't buy anything."))
         self.assertIsNotNone(approval_summary([{**click, "target": "Buy now"}], "View the listing. Don't buy anything."))

@@ -49,6 +49,13 @@ def risk_reason(text):
     return next((reason for reason, pattern in _PATTERNS if pattern.search(text)), None)
 
 
+def default_button_risk(label):
+    # When the driver cannot identify focus, URLs in unrelated toolbar items
+    # are not the default action. Keep visible sign-in and permission labels.
+    visible = re.sub(r"https?://\S+", "", label, flags=re.IGNORECASE)
+    return control_risk(visible) in ("Account sign-in", "Grant access")
+
+
 def control_risk(label):
     if label.strip().casefold() in {
         "delete",

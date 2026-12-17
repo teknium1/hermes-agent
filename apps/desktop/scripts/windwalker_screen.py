@@ -352,14 +352,14 @@ class DesktopScreen:
         ):
             # TryCUA reports no keyboard focus, so Return/Space could fire an unseen default
             # button. Sign-in and access-grant buttons in the window always need approval.
-            from .windwalker_intent import control_risk
+            from .windwalker_intent import default_button_risk
 
             labels = [
                 e.label[:160]
                 for e in elements
                 if e.label
                 and "button" in e.role.casefold()
-                and control_risk(e.label) in ("Account sign-in", "Grant access")
+                and default_button_risk(e.label)
             ]
         return ((wid, pid), title or "", " ".join(labels[:6]))
 
