@@ -522,6 +522,7 @@ class Session(SpeechSettle, DesktopScreen):
         self.attempted = []
         self.dispatching = None
         self.no_action_epoch = None
+        self.answered_audio_epoch = None
         self.last_call = 0.0
         self.used = True
         self.duplex = DuplexAudio(emit)
@@ -1233,7 +1234,8 @@ class Session(SpeechSettle, DesktopScreen):
         shared = getattr(self, "_shared_jpeg", None)
         return {"delivered": 0, "read_only": True, "duplicate": repeated, "frame": self.frame,
                 "fresh_frame": bool(shared and shared[:2] == (epoch, self.frame)),
-                "note": "Read-only request. No input sent. Answer from the screen now; do not retry prior edits."}
+                "note": "Read-only request. No input sent. Answer from the screen now; do not retry prior edits. "
+                        "Report the visible state, not a guessed cause. Do not claim a click was attempted."}
 
     async def execute(self, call):
         if self.paused or self.stop.is_set():
@@ -1631,7 +1633,8 @@ class Session(SpeechSettle, DesktopScreen):
                     ):
                         continue
                     self.duplex.play(data)
-                    self.spoke_epoch = self.epoch
+                    self.spoke_epoch = self.answered_audio_epoch = self.epoch
+                    self.no_action_epoch = None
                     log("playback")
             if sc.get("turnComplete"):
                 log("complete")
@@ -1645,7 +1648,8 @@ class Session(SpeechSettle, DesktopScreen):
                     not self.used
                     and self.queue.empty()
                     and not self.paused
-                    and not SPEAK
+                    and self.turn_text.strip()
+                    and self.answered_audio_epoch != self.epoch
                 ):
                     self.no_action_epoch = self.epoch
 
