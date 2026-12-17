@@ -42,7 +42,14 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         s.heard_at = time.monotonic() - 0.5
 
     async def test_same_click_after_new_speech_is_delivered(self):
-        s = Clicker()
+        from apps.desktop.scripts.windwalker_tabs import SelectedTabWindow
+
+        class Verified(Clicker):
+            async def step(self, op, epoch):
+                await super().step(op, epoch)
+                return SelectedTabWindow(10)
+
+        s = Verified()
         self.speak(s, "switch to the Twitter tab")
         r1 = await s.execute(call("a", [click(390, 14)]))
         self.assertEqual(r1["delivered"], 1)

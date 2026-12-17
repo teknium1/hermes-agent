@@ -20,6 +20,7 @@ from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
 from .windwalker_tabs import SelectedTabWindow
 from .windwalker_feedback import (
+    add_tab_evidence, partial_tab_evidence,
     NO_EFFECT_NOTE, PRE_DISPATCH_REASONS, REFUSAL_HINTS, batch_outcome, failure_status, refusal, refusal_reason,
 )
 from .windwalker_speech import SPEECH_CONTINUED, SPEECH_HOLD_CAP, SPEECH_QUIET, SpeechSettle
@@ -1088,6 +1089,8 @@ class Session(SpeechSettle, DesktopScreen):
         observed_frame = None
         evidence_steps, evidence_before = steps, before[0]
         # New input supersedes an older unobserved batch's comparison.
+        if n:
+            chain.pop("pending_tabs", None)
         pending = None if n else chain.get("unobserved")
         chain.pop("unobserved", None)
         if pending:
@@ -1163,7 +1166,14 @@ class Session(SpeechSettle, DesktopScreen):
         before = (self.recent[-1] if self.recent else None, self.active)
         # An in-flight capture newer than the last sent frame is sufficient.
         self.acted_at = max(getattr(self, "acted_at", 0.0), getattr(self, "_sent_capture_at", 0.0))
-        return await self.batch_result(epoch, False, chain, 0, [], before)
+        tabs = chain.get("pending_tabs") if chain.get("unobserved") else None
+        receipt = await self.batch_result(epoch, False, chain, 0, [], before)
+        if tabs:
+            receipt["prior_verified_tab_steps"] = tabs
+            if receipt["outcome"] == "no_visible_effect":
+                receipt["outcome"] = "unverified"
+            receipt["note"] = "Prior listed tab switches confirmed. Do not repeat them. Check any other effects separately."
+        return receipt
 
     def validate_batch(self, steps):
         for op in steps:
@@ -1270,7 +1280,7 @@ class Session(SpeechSettle, DesktopScreen):
                 "error": "Incomplete spoken instruction. Nothing was done.",
                 "hint": "Wait for the user to finish the request. Do not guess the rest.",
             }
-        chain = getattr(self, "chain", None) if followup else None
+        chain: dict | None = getattr(self, "chain", None) if followup else None
         self.last_call = time.monotonic()
         log(
             "proposal",
@@ -1279,6 +1289,7 @@ class Session(SpeechSettle, DesktopScreen):
             followup=followup,
         )
         n = 0
+        tab_steps = []
         annotations = False
         self.uncertain_input = False
         self.input_started = False
@@ -1314,7 +1325,6 @@ class Session(SpeechSettle, DesktopScreen):
                     raise ValueError("No current frame")
                 before = (self.recent[-1], self.active)
                 delivered_steps = []
-                tab_steps = []
                 for requested in steps:
                     op = (
                         requested.copy()
@@ -1342,16 +1352,17 @@ class Session(SpeechSettle, DesktopScreen):
                     self.checkpoint.actions([requested], 1)
                     if not annotations:
                         self.acted_at = time.monotonic()
-                        self.sent_input.add(requested, epoch)
+                        self.sent_input.add(requested, epoch, verified_tab=n in tab_steps)
                     self.guard(epoch)
                     self.sent.append(action_identity(requested))
                     emit("action", self.action_status(op, n in tab_steps))
                     await a.sleep(0.12)
             receipt = await self.batch_result(epoch, annotations, chain, n, delivered_steps, before)
-            self.add_tab_evidence(receipt, tab_steps)
+            add_tab_evidence(receipt, tab_steps, chain, self.result_note)
             return self.speaking_result(call, receipt)
         except INPUT_ERRORS as e:
             receipt = self.failed_batch(call, steps, n, chain, e)
+            partial_tab_evidence(receipt, tab_steps, n)
             return await self.observe_failure(receipt, epoch, annotations)
 
     @staticmethod
@@ -1359,21 +1370,6 @@ class Session(SpeechSettle, DesktopScreen):
         if tab_selected:
             return "Tab selected"
         return op.get("key") or op.get("text") or op["action"]
-
-    def add_tab_evidence(self, receipt, tab_steps):
-        if tab_steps:
-            receipt["verified_tab_steps"] = tab_steps
-            if receipt["delivered"] == 1 and receipt.get("fresh_frame"):
-                # The OS verified this operation, not the user's broader task.
-                receipt.update(verified=True, outcome="tab_selected",
-                               note="The requested tab was selected. Do not click it again. "
-                                    "If switching tabs was the entire request, stop now. "
-                                    "Only continue with distinct remaining instructions.")
-                return
-            if receipt["outcome"] == "no_visible_effect":
-                receipt["outcome"] = "unverified"
-                receipt["note"] = self.result_note(bool(receipt["followups_left"]), True, receipt["delivered"])
-            receipt["note"] = "Named tab selected at listed steps (1-based); no other effect confirmed. " + receipt["note"]
 
     async def observe_failure(self, receipt, epoch, annotations):
         # Wait outside the input lock. A partial result needs a current view,

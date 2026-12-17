@@ -83,11 +83,23 @@ class ConsequentialRepeat(Base):
                 r = await s.execute(call("b", [key("return")]))
                 self.assertEqual(r["delivered"], 0, r)
 
+    async def test_unverified_point_cannot_be_replayed_by_labeling_it_a_tab(self):
+        s = Clicker()
+        self.speak(s, "switch to the Twitter tab")
+        await s.execute(call("a", [click(600, 300)]))
+        self.speak(s, "did it work")
+        r = await s.execute(call("b", [click(600, 300)]))
+        self.assertEqual(r["delivered"], 0, r)
+
     async def test_named_tab_switch_is_a_correction(self):
         # Exact user repro and a re-check: re-selecting a named tab is navigation.
         for words in ("no, the Twitter tab", "did it work"):
             with self.subTest(words=words):
+                from apps.desktop.scripts.windwalker_tabs import SelectedTabWindow
                 s = Clicker()
+                async def verified(op, epoch):
+                    return SelectedTabWindow(10)
+                s.step = verified
                 self.speak(s, "switch to the Twitter tab")
                 await s.execute(call("a", [click(390, 14)]))
                 self.speak(s, words)

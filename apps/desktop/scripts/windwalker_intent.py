@@ -508,8 +508,8 @@ def resend_sensitive(op):
     action = op.get("action")
     if action in ("scroll", "focus", "label", "clear", "observe"):
         return False
-    if action == "click" and tab_request(str(op.get("target") or "")):
-        return False  # select a named tab (close/new/move are not switches)
+    # A model label is not evidence of navigation. Only verified switches
+    # bypass the ledger at dispatch; plain coordinate fallbacks remain clicks.
     return True
 
 
@@ -581,7 +581,9 @@ class SentInput:
     def __init__(self):
         self.items = []
 
-    def add(self, op, epoch):
+    def add(self, op, epoch, *, verified_tab=False):
+        if verified_tab:
+            return
         self.items = self.items[-63:] + [(json.dumps(action_identity(op), sort_keys=True), time.monotonic(), epoch)]
 
     def replays(self, steps, epoch, spoken):

@@ -98,6 +98,31 @@ def batch_outcome(attempted, fresh, evidence):
             return "no_visible_effect"
     return "unverified"
 
+def add_tab_evidence(receipt, tab_steps, chain, result_note):
+    if tab_steps and chain.get("unobserved"):
+        chain["pending_tabs"] = tab_steps
+    if tab_steps:
+        receipt["verified_tab_steps"] = tab_steps
+        if receipt["delivered"] == 1 and receipt.get("fresh_frame"):
+            # The OS verified this operation, not the user's broader task.
+            receipt.update(verified=True, outcome="tab_selected",
+                           note="The requested tab was selected. Do not click it again. "
+                                "If switching tabs was the entire request, stop now. "
+                                "Only continue with distinct remaining instructions.")
+            return
+        if receipt["outcome"] == "no_visible_effect":
+            receipt["outcome"] = "unverified"
+            receipt["note"] = result_note(bool(receipt["followups_left"]), True, receipt["delivered"])
+        receipt["note"] = "Named tab selected at listed steps (1-based); no other effect confirmed. " + receipt["note"]
+
+def partial_tab_evidence(receipt, tab_steps, n):
+    if tab_steps and n:
+        receipt["verified_tab_steps"] = tab_steps
+        receipt["error"] = receipt["error"].replace(
+            "Earlier steps were sent but not verified.",
+            "Listed tab switches verified; other effects unconfirmed.")
+
+
 def failure_status(reason, delivered):
     """Describe the failure without leaking driver exceptions or claiming the task succeeded."""
     if reason == "Replayed batch":
