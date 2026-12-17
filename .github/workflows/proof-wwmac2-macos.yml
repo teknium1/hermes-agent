@@ -1,0 +1,105 @@
+name: proof wwmac2 macOS Windwalker QA (throwaway)
+
+# Temporary QA workflow for the teknium1 fork only. Runs solely on the
+# throwaway proof branch or manual dispatch; never on main, tags or PRs.
+# No secrets are referenced; nothing is uploaded.
+on:
+  push:
+    branches: ['proof/wwmac2-macos-qa']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    if: github.repository == 'teknium1/hermes-agent' && github.ref != 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      HERMES_HOME: ${{ runner.temp }}/hh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up locked Python + test deps
+        id: pm
+        uses: ./.github/actions/setup-pm
+        with:
+          extras: '[]'
+          test-environment: 'true'
+          save-tools-cache: 'false'
+          save-python-cache: 'false'
+
+      - name: Native macOS Windwalker / computer-use unit tests
+        shell: bash
+        run: |
+          set -uo pipefail
+          PY='${{ steps.pm.outputs.python-path }}'
+          export PYTHONPATH="$GITHUB_WORKSPACE"
+          "$PY" -m pytest -q -p no:cacheprovider \
+            tests/desktop/test_windwalker_native.py tests/desktop/test_windwalker_screen.py \
+            tests/desktop/test_windwalker_keys.py tests/desktop/test_windwalker_live.py \
+            tests/desktop/test_windwalker_visual_click.py tests/desktop/test_windwalker_turns.py \
+            tests/desktop/test_windwalker_screen_dialog_key.py tests/desktop/test_windwalker_checkpoint.py \
+            tests/desktop/test_windwalker_trace.py tests/desktop/test_windwalker_gap.py \
+            tests/desktop/test_windwalker_mic_burst.py \
+            tests/computer_use tests/tools/test_computer_use.py 2>&1 | tail -60
+          echo "pytest_exit=${PIPESTATUS[0]}"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Install pinned cua-driver (sha256 from pm/lock.json)
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY='${{ steps.pm.outputs.python-path }}'
+          PIN="$("$PY" -c 'import json
+          def f(o):
+              if isinstance(o, dict):
+                  c = o.get("cua-driver")
+                  if isinstance(c, dict) and "artifacts" in c:
+                      return c["artifacts"]["darwin-arm64"]
+                  for v in o.values():
+                      r = f(v)
+                      if r:
+                          return r
+          a = f(json.load(open("pm/lock.json")))
+          print(a["url"], a["sha256"])')"
+          URL="${PIN% *}"; SHA="${PIN#* }"
+          echo "pinned $URL $SHA"
+          mkdir -p "$RUNNER_TEMP/cua" && cd "$RUNNER_TEMP/cua"
+          curl -fsSL -o d.tgz "$URL"
+          echo "$SHA  d.tgz" | shasum -a 256 -c -
+          tar xzf d.tgz
+          find . -maxdepth 4 \( -name '*.app' -o -type f -perm -u+x \) | head -20
+          APP="$(find . -maxdepth 4 -name 'CuaDriver.app' -type d | head -1)"
+          if [ -n "$APP" ]; then
+            sudo ditto "$APP" /Applications/CuaDriver.app
+            codesign --verify --strict /Applications/CuaDriver.app && echo codesign_ok || echo codesign_fail
+            EXE="$(ls /Applications/CuaDriver.app/Contents/MacOS/* | head -1)"
+          else
+            EXE="$(cd "$RUNNER_TEMP/cua" && find "$PWD" -maxdepth 4 -type f -name 'cua-driver*' -perm -u+x | head -1)"
+          fi
+          echo "EXE=$EXE"
+          echo "HERMES_CUA_DRIVER_CMD=$EXE" >> "$GITHUB_ENV"
+          "$EXE" --version || true
+          "$EXE" permissions status --json || true
+
+      - name: Display / TCC facts
+        if: always()
+        shell: bash
+        run: |
+          system_profiler SPDisplaysDataType | grep -E 'Resolution|Display Type|Main' || true
+          sw_vers
+          osascript -e 'tell application "System Events" to get name of every process whose visible is true' || echo "system_events_denied"
+
+      - name: Windwalker native GUI probe (disposable TextEdit)
+        if: always()
+        shell: bash
+        run: |
+          PY='${{ steps.pm.outputs.python-path }}'
+          export PYTHONPATH="$GITHUB_WORKSPACE"
+          mkdir -p "$HERMES_HOME"
+          "$PY" scripts/ci/macos_windwalker_gui_probe.py
