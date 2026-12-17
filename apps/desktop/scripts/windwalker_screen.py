@@ -964,11 +964,19 @@ class DesktopScreen:
             2 if name == "double_click" else 1,
             "1",
         )
-        time.sleep(0.08)
-        wid, _ = (
-            self.current()
-        )  # a click that raised a protected surface stops the batch
-        return wid
+        # A click can be eaten by another app's open menu or grab (it only dismisses that
+        # menu). Then focus stays in the other app and later keys of this batch would be
+        # typed there. Require focus to reach the clicked app (or its own dialog) first.
+        end = time.monotonic() + 0.6
+        while True:
+            time.sleep(0.08)
+            wid, pid = self.current()  # a click that raised a protected surface stops the batch
+            if w is None or str(pid) == w[2]:
+                return wid
+            if time.monotonic() >= end:
+                raise ValueError(
+                    "Click did not reach the target window; another window kept focus. Observe and retry"
+                )
 
     def type_input(self, text, fg, wid, pid, epoch):
         if sys.platform == "win32" and callable(getattr(self, "frontmost", None)):
