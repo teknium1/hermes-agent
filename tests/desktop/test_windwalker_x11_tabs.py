@@ -87,6 +87,18 @@ class NamedTabClick(unittest.TestCase):
         self.assertEqual(s.selected, "Gamma")
         self.assertEqual(len(s.clicks()), 1)
 
+    def test_exact_inactive_tab_beats_partial_active_title_for_focus(self):
+        s = TabFake(strip(["Beta Archive", "Beta"]), selected="Beta Archive")
+        s.see()
+        s.act({"action": "focus", "text": "Beta"}, 0)
+        self.assertEqual(s.selected, "Beta")
+
+    def test_selected_tab_is_not_clicked_again_on_a_stale_point(self):
+        s = self.fake("switch to the Beta tab", selected="Beta", real_strip=strip(["Alpha", "Gamma", "Beta"]))
+        s.act(click_at(265, 20, target="Beta tab"), 0)
+        self.assertEqual(s.clicks(), [])
+        self.assertEqual(s.selected, "Beta")
+
     def test_exact_title_beats_a_longer_title_containing_it(self):
         s = self.fake("", )
         s.act(click_at(640, 20, target="Gamma tab"), 0)

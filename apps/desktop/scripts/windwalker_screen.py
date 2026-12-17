@@ -1286,6 +1286,12 @@ class DesktopScreen:
         want = op["text"].strip().casefold()
         candidates = [w for w in self.windows() if not self.blocked(w)]
         rows = [w for w in candidates if want in w[9].casefold()]
+        if len(rows) == 1 and want != rows[0][9].strip().casefold():
+            from .windwalker_tabs import norm
+            wid, pid = int(rows[0][0], 16), int(rows[0][2])
+            strip = self.strip_tabs(pid, wid, retry=False)
+            if any(norm(t.name) == want for t in strip):
+                return self.focus_x11_tab(op["text"], rows, epoch)
         if not rows:
             # Resolve generic application requests only against a unique unprotected client.
             app = re.sub(r"[\s_-]+", "", want)
@@ -1371,7 +1377,8 @@ class DesktopScreen:
         rows = [(int(w[0], 16), self.window_title(int(w[0], 16))) for w in self.windows() if w[2] == str(pid)]
         named = [r for r in rows if len(tabs.title_tabs(r[1], strip)) == 1]
         own = [r for r in named if r[0] == wid]
-        pick = own or (named if len(named) == 1 else [])
+        # A different window of this process may coincidentally have the requested title.
+        pick = own or [r for r in named if r[0] == self.transient_for(wid)]
         return pick[0] if pick else (None, "")
 
     def plan_tab_click(self, op, x, y, w):
@@ -1497,6 +1504,11 @@ class DesktopScreen:
         target_id = int(w[0], 16) if w else None
         evidence, before = self.title_evidence(w[2], target_id, strip) if tab is not None and w else (None, "")
         parent = self.transient_for(target_id) if target_id else None
+        if tab is not None and evidence is not None:
+            from .windwalker_tabs import title_tabs
+            if title_tabs(before, strip) == [tab] and self.current()[0] == evidence:
+                self.guard(epoch)
+                return SelectedTabWindow(evidence)
         if self.display_layout() != self.layout:
             raise ValueError("Display changed")
         self.guard(epoch)

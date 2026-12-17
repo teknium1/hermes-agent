@@ -397,8 +397,8 @@ def select_tab(title: str, windows: Sequence[dict[str, Any]], reader: Any, *, gu
         mark()
 
     known = state(fresh, target, fresh)
-    before = title_level(title_says, fresh, target) if known is None else 0
-    if known is True or (before == 2 and len(twins(fresh, target)) == 1):
+    before = title_level(title_says, fresh, target) if known is not True else 0
+    if known is True or (known is None and before == 2 and len(twins(fresh, target)) == 1):
         # Positive state, or (no state exposed) a title that IS this tab's and no other's.
         guard()  # a Stop or focus change during the read must not report success
         if ready is not None:
@@ -437,7 +437,7 @@ def verify(reader: Any, target: Tab, guard: Callable[[], None],
     end = time.monotonic() + timeout
     # Several same-titled tabs: the title can only show that the input moved selection onto that
     # title from elsewhere, never which of them; a title already naming them proves nothing.
-    if basis is not None and len(twins(basis, target)) > 1 and before:
+    if basis is not None and len(twins(basis, target)) > 1:
         title_says = None
     while True:
         guard()

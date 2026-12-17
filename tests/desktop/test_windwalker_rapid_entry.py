@@ -108,6 +108,12 @@ class StillRefused(Base):
         self.assertEqual(r["delivered"], 0, r)
         self.assertEqual(len(s.done), 1)
 
+    async def test_later_text_cannot_authorize_resubmitting_before_typing(self):
+        s, r = await self.run_two("search for cats", search("cats"), "search for dogs",
+                                  [key("return"), text("dogs")])
+        self.assertEqual(r["delivered"], 0, r)
+        self.assertEqual(len(s.done), 3)
+
     async def test_new_text_does_not_carry_a_close_chord(self):
         s = Clicker()
         self.speak(s, "close the tab")

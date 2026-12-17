@@ -596,19 +596,26 @@ class SentInput:
             _ASKED.match(text) or (text.endswith("?") and not _POLITE.match(text))
         )
         batch = [(op, action_identity(op)) for op in steps]
-        # Text this turn enters: this batch plus earlier calls of the same turn.
-        entered = [ident for _, ident in batch] + [json.loads(fp) for fp, _, e in self.items if e == epoch]
-        enters_text = any(
-            _typed_text(ident) is not None and (reuse or json.dumps(ident, sort_keys=True) not in earlier)
-            for ident in entered
-        )
-        for op, ident in batch:
+        # A submit/save may consume a preceding entry, never a future one.
+        # Conversely, a field-selection shortcut must lead into new text.
+        previous = [json.loads(fp) for fp, _, e in self.items if e == epoch]
+        def entry(ident):
+            return _typed_text(ident) is not None and (reuse or json.dumps(ident, sort_keys=True) not in earlier)
+
+        has_entry = bool(previous and entry(previous[-1]))
+        for index, (op, ident) in enumerate(batch):
+            prior_entry = has_entry
+            has_entry = entry(ident)
             if not resend_sensitive(op) or json.dumps(ident, sort_keys=True) not in earlier:
                 continue
             if reuse and _typed_text(ident) is not None:
                 continue
-            if enters_text and ident.get("action") == "key" and ident.get("key") in ENTRY_FRAME_KEYS:
-                continue
+            if ident.get("action") == "key" and ident.get("key") in ENTRY_FRAME_KEYS:
+                if ident["key"] in {"return", "ctrl+return", "ctrl+s"}:
+                    if prior_entry:
+                        continue
+                elif index + 1 < len(batch) and entry(batch[index + 1][1]):
+                    continue
             return True
         return False
 

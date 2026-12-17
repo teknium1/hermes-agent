@@ -392,7 +392,9 @@ class VisualTabClick(unittest.TestCase):
             s.act(self.click("Twitter tab"), 0)
         self.assertFalse(s.points())
         s = self.seeded(strip_elements("Twitter", "Mail", "Twitter"), retitle="Twitter - Browser")
-        s.act(self.click("second Twitter tab"), 0)
+        # A changed title confirms the name, not which duplicate received the click.
+        with self.assertRaisesRegex(ValueError, "^Tab not confirmed$"):
+            s.act(self.click("second Twitter tab"), 0)
         (point,) = s.points()
         self.assertTrue(280 <= point[1] < 360, point)
 
