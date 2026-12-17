@@ -84,7 +84,8 @@ ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth
             "eighth": 8, "ninth": 9, "tenth": 10, "last": -1}
 _GENERIC = {"next", "previous", "prev", "other", "this", "current", "active", "that", "same", "right",
             "left", "open", "selected", "another", "new", "empty", "blank", "that one", "this one"}
-_NON_SWITCH = re.compile(r"\b(?:close|remove|new|add|mute|unmute|pin|unpin|duplicate|reload|drag|move)\b")
+# "new" only as "new tab": titles such as "New York Times" still name a tab to switch to.
+_NON_SWITCH = re.compile(r"\b(?:close|remove|new\s+tabs?|add|mute|unmute|pin|unpin|duplicate|reload|drag|move)\b")
 _FILLER = re.compile(r"\b(?:switch|go|change|move|jump|back)\s+to\b|\b(?:click|open|select|choose|pick|"
                      r"activate|show|focus|press|tap)\b(?:\s+on)?|\b(?:the|a|an|browser)\b")
 
@@ -112,8 +113,8 @@ def tab_request(target: str) -> Optional[tuple[str, int]]:
     text = re.sub(r"\btabs?\b", " ", text)
     text = _FILLER.sub(" ", text)
     title = re.sub(r"\s+", " ", text).strip(" .,:;\"'“”‘’")
-    if len(title) < 2 or title in _GENERIC:
-        return None  # "next tab", "this tab": relative moves, not names
+    if not re.search(r"\w", title) or title in _GENERIC:
+        return None  # "next tab", "this tab": relative moves, not names. One-letter titles ("X") are names.
     return title, ordinal
 
 

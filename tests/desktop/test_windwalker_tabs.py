@@ -214,6 +214,27 @@ class NativeIntegration(unittest.TestCase):
         self.assertEqual([c for c in reader.calls if c[0] == "select"], [("select", "strip/Travel")])
         self.assertFalse(any(c[0] == "click" for c in s.calls))
 
+    def test_active_title_does_not_shield_an_exact_inactive_tab(self):
+        reader = Reader({10: ([tab("Inbox Archive", selected=True), tab("Inbox")], [])})
+        s = Fake([win(10, 100, "Inbox Archive - Browser", "App", 1)])
+        s.tab_reader = lambda: reader
+        with mock.patch.object(sys, "platform", "win32"):
+            self.assertEqual(s.focus(dict(action="focus", text="Inbox"), 0), 10)
+        self.assertEqual([c for c in reader.calls if c[0] == "select"], [("select", "strip/Inbox")])
+
+    def test_window_title_match_without_an_exact_tab_skips_selection(self):
+        for title, tree in (("Inbox Archive - Browser", [tab("Inbox Archive", selected=True), tab("Docs")]),
+                            ("Inbox - Browser", [tab("Inbox", selected=True), tab("Docs")])):
+            with self.subTest(title=title):
+                reader = Reader({10: (tree, [])})
+                s = Fake([win(10, 100, title, "App", 1)])
+                s.tab_reader = lambda: reader
+                with mock.patch.object(sys, "platform", "win32"):
+                    self.assertEqual(s.focus(dict(action="focus", text="Inbox"), 0), 10)
+                self.assertFalse([c for c in reader.calls if c[0] == "select"])
+                if title.startswith("Inbox -"):
+                    self.assertEqual(reader.calls, [])  # the title already names the active tab: no read
+
     def test_select_tab_api_by_title(self):
         reader = Reader({10: ([tab("Work", selected=True), tab("Travel")], [])})
         s = self.native(reader)
@@ -347,6 +368,50 @@ class VisualTabClick(unittest.TestCase):
         s.act(self.click("Close tab", 500, 500), 0)
         self.assertEqual([p[1:3] for p in s.points()], [(500, 250), (500, 250)])
 
+    def direct(self, s, op):
+        """The direct-mode chain: focus_point -> check_target -> refresh_target -> act."""
+        import asyncio
+
+        from apps.desktop.scripts.windwalker import Session
+        from apps.desktop.scripts.windwalker_intent import IntentGate
+
+        with mock.patch.dict(os.environ, {"HUD_WINDWALKER_DIRECT": "1"}):
+            s.focus_point(op, 0)
+            asyncio.run(IntentGate.check_target(s, op, 0))
+            asyncio.run(Session.refresh_target(s, op, 0))
+            return s.act(op, 0)
+
+    def test_a_tab_child_button_under_the_point_is_never_a_switch(self):
+        # Docs 120-200 with its Close button at 182-196: x185 lands on Docs' Close.
+        names = ("Docs", "X", "New York Times", "Inbox")
+        for target in ("Inbox", "next tab", "Close Inbox tab", "Inbox page"):
+            with self.subTest(target=target):
+                s = self.seeded(strip_elements(*names))
+                self.assertEqual(s.hit(s.elements, 185, 7).label, "Close")
+                with self.assertRaisesRegex(ValueError, "^Ambiguous target$"):
+                    self.direct(s, self.click(target, x=185))
+                self.assertFalse(s.points())
+                self.assertFalse([c for c in s.calls if c[0] == "click"])
+
+    def test_close_binds_to_the_tab_that_owns_the_button(self):
+        for target in ("Close Docs tab", "Close tab", "close button"):
+            with self.subTest(target=target):
+                s = self.seeded(strip_elements("Docs", "Inbox"))
+                self.direct(s, self.click(target, x=185))
+                self.assertEqual([p[1:3] for p in s.points()], [(185, 7)])
+
+    def test_short_and_new_prefixed_titles_switch_by_name(self):
+        for target, title, lo, hi in (("X tab", "X", 200, 262), ("New York Times tab", "New York Times", 280, 342)):
+            with self.subTest(target=target):
+                s = self.seeded(strip_elements("Docs", "X", "New York Times", "Inbox"), retitle=f"{title} - Browser")
+                self.direct(s, self.click(target, x=185))
+                (point,) = s.points()
+                self.assertTrue(lo <= point[1] < hi and point[2] == 7, point)
+        s = self.seeded(strip_elements("Docs", "X"))
+        with self.assertRaisesRegex(ValueError, "^Tab not found$"):  # no aliases: X is not "Twitter"
+            self.direct(s, self.click("Twitter tab", x=185))
+        self.assertFalse(s.points())
+
     def test_risk_context_describes_the_named_tab(self):
         s = self.seeded(strip_elements("Docs", "Twitter", "Google", "Mail"))
         op = self.click("Twitter tab")
@@ -371,7 +436,10 @@ class Requests(unittest.TestCase):
         self.assertEqual(tabs.tab_request("switch to the Inbox tab"), ("inbox", 0))
         self.assertEqual(tabs.tab_request("second Inbox tab"), ("inbox", 2))
         self.assertEqual(tabs.tab_request("Inbox tab 3"), ("inbox", 3))
-        for generic in ("next tab", "Close tab", "new tab", "tab", "third tab", "Search box"):
+        self.assertEqual(tabs.tab_request("X tab"), ("x", 0))
+        self.assertEqual(tabs.tab_request("New York Times tab"), ("new york times", 0))
+        for generic in ("next tab", "Close tab", "new tab", "open a new tab", "New tab button", "tab", "third tab",
+                        "Search box", "a tab", "Close X tab"):
             self.assertIsNone(tabs.tab_request(generic), generic)
 
 

@@ -656,6 +656,21 @@ class NativeScreen(DesktopScreen):
         rows = [w for w in available if want in str(w.get("title", "")).casefold()]
         exact = [w for w in rows if str(w.get("title", "")).strip().casefold() == want]
         matches = exact if len(exact) == 1 else rows
+        if len(exact) != 1 and rows and sys.platform == "win32":
+            # A window title names only its active tab, and only loosely here ("Inbox Archive - App" for
+            # "Inbox"). An inactive tab named exactly that is the better identity: select it by name.
+            from . import windwalker_tabs as tabs
+
+            heads = {re.split(r"\s+[-–—|]\s+", tabs.norm(w.get("title", "")))[0] for w in rows}
+            if want not in heads:
+                reader = self.tab_reader() or SomTabReader(self)
+                try:
+                    named = [t for w in self.tab_windows(rows)[:8]
+                             for t in reader.tabs(int(w["window_id"]), int(w["pid"])) if tabs.norm(t.name) == want]
+                except OSError:
+                    named = []  # no tab tree: the window title match still stands
+                if named:
+                    return self.focus_tab(available, want, epoch)
         if not matches and sys.platform == "win32":
             return self.focus_tab(available, want, epoch)
         if not matches:
@@ -1083,6 +1098,26 @@ class NativeScreen(DesktopScreen):
             or terminal_control(element)
         ):
             raise ValueError("Protected control")
+        if element is not None and str(element.role).casefold() in ("button", "axbutton"):
+            # A tab's own child action (Close, Mute) is never a switch: the target must name that
+            # action, and a target that also names a tab must name the tab that owns the button.
+            from . import windwalker_tabs as tabs
+
+            bx, by, bw, bh = element.bounds
+            owner = next((t for t in tabs.som_tabs(elements, wid, pid) if (bx, by, bx + bw, by + bh) in t.blockers), None)
+            if owner is not None:
+                said = tabs.norm(op.get("target", ""))
+                verb = next(iter(re.findall(r"[^\W\d_]+", tabs.norm(element.label))), "")
+                spoken = re.compile(r"(?<!\w)" + re.escape(verb) + r"(?!\w)")
+                if not verb or not spoken.search(said):
+                    raise ValueError("Ambiguous target")
+                named = tabs.tab_request(spoken.sub(" ", said))
+                if named:
+                    try:
+                        if tabs.resolve(tabs.som_tabs(elements, wid, pid), *named).key != owner.key:
+                            raise ValueError("Ambiguous target")
+                    except tabs.TabError as exc:
+                        raise ValueError("Ambiguous target") from exc
         self.rt().log("visual_point", x=x, y=y, wid=wid, pid=pid, geometry=seen_geometry, elements=len(elements))
         self.point_guard(wid, pid, x, y, seen_geometry)
         self.guard(epoch)
