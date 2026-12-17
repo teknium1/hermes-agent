@@ -168,6 +168,13 @@ class Turns(Base):
         self.assertEqual(len(self.s.authorized), 1)
         self.assertNotIn(("clear", ""), self.events)
 
+    def test_shortcut_aliases_preserve_the_allowlist(self):
+        for alias, expected in (("Control+Tab", "ctrl+Page_Down"), ("CTRL+SHIFT+TAB", "ctrl+Page_Up"), ("Enter", "return")):
+            step = W.canonical_step({"action": "key", "key": alias})
+            self.assertEqual(step["key"], expected)
+            self.assertIn(expected, W.keys)
+        self.assertNotIn(W.canonical_step({"action": "key", "key": "Win+R"})["key"], W.keys)
+
     async def test_stale_speech_refused(self):
         self.speak()
         self.s.heard_at -= 9

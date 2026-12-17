@@ -296,6 +296,21 @@ keys = [
 ]
 
 
+def canonical_step(op):
+    # Normalize before policy, replay detection and delivery. Unknown chords
+    # still go through the same allowlist; never forward arbitrary keystrokes.
+    if op.get("action") != "key" or not isinstance(op.get("key"), str):
+        return op
+    key = op["key"].strip().lower().replace("control+", "ctrl+")
+    aliases = {
+        "ctrl+tab": "ctrl+Page_Down", "ctrl+shift+tab": "ctrl+Page_Up",
+        "ctrl+pagedown": "ctrl+Page_Down", "ctrl+pageup": "ctrl+Page_Up",
+        "ctrl+page_down": "ctrl+Page_Down", "ctrl+page_up": "ctrl+Page_Up",
+        "enter": "return", "esc": "escape", "page_down": "pagedown", "page_up": "pageup",
+    }
+    return {**op, "key": aliases.get(key, key)}
+
+
 def conflicting_history(steps):
     # A focus step routes undo/redo to the right app; it isn't itself an edit.
     history = [
@@ -706,6 +721,7 @@ class Session(DesktopScreen):
         ):
             log("malformed_call")
             return []
+        steps = [canonical_step(op) for op in steps]
         # Descriptive metadata must not defeat replay protection.
         # Gemini can issue a partial batch while speech is still arriving.
         # A continuation needs more transcribed speech, not just another call.
