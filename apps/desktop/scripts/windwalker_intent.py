@@ -548,12 +548,32 @@ def refused_identity(steps):
     return json.dumps(out, sort_keys=True)
 
 
+# Keys that frame a text entry: focus or select the field before typing
+# (address bar, search box, select all) and submit or save after it. Two
+# different searches share them, so they repeat only with the text they frame.
+# Close, undo, tab and printable keys are not frames.
+ENTRY_FRAME_KEYS = frozenset({
+    "ctrl+l", "alt+d", "f6", "ctrl+k", "ctrl+e", "ctrl+f", "ctrl+a",
+    "return", "ctrl+return", "ctrl+s",
+})
+
+
+def _typed_text(identity):
+    if identity.get("action") != "type":
+        return None
+    t = identity.get("text")
+    return t if isinstance(t, str) and t.strip() else None
+
+
 class SentInput:
     """Input that may have reached the desktop, kept for REPLAY_WINDOW seconds.
 
     A later turn may not resend a consequential step from this log unless the
     latest speech asks for a repeat; same-turn repeats are judged by the
-    follow-up chain instead.
+    follow-up chain instead. A frame key (ENTRY_FRAME_KEYS) is new again when
+    the current turn enters text: new text, or the last text named on purpose
+    ("search that on the other site"). Which text "that" may name is judged
+    by the caller's stale-edit check.
     """
 
     REPLAY_WINDOW = 10.0
@@ -567,10 +587,30 @@ class SentInput:
     def replays(self, steps, epoch, spoken):
         now = time.monotonic()
         self.items = [e for e in self.items if now - e[1] < self.REPLAY_WINDOW]
+        if repeat_requested(spoken):
+            return False
         earlier = {fp for fp, _, at_epoch in self.items if at_epoch != epoch}
-        return any(
-            resend_sensitive(op) and json.dumps(action_identity(op), sort_keys=True) in earlier for op in steps
-        ) and not repeat_requested(spoken)
+        text = " ".join(str(spoken).split())
+        # A question about the last entry ("did you search that?") asks nothing.
+        reuse = refers_to_last(text) and not (
+            _ASKED.match(text) or (text.endswith("?") and not _POLITE.match(text))
+        )
+        batch = [(op, action_identity(op)) for op in steps]
+        # Text this turn enters: this batch plus earlier calls of the same turn.
+        entered = [ident for _, ident in batch] + [json.loads(fp) for fp, _, e in self.items if e == epoch]
+        enters_text = any(
+            _typed_text(ident) is not None and (reuse or json.dumps(ident, sort_keys=True) not in earlier)
+            for ident in entered
+        )
+        for op, ident in batch:
+            if not resend_sensitive(op) or json.dumps(ident, sort_keys=True) not in earlier:
+                continue
+            if reuse and _typed_text(ident) is not None:
+                continue
+            if enters_text and ident.get("action") == "key" and ident.get("key") in ENTRY_FRAME_KEYS:
+                continue
+            return True
+        return False
 
 
 # What may follow the reference when it names the text itself: a text noun
