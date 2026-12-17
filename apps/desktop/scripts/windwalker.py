@@ -824,6 +824,8 @@ class Session(DesktopScreen):
         # The native prompt or our own focus switch can outlive frame freshness.
         # A fresh frame cannot authorize a different foreground window.
         self.guard(epoch)
+        geometry = getattr(self, "frame_geometry", None)
+        self._requested_geometry = geometry() if geometry else None
         shot = await a.to_thread(self.private_frame)
         self.guard(epoch)
         if not shot or self.changed(op):
