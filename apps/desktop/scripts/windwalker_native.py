@@ -758,7 +758,7 @@ class NativeScreen(DesktopScreen):
         from . import windwalker_tabs as tabs
 
         title, ordinal = request
-        som = SomTabReader(self, element_click=False)
+        som = SomTabReader(self, element_click=geometry is None)
         reader = self.tab_reader() or som
         try:
             found = reader.tabs(wid, pid, documents=False)
@@ -796,7 +796,7 @@ class NativeScreen(DesktopScreen):
             result = tabs.select_tab(
                 target.name, [row], reader, pinned=target, timeout=0.8,
                 guard=lambda: self.guard(epoch), mark=lambda: self.mark(epoch), activate=same_window,
-                click=click, title_says=self.title_names_tab, ready=self.tab_focus_ready,
+                click=click if geometry is not None else None, title_says=self.title_names_tab, ready=self.tab_focus_ready,
             )
         except tabs.TabError as exc:
             self.rt().log("tab_select", code=exc.code)
@@ -1069,6 +1069,29 @@ class NativeScreen(DesktopScreen):
                     return True
         return False
 
+    @staticmethod
+    def check_tab_button(op, element, elements, wid, pid):
+        if element is not None and str(element.role).casefold() in ("button", "axbutton"):
+            # A tab's own child action (Close, Mute) is never a switch: the target must name that
+            # action, and a target that also names a tab must name the tab that owns the button.
+            from . import windwalker_tabs as tabs
+
+            bx, by, bw, bh = element.bounds
+            owner = next((t for t in tabs.som_tabs(elements, wid, pid) if (bx, by, bx + bw, by + bh) in t.blockers), None)
+            if owner is not None:
+                said = tabs.norm(op.get("target", ""))
+                verb = next(iter(re.findall(r"[^\W\d_]+", tabs.norm(element.label))), "")
+                spoken = re.compile(r"(?<!\w)" + re.escape(verb) + r"(?!\w)")
+                if not verb or not spoken.search(said):
+                    raise ValueError("Ambiguous target")
+                named = tabs.tab_request(spoken.sub(" ", said))
+                if named:
+                    try:
+                        if tabs.resolve(tabs.som_tabs(elements, wid, pid), *named).key != owner.key:
+                            raise ValueError("Ambiguous target")
+                    except tabs.TabError as exc:
+                        raise ValueError("Ambiguous target") from exc
+
     def visual_click(self, op, epoch, name):
         """Physical point click from the frame the model saw. AX is optional: canvases, games, empty
         or lazy UIA trees all work. Protection comes from focus/geometry, not from an element match."""
@@ -1098,26 +1121,7 @@ class NativeScreen(DesktopScreen):
             or terminal_control(element)
         ):
             raise ValueError("Protected control")
-        if element is not None and str(element.role).casefold() in ("button", "axbutton"):
-            # A tab's own child action (Close, Mute) is never a switch: the target must name that
-            # action, and a target that also names a tab must name the tab that owns the button.
-            from . import windwalker_tabs as tabs
-
-            bx, by, bw, bh = element.bounds
-            owner = next((t for t in tabs.som_tabs(elements, wid, pid) if (bx, by, bx + bw, by + bh) in t.blockers), None)
-            if owner is not None:
-                said = tabs.norm(op.get("target", ""))
-                verb = next(iter(re.findall(r"[^\W\d_]+", tabs.norm(element.label))), "")
-                spoken = re.compile(r"(?<!\w)" + re.escape(verb) + r"(?!\w)")
-                if not verb or not spoken.search(said):
-                    raise ValueError("Ambiguous target")
-                named = tabs.tab_request(spoken.sub(" ", said))
-                if named:
-                    try:
-                        if tabs.resolve(tabs.som_tabs(elements, wid, pid), *named).key != owner.key:
-                            raise ValueError("Ambiguous target")
-                    except tabs.TabError as exc:
-                        raise ValueError("Ambiguous target") from exc
+        self.check_tab_button(op, element, elements, wid, pid)
         self.rt().log("visual_point", x=x, y=y, wid=wid, pid=pid, geometry=seen_geometry, elements=len(elements))
         self.point_guard(wid, pid, x, y, seen_geometry)
         self.guard(epoch)
@@ -1148,6 +1152,9 @@ class NativeScreen(DesktopScreen):
             raise ValueError("Target changed")
         wid, pid = self.current()
         self.accept_active(wid)
+        request = self.tab_target(op)
+        if request:
+            return self.visual_tab_click(op, epoch, wid, pid, None, request)
         cap = self.b.capture(mode="som", pid=pid, window_id=wid)
         point = self.native_point(op)
         element = self.hit(cap.elements, *point)
@@ -1166,6 +1173,8 @@ class NativeScreen(DesktopScreen):
             or terminal_control(element)
         ):
             raise ValueError("Protected control")
+        if sys.platform == "win32":
+            self.check_tab_button(op, element, cap.elements, wid, pid)
         target = {"element": element.index}
         if sys.platform == "darwin" and element.role in (
             "AXTextField",

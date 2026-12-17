@@ -412,6 +412,15 @@ class VisualTabClick(unittest.TestCase):
             self.direct(s, self.click("Twitter tab", x=185))
         self.assertFalse(s.points())
 
+    def test_element_only_driver_never_switches_by_clicking_another_tabs_close(self):
+        for target, error in (("Inbox tab", "Ambiguous tab"), ("Close Inbox tab", "Ambiguous target")):
+            s = self.seeded(strip_elements("Docs", "Inbox", "Inbox"))
+            s.b._session.scope = False
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, error):
+                s.act(self.click(target, x=185), 0)
+            self.assertFalse([c for c in s.calls if c[0] == "click"])
+            self.assertFalse(s.points())
+
     def test_risk_context_describes_the_named_tab(self):
         s = self.seeded(strip_elements("Docs", "Twitter", "Google", "Mail"))
         op = self.click("Twitter tab")
