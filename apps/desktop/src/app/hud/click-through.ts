@@ -165,6 +165,28 @@ interface ShapeRect {
   height: number
 }
 
+/** Effectively unseen: hidden, or faded to (near) nothing by any ancestor up to the shell. */
+export function hudInvisible(el: Element, root: Element): boolean {
+  let opacity = 1
+
+  for (let node: Element | null = el; node; node = node.parentElement) {
+    const style = getComputedStyle(node)
+
+    if (style.visibility === 'hidden' || style.display === 'none') {
+      return true
+    }
+
+    const own = Number.parseFloat(style.opacity)
+    opacity *= Number.isFinite(own) ? own : 1
+
+    if (node === root) {
+      break
+    }
+  }
+
+  return opacity < 0.05
+}
+
 /**
  * The X11 HUD's input shape: the rects of every hit-testable island in the
  * shell, or `[]` for "the whole window".
@@ -192,12 +214,28 @@ export function hudInputShapeRects(root: Element, active: Element | null, window
     return []
   }
 
+  // The resize frame only matters while the band is up (typing, held, or a
+  // fresh turn); on the idle/ghost HUD its strips are invisible slivers over
+  // the app below. Handles that overlap the bar stay reachable through the
+  // bar's own island.
+  const engaged = ['data-hud-typing', 'data-hud-held', 'data-hud-recent'].some(name => root.hasAttribute(name))
   const rects: ShapeRect[] = []
 
   for (const el of root.querySelectorAll('*')) {
     const parent = el.parentElement
 
     if (!parent || !takesPointer(el) || takesPointer(parent)) {
+      continue
+    }
+
+    if (!engaged && el.matches('[data-hud-resize]:not([data-hud-grabbing])')) {
+      continue
+    }
+
+    // A faded ghost band keeps its links and approval widgets hit-testable for
+    // the cursor-fed platforms, but on X11 an invisible island is just a hole
+    // that eats clicks meant for the app below.
+    if (hudInvisible(el, root)) {
       continue
     }
 
@@ -232,7 +270,11 @@ export function useHudInputShape(rootRef: RefObject<HTMLElement | null>): void {
 
     const apply = () => {
       frame = 0
-      const rects = hudInputShapeRects(root, document.activeElement, document.hasFocus())
+      const islands = hudInputShapeRects(root, document.activeElement, document.hasFocus())
+      // "Whole window" goes out as an explicit rect, never `[]`: after a
+      // setBounds resize Chromium rebuilds a frameless X11 window's default
+      // region as EMPTY (live on :213 — the HUD vanished and took no clicks).
+      const rects = islands.length > 0 ? islands : [{ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }]
       const signature = JSON.stringify(rects)
 
       if (signature !== sent) {
@@ -258,7 +300,16 @@ export function useHudInputShape(rootRef: RefObject<HTMLElement | null>): void {
       document.addEventListener(name, schedule, true)
     }
 
-    window.addEventListener('resize', schedule)
+    // A window resize can drop the X shape (live on :213: setBounds left the
+    // HUD with an EMPTY bounding region — invisible and unclickable — while the
+    // renderer still believed its last answer was applied). Forget the last
+    // answer so the next frame re-sends it.
+    const onWindowResize = () => {
+      sent = ''
+      schedule()
+    }
+
+    window.addEventListener('resize', onWindowResize)
     apply()
 
     return () => {
@@ -270,7 +321,7 @@ export function useHudInputShape(rootRef: RefObject<HTMLElement | null>): void {
         document.removeEventListener(name, schedule, true)
       }
 
-      window.removeEventListener('resize', schedule)
+      window.removeEventListener('resize', onWindowResize)
       setInputShape([])
     }
   }, [rootRef])
