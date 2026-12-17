@@ -193,6 +193,10 @@ PLATFORM_PROMPT = {
     "win32": " Windows: open_app takes the spoken installed app name, never a command.",
 }
 NATIVE_CLICKS = " Click only visible controls in the focused window."
+# Copying is not observing: the model never receives clipboard contents, so a
+# copy batch gets a one-off note instead of always-on prompt text.
+COPY_KEYS = frozenset({"ctrl+c", "ctrl+x", "ctrl+insert"})
+CLIPBOARD_NOTE = " Copied text is in the clipboard, which you cannot see. Read text only from the newest screen."
 # Model-facing refusal reasons: fixed strings only, never screen text.
 REFUSAL_HINTS = {
     "Ambiguous window": "No unique window matched; ask which window.",
@@ -1056,7 +1060,8 @@ class Session(DesktopScreen):
             "steps_left": steps_left if followups else 0,
             **screen,
             "observations_left": max(0, 2 - chain.get("looks", 0)) if more else 0,
-            "note": self.result_note(more, observed_frame, n),
+            "note": self.result_note(more, observed_frame, n)
+            + (CLIPBOARD_NOTE if any(op.get("key") in COPY_KEYS for op in steps) else ""),
         }
 
     @staticmethod
