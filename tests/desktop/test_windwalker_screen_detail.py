@@ -133,6 +133,29 @@ class NativeDetail(unittest.TestCase):
         s.epoch += 1
         self.assertIsNone(s.read_detail(result))
 
+    def test_requested_form_observation_skips_one_unchanged_pending_frame(self):
+        async def run(changed):
+            s = big_fake((800, 500))
+            await one_frame(s)
+            s.sent = [{"action": "type"}, {"action": "click"}]
+            s.read_detail({"frame": s.frame, "fresh_frame": True, "outcome": "unverified",
+                           "steps": ["type", "click"], "delivered": 2})
+            s.acted_at = s._sent_capture_at
+            s._sent_capture_at += 1
+            s.frame += 1
+            s.recent.append(s.recent[-1].copy())
+            if changed:
+                ImageDraw.Draw(s.recent[-1]).rectangle((320, 310, 450, 330), fill="black")
+            task = asyncio.create_task(s.observe_after_action(s.epoch))
+            await asyncio.sleep(0)
+            self.assertEqual(task.done(), changed)
+            s.frame += 1
+            s._sent_capture_at += 1
+            s._frame_sent.set()
+            self.assertTrue(await asyncio.wait_for(task, 0.5))
+        for changed in (True, False):
+            asyncio.run(run(changed))
+
     def test_delayed_form_observations_keep_the_status_in_view(self):
         s = big_fake((1600, 1000))
         asyncio.run(one_frame(s))

@@ -925,6 +925,8 @@ class DesktopScreen:
         # A status line below the button can fall outside both detail crops.
         form = (result.get("outcome") == "unverified" and "type" in steps and steps[-1] == "click"
                 and result.get("delivered") == len(steps))
+        if form:
+            self._form_receipt = (self.epoch, frame, len(getattr(self, "sent", ())))
         if not steps and "observations_left" in result and self.checking_form():
             # Extra navigation may leave just one image. Keep it for the final
             # observation rather than anchoring the model on a pending status.
@@ -934,7 +936,7 @@ class DesktopScreen:
         if (tab or form) and used < DETAIL_PER_TURN:
             note = ("This is the new tab. For a requested readback, answer from this image only, "
                     "never earlier frames. If unreadable, say so. Do not send keys to read a page."
-                    if tab else "Check this image. Give just the requested value or error without recapping steps. "
+                    if tab else "Check this image. Never use a prior confirmation for a new submission. Give the new result or error without recapping steps. "
                     "If explicitly pending and observations remain, use observe only. Otherwise report what is "
                     "visible now. Never click or resubmit to check a result.")
             self._detail_spent = (self.epoch, used + 1)
@@ -1002,6 +1004,16 @@ class DesktopScreen:
         except (ValueError, TypeError, KeyError, OSError):
             return None
 
+    def pending_form_frame(self, epoch):
+        # An explicit observe after submit can catch the same loading screen.
+        # Give it one more video tick, never delay the input or a changed result.
+        if not self.checking_form() or getattr(self, "_form_receipt", None) != (epoch, self.frame - 1, len(getattr(self, "sent", ()))):
+            return False
+        if len(self.recent) < 2 or self.recent[-1].size != self.recent[-2].size:
+            return False
+        old, new = (im.resize((640, 360), Image.Resampling.BOX).convert("L") for im in self.recent[-2:])
+        return sum(ImageChops.difference(old, new).histogram()[20:]) < 40
+
     async def observe_after_action(self, epoch: int) -> bool:
         """Wait for the video pump to send an observation captured after input."""
         signal = getattr(self, "_frame_sent", None)
@@ -1013,7 +1025,8 @@ class DesktopScreen:
                     # Captured after the target had a moment to repaint.
                     acted = getattr(self, "acted_at", 0.0)
                     if getattr(self, "_sent_capture_at", 0.0) >= acted + POST_INPUT_SETTLE:
-                        return True
+                        if not self.pending_form_frame(epoch):
+                            return True
                     signal.clear()
                     await signal.wait()
         except TimeoutError:
