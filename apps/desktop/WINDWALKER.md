@@ -33,6 +33,8 @@ pnpm --dir apps/desktop run dev
 
 Windwalker connects directly to `gemini-live-1`. It needs no Nous account or credits. On Windows the worker also accepts a user-bound `windwalker-gemini.dpapi` file in the local profile when neither dotenv key is set. Put a Google Gemini API key in the Hermes `.env` of the profile Desktop uses (`HERMES_HOME/.env`, e.g. `~/.hermes/.env`):
 
+**Screen grounding.** Video frames are capped at a few hundred tokens each, so Windwalker adds three things. The session requests `MEDIA_RESOLUTION_HIGH` video (`HUD_WINDWALKER_MEDIA`). Each action result attaches one high-resolution copy of the frame at `MEDIA_RESOLUTION_ULTRA_HIGH` (`HUD_WINDWALKER_PART_MEDIA`; empty disables, and a server refusal turns it off for the session). Each action result also lists the focused window's accessibility controls as `id role "label" @x,y` (`HUD_WINDWALKER_CONTROLS=0` disables). A click may pass `element` with a listed id: it is re-resolved against the live tree and the control's exact centre is clicked, or nothing is sent if the control is gone. A click whose `target` names exactly one nearby control snaps to it.
+
 ```bash
 GEMINI_API_KEY=your-key
 ```

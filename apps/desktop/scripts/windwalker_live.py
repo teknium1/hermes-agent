@@ -2,6 +2,7 @@
 
 import asyncio as a
 import json
+import os
 import re
 import time
 from contextlib import AsyncExitStack
@@ -18,6 +19,7 @@ LOCAL_FAILURES = {
     "Microphone stopped": "Microphone stopped · check desktop permissions",
     "Paused at reconnect": "Sharing paused at reconnect · start again to resume",
     "Connection unstable": "Live connection kept dropping · session ended",
+    "Quota exceeded": "Google API quota exceeded · check billing for your API key",
 }
 
 
@@ -56,11 +58,42 @@ def connect(api_key):
     )
 
 
+# Session video budget per frame (documented Live knob) and the per-image level for
+# screenshots attached to tool results. Google recommends ultra_high for computer use;
+# a server that rejects the per-part field turns it off for the rest of the session.
+_part_media_refused = False
+
+
+def part_media():
+    level = os.getenv("HUD_WINDWALKER_PART_MEDIA", "MEDIA_RESOLUTION_ULTRA_HIGH")
+    return None if _part_media_refused or not level else level
+
+
+def media_parts(parts):
+    level = part_media()
+    if not level:
+        return parts
+    return [{**part, "mediaResolution": {"level": level}} if "inlineData" in part else part for part in parts]
+
+
+def part_media_refused(exc):
+    """A 1007 close naming the per-part field: drop it and reconnect instead of ending the session."""
+    global _part_media_refused
+    close = exc.rcvd
+    if not part_media() or not close or close.code != 1007:
+        return False
+    if not re.search(r"media.?resolution|unknown name|invalid json payload", close.reason, re.IGNORECASE):
+        return False
+    _part_media_refused = True
+    return True
+
+
 def google_setup(spec, handle=None):
     return {
         "model": "models/" + spec["model"],
         "generationConfig": {
             "responseModalities": ["AUDIO"],
+            **({"mediaResolution": video} if (video := os.getenv("HUD_WINDWALKER_MEDIA", "MEDIA_RESOLUTION_HIGH")) else {}),
             "thinkingConfig": {"thinkingLevel": spec.get("thinking_level", "MINIMAL")},
         },
         "systemInstruction": {"parts": [{"text": spec["system_instruction"]}]},
@@ -123,6 +156,11 @@ async def pump(session, window, deadline, log):
             raise
         return not session.stop.is_set()
     except websockets.ConnectionClosedError as exc:
+        if exc.rcvd is not None and "quota" in exc.rcvd.reason.casefold():
+            raise RuntimeError("Quota exceeded") from exc  # never retried: every reconnect is refused too
+        if part_media_refused(exc):
+            log("part_media_refused")
+            return not session.stop.is_set()
         category = close_category(exc)
         log("socket_lost", code=exc.rcvd.code if exc.rcvd else None, category=category)
         if category == "expired":

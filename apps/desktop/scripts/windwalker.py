@@ -95,6 +95,8 @@ def xd(*args):
 
 
 SEND_TIMEOUT = 10
+CONTROLS_WAIT = 0.6  # s from batch end: a slow tree is skipped, never awaited
+POST_INPUT_CONTROLS = 0.12  # s: let the target repaint before reading its tree
 CAP_NOTICE = "Live session time limit reached · stopped"
 
 
@@ -333,7 +335,7 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
         "tools": [
             {
                 "name": "desktop",
-                "description": "Control the desktop. Use full-screen coordinates: x=0 left to 1000 right, y=0 top to 1000 bottom. Aim at the center. Use type for content, key for shortcuts. To point without clicking use label(x,y,text); clear removes labels. Every batch returns a new screen. Use observe alone to read the current screen or wait for loading without input.",
+                "description": "Control the desktop. Use full-screen coordinates: x=0 left to 1000 right, y=0 top to 1000 bottom. Aim at the center. Use type for content, key for shortcuts. To point without clicking use label(x,y,text); clear removes labels. Every batch returns a new screen and, when readable, controls: the focused window's controls as id role \"label\" @x,y with exact positions. To click a listed control pass its element id (x,y optional); prefer it over estimating pixels. Always name the control in target. Use observe alone to read the current screen or wait for loading without input.",
                 "parameters": {
                     "type": "OBJECT",
                     "properties": {
@@ -347,6 +349,7 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
                                         "type": "STRING",
                                         "description": "Name the visible control or key effect. To switch tabs, give the title followed by “tab”; include any requested ordinal.",
                                     },
+                                    "element": {"type": "INTEGER", "description": "Control id from the latest controls list; its exact centre is clicked."},
                                     "x": {"type": "INTEGER"},
                                     "y": {"type": "INTEGER"},
                                     "text": {"type": "STRING", "description": "Required for focus (exact window or tab title), open_app (app name), type and label."},
@@ -789,7 +792,11 @@ class Session(SpeechSettle, DesktopScreen):
                 self.rest_wait = (self.epoch, self.last_chunk, time.monotonic())
         # Read/verify receipts carry magnified tiles of the frame just sent.
         detail = None if silent or result.get("error") else self.read_detail(result)
+        if detail is None and not silent and not result.get("error"):
+            full = getattr(self, "full_detail", None)
+            detail = full(result) if callable(full) and live_transport.part_media() else None
         if detail:
+            detail = (live_transport.media_parts(detail[0]), detail[1])
             result = {**result, "detail": detail[1]}
             log("detail_tiles", n=detail[1]["images"], of=detail[1]["of_tiles"], frame=self.frame)
         trace.model("send", result, call_id=cid, epoch=self.epoch, frame=self.frame)
@@ -993,6 +1000,11 @@ class Session(SpeechSettle, DesktopScreen):
             # A late frame still answers the batch nothing observed yet.
             evidence_before, evidence_steps = pending
         observe = getattr(self, "observe_after_action", None)
+        snapshot = getattr(self, "controls_snapshot", None)
+        controls = None
+        if not annotations and callable(snapshot) and os.getenv("HUD_WINDWALKER_CONTROLS", "1") != "0":
+            # Read the tree while the post-input frame settles; bounded so it never stalls a reply.
+            controls = a.create_task(a.to_thread(self.settled_controls, snapshot))
         if not annotations and callable(observe):
             # Outside self.lock: the frame scheduler may need it. The model
             # should judge its next step from the screen after this input.
@@ -1012,7 +1024,17 @@ class Session(SpeechSettle, DesktopScreen):
                     screen["evidence"] = found
             if not observed_frame and evidence_steps:
                 chain["unobserved"] = (evidence_before, list(evidence_steps))
-            log("observation", **screen, elapsed_ms=round(1000 * (time.monotonic() - started)))
+            if controls is not None and observed_frame:
+                try:
+                    listed = await a.wait_for(a.shield(controls), max(0.05, CONTROLS_WAIT - (time.monotonic() - started)))
+                except TimeoutError:
+                    listed = ""
+                    log("controls_late")
+                if listed:
+                    screen["controls"] = listed
+            listed_n = len(str(screen["controls"]).split("; ")) if "controls" in screen else 0
+            log("observation", **{k: v for k, v in screen.items() if k != "controls"}, controls=listed_n,
+                elapsed_ms=round(1000 * (time.monotonic() - started)))
         if n:
             chain["at"] = time.monotonic()
         followups = max(0, FOLLOWUP_BATCHES + 1 - chain["batches"])
@@ -1038,6 +1060,11 @@ class Session(SpeechSettle, DesktopScreen):
             "note": note
             + (CLIPBOARD_NOTE if any(op.get("key") in COPY_KEYS for op in steps) else ""),
         }
+
+    @staticmethod
+    def settled_controls(snapshot):
+        time.sleep(POST_INPUT_CONTROLS)
+        return snapshot()
 
     @staticmethod
     def result_note(more, fresh, delivered):
@@ -1196,6 +1223,9 @@ class Session(SpeechSettle, DesktopScreen):
         self.uncertain_input = False
         self.input_started = False
         try:
+            resolve = getattr(self, "resolve_controls", None)
+            if callable(resolve):
+                resolve(steps)  # listed control ids -> exact points, before replay and policy checks
             self.validate_turn(steps, followup)
             self.used = True
             if chain is None:
@@ -1635,7 +1665,7 @@ class Session(SpeechSettle, DesktopScreen):
             fail("Microphone stopped · check desktop permissions")
             return None
         deadline = time.monotonic() + live_transport.LIMIT
-        emit("status", "Connecting to Gemini Live 1…")
+        emit("status", "Connecting live session…")
         return deadline
 
     async def serve(self, deadline, watchdog, credential):

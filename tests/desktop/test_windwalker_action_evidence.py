@@ -2,10 +2,11 @@
 
 import json
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
-from apps.desktop.scripts import windwalker_screen as WS
+from apps.desktop.scripts import windwalker_live as WL, windwalker_screen as WS
 from tests.desktop.test_windwalker_turns import Base, call
 
 def canvas():
@@ -183,7 +184,19 @@ class BatchResult(Base):
         (l, t, r, b), = receipt["response"]["detail"]["boxes"]
         self.assertTrue(l <= 820 <= r and t <= 30 <= b, receipt["response"]["detail"])
 
+    async def test_actions_without_tiles_get_one_high_resolution_frame(self):
+        self.enterContext(patch.object(WL, "_part_media_refused", False))
+        self.share(canvas(), meta={"focus": [0, 0, 1000, 1000], "protected": False})
+        result = {"delivered": 1, "steps": ["click"], "frame": 15, "fresh_frame": True, "screen": "little_change"}
+        await self.s.respond(call("click", []), result)
+        parts = self.responses()[0]["parts"]
+        self.assertEqual(len(parts), 1)
+        self.assertEqual(parts[0]["mediaResolution"], {"level": "MEDIA_RESOLUTION_ULTRA_HIGH"})
+        await self.s.respond(call("late", []), {**result, "fresh_frame": False})
+        self.assertNotIn("parts", self.responses()[1])
+
     async def test_click_without_target_evidence_has_no_detail(self):
+        self.enterContext(patch.object(WL, "part_media", lambda: None))  # tile rules only
         self.share(canvas(), meta={"focus": [0, 0, 1000, 1000], "protected": False})
         result = {"delivered": 1, "steps": ["click"], "frame": 15, "fresh_frame": True, "screen": "little_change"}
         await self.s.respond(call("click", []), result)
@@ -193,6 +206,7 @@ class BatchResult(Base):
         self.assertNotIn("parts", self.responses()[1])
 
     async def test_detail_budget_per_turn(self):
+        self.enterContext(patch.object(WL, "part_media", lambda: None))  # tile rules only
         image = self.share(canvas(), meta={"focus": [0, 0, 1000, 1000], "protected": False})
         result = {"delivered": 0, "steps": [], "frame": 15, "fresh_frame": True, "screen": "little_change"}
         for i in range(4):
@@ -205,6 +219,7 @@ class BatchResult(Base):
         self.assertTrue(self.responses()[-1].get("parts"))
 
     async def test_no_detail_when_held_paused_protected_or_stale(self):
+        self.enterContext(patch.object(WL, "part_media", lambda: None))  # tile rules only
         result = {"delivered": 0, "steps": [], "frame": 15, "fresh_frame": True, "screen": "little_change"}
         ok = {"focus": [0, 0, 1000, 1000], "protected": False}
         cases = [("held", True, ok), ("paused", True, ok), ("frame", 16, ok), ("epoch", self.s.epoch + 1, ok),

@@ -1227,6 +1227,7 @@ class NativeScreen(DesktopScreen):
                 elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements or []
         except (RuntimeError, OSError, ValueError, TimeoutError, AttributeError):
             elements = []  # canvas / custom-drawn / hung provider: the point route still works
+        x, y = self.grounded_point(op, elements, x, y)
         x, y = self.entry_point(op, elements, x, y)
         try:
             element = self.hit(elements, x, y) if elements else None
@@ -1249,6 +1250,66 @@ class NativeScreen(DesktopScreen):
         self.physical_click(x, y, 2 if name == "double_click" else 1)
         time.sleep(0.08)
         return self.current()[0]  # a click that raised a protected surface stops the batch
+
+    def grounded_point(self, op, elements, x, y):
+        """Exact centre from the live accessibility tree: a listed control id, else the one control
+        named by the model's target near its point. Never guesses between equally named controls."""
+        from . import windwalker_grounding as grounding
+
+        control = op.get("_control") if isinstance(op, dict) else None
+        size = self.native_size
+        if control is not None:
+            live = grounding.same_control(control, elements, size) if elements else None
+            if live is None:
+                raise ValueError("Target changed")  # the listed control is gone or moved: nothing sent
+            found = live
+        else:
+            found = grounding.named_control(op.get("target"), elements, x, y, size) if elements else None
+            if found is None:
+                return x, y
+        left, top, width, height = found.bounds
+        if control is None and left <= x < left + width and top <= y < top + height:
+            return x, y  # already on the named control: keep the model's point
+        cx, cy = left + width // 2, top + height // 2
+        if (cx, cy) != (x, y):
+            self.rt().log("grounded", via="id" if control is not None else "name", dx=cx - x, dy=cy - y)
+        return cx, cy
+
+    def controls_snapshot(self):
+        """Compact text list of the focused window's controls for the model; '' when unreadable."""
+        from types import SimpleNamespace
+
+        from . import windwalker_grounding as grounding
+
+        try:
+            wid, pid = self.current()
+            cap = self.b.capture(mode="ax", pid=pid, window_id=wid)
+        except (ValueError, RuntimeError, OSError, TimeoutError, AttributeError):
+            return ""
+        rows = grounding.control_rows(cap.elements or [], wid, pid, self.native_size)
+        self._controls = SimpleNamespace(at=time.monotonic(), wid=wid, pid=pid, rows={r.id: r for r in rows})
+        return grounding.format_controls(rows)
+
+    def resolve_controls(self, steps):
+        """Turn ``element`` ids from the latest controls list into points, in place."""
+        snap = getattr(self, "_controls", None)
+        for op in steps:
+            if not isinstance(op, dict) or "element" not in op:
+                continue
+            ident = op.pop("element")
+            control = snap.rows.get(ident) if snap is not None and type(ident) is int else None
+            if control is not None and time.monotonic() - snap.at <= 120:
+                try:
+                    current = self.current() == (snap.wid, snap.pid)
+                except ValueError:
+                    current = False
+                if current:
+                    op["x"], op["y"] = control.center
+                    op.setdefault("target", control.label)
+                    op["_control"] = {"role": control.role, "label": control.label, "bounds": list(control.bounds)}
+                    continue
+            if "x" not in op or "y" not in op:
+                raise ValueError("Target changed")  # stale id and no point to fall back to
 
     def control_context(self, op):
         self._ax_last = self._checked_click = None

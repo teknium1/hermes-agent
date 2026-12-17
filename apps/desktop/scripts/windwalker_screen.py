@@ -301,6 +301,7 @@ DETAIL_PER_REPLY = 2
 DETAIL_PER_TURN = 4
 DETAIL_STEPS = frozenset({"type", "key"})
 FRAME_BOX = (1600, 1000)  # largest live video frame sent to the model
+FULL_DETAIL_MAX = 2560  # px: widest high-resolution screenshot attached to a tool result
 POST_INPUT_SETTLE = 0.12  # s: let the target repaint before the post-input capture
 POST_INPUT_GAP = 0.25  # s: closest an input-driven capture follows the previous one
 FRAME_PERIOD = 1.01  # s: idle cadence
@@ -956,6 +957,38 @@ class DesktopScreen:
         self._detail_spent = (self.epoch, used + len(parts))
         return parts, {"images": len(parts), "of_tiles": total, "boxes": shown,
                        "note": "Attached images magnify these boxes of the current frame; read text from them."}
+
+    def full_detail(self, result):
+        """The whole frame just sent, at native detail, for a result that attached no tiles.
+
+        Video frames are capped at a few hundred tokens; one high-resolution
+        image per decision point is what computer-use grounding expects. Cut
+        ONLY from the frame already shared (same capture), never a new grab.
+        """
+        shared = getattr(self, "_shared_jpeg", None)
+        if (not shared or not self.listening() or getattr(self, "held", False) or self.paused
+                or result.get("error") or not result.get("fresh_frame")):
+            return None
+        frame = result.get("frame")
+        if shared[0] != self.epoch or shared[1] != frame or self.frame != frame:
+            return None
+        meta = shared[3] if len(shared) > 3 and isinstance(shared[3], dict) else {}
+        if meta.get("protected"):
+            return None  # focus unknown: the video frame alone is the record
+        native = shared[4] if len(shared) > 4 and isinstance(shared[4], Image.Image) else None
+        if native is None:
+            data = shared[2]  # the sent JPEG is already full resolution
+        else:
+            image = native.convert("RGB")
+            if image.width > FULL_DETAIL_MAX:
+                image = image.resize((FULL_DETAIL_MAX, round(image.height * FULL_DETAIL_MAX / image.width)),
+                                     Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            image.save(buf, "JPEG", quality=85)
+            data = base64.b64encode(buf.getvalue()).decode()
+        return [{"inlineData": {"mimeType": "image/jpeg", "data": data}}], {
+            "images": 1, "of_tiles": 1, "boxes": [[0, 0, 1000, 1000]],
+            "note": "High-resolution copy of the current frame; same 0-1000 coordinates."}
 
     def change_evidence(self, before, steps):
         """Text-free before/after evidence local to the batch's own targets."""

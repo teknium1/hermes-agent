@@ -1,4 +1,4 @@
-"""Hermes Windwalker branding: nothing the user sees or hears names the upstream vendor."""
+"""Hermes Windwalker branding: the vendor is named only where the user's own key and billing are."""
 
 import ast
 import re
@@ -12,6 +12,8 @@ SCRIPTS = ROOT / "apps/desktop/scripts"
 VENDOR = re.compile(r"gemini|google", re.IGNORECASE)
 # Wire identifiers the worker must keep sending; never shown to the user.
 WIRE = re.compile(r"^(?:https?|wss)://|^(?:models/)?gemini-[0-9a-z.-]+$")
+# Direct-key setup: the user must know whose key and bill this is.
+DISCLOSURE = re.compile(r"API key|GEMINI_API_KEY|GOOGLE_API_KEY|billing|[.]dpapi")
 
 
 def literals(path):
@@ -51,7 +53,7 @@ class Brand(unittest.TestCase):
             (name, s)
             for name in files
             for s in literals(SCRIPTS / name)
-            if VENDOR.search(s) and not WIRE.search(s)
+            if VENDOR.search(s) and not WIRE.search(s) and not DISCLOSURE.search(s)
         ]
         self.assertEqual(leaks, [])
 
@@ -69,10 +71,11 @@ class Brand(unittest.TestCase):
 
         for code in (None, 401, 402, 403, 429, 500, 503):
             exc = HTTPFailure(code)
-            self.assertNotRegex(L.failure_message(exc), VENDOR)
+            text = L.failure_message(exc)
+            self.assertTrue(not VENDOR.search(text) or DISCLOSURE.search(text), text)
 
-    def test_in_app_doc_is_unbranded(self):
-        self.assertNotRegex((ROOT / "apps/desktop/WINDWALKER.md").read_text(encoding="utf-8"), VENDOR)
+    def test_in_app_doc_names_the_key_it_needs(self):
+        self.assertIn("GEMINI_API_KEY", (ROOT / "apps/desktop/WINDWALKER.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
