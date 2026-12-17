@@ -136,7 +136,11 @@ def desktop_windows():
         name = app_name(pid.value)
         if not name:
             raise OSError("Window identity unavailable")
-        rows.append(dict(window_id=hwnd, pid=pid.value, title=title.value, app_name=name,
+        # Skip non-activating overlays and the desktop shell for tab lookup only.
+        cls = c.create_unicode_buffer(256)
+        user.GetClassNameW(h, cls, len(cls))
+        can_focus = not (user.GetWindowLongW(h, -20) & 0x08000000) and cls.value not in {"Progman", "WorkerW"}
+        rows.append(dict(window_id=hwnd, pid=pid.value, title=title.value, app_name=name, can_focus=can_focus,
                          off_screen=False, z_index=-len(rows)))
 
     @c.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)

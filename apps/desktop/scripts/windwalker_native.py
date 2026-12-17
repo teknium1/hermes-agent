@@ -571,9 +571,45 @@ class NativeScreen(DesktopScreen):
         rows = [w for w in available if want in str(w.get("title", "")).casefold()]
         exact = [w for w in rows if str(w.get("title", "")).strip().casefold() == want]
         matches = exact if len(exact) == 1 else rows
+        if not matches and sys.platform == "win32":
+            return self.focus_tab(available, want, epoch)
         if len(matches) != 1:
             raise ValueError("Ambiguous window")
         return self.activate_window(matches[0], epoch)
+
+    def focus_tab(self, rows, want, epoch):
+        # Inactive tabs have no top-level window title. Search visible app
+        # windows for a unique exact accessibility name, never page links.
+        candidates = [r for r in rows if r.get("can_focus", True) and r.get("title") and not self.sensitive(r)]
+        if len(candidates) > 6:
+            raise ValueError("Ambiguous window")
+
+        def tabs(row):
+            self.guard(epoch)
+            pid, wid = int(row["pid"]), int(row["window_id"])
+            elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements
+            return [e for e in elements if e.role.casefold() == "tabitem"
+                    and (e.label or "").strip().casefold() == want
+                    and e.pid == pid and e.window_id == wid and not terminal_control(e)]
+
+        matches = [r for r in candidates for _ in tabs(r)]
+        if not matches:
+            raise ValueError("No window")
+        if len(matches) != 1:
+            raise ValueError("Ambiguous window")
+        row = matches[0]
+        wid = self.activate_window(row, epoch)
+        current = tabs(row)
+        self.guard(epoch)
+        if len(current) != 1 or self.current() != (wid, row["pid"]):
+            raise ValueError("Target changed")
+        result = self.b.click(element=current[0].index, click_count=1, delivery_mode="foreground")
+        if not getattr(result, "ok", False):
+            raise ValueError("Input unavailable")
+        self.settle(wid)
+        if self.current()[0] != wid:
+            raise ValueError("Focus changed")
+        return wid
 
     def activate_window(self, row, epoch):
         wid, pid = int(row["window_id"]), int(row["pid"])

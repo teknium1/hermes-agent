@@ -240,6 +240,18 @@ class Native(unittest.TestCase):
             self.assertEqual(s.open_app(op, 0), 22)
             launch.assert_called_once_with(app)
 
+    def test_focus_inactive_tab_requires_unique_exact_identity(self):
+        tab = el(8, 10, 10, 80, 25)
+        tab.role, tab.label = "TabItem", "Travel"
+        s = Fake([win(10, 100, "Work", "App", 1)], [tab])
+        self.assertEqual(s.focus_tab(s.wins, "travel", 0), 10)
+        self.assertIn(("click", 8, 1, "foreground"), s.calls)
+        s.elements = [tab, tab]
+        with self.assertRaisesRegex(ValueError, "Ambiguous window"):
+            s.focus_tab(s.wins, "travel", 0)
+        with self.assertRaisesRegex(ValueError, "No window"):
+            s.focus_tab(s.wins, "tra", 0)
+
     def test_click_resolves_one_element(self):
         # Button nested inside its toolbar: the innermost wins. Native point (500,250) for (500,500).
         s = Fake(
