@@ -6,29 +6,30 @@ from pathlib import Path
 import shutil
 import sys
 
-from hermes_cli.nous_account import NousPortalAccountInfo, get_nous_portal_account_info
+def gemini_key():
+    """Read only this Desktop profile. Never pass the key to the renderer or driver."""
+    from dotenv import dotenv_values
+    from hermes_constants import get_hermes_home
 
-
-def eligible(account: NousPortalAccountInfo) -> bool:
-    # Portal decides whether this organisation’s credits are usable, not a raw balance.
-    access = account.paid_service_access_info
-    return (
-        account.logged_in
-        and account.fresh
-        and account.source == "account_api"
-        and not account.error
-        and not account.is_anonymous_tier
-        and (account.portal_base_url or "").rstrip("/")
-        == "https://portal.nousresearch.com"
-        and account.is_paid
-        and access is not None
-        and access.allowed is True
-        and not access.member_spend_cap_exceeded
-        and (
-            access.reason == "usable_credits"
-            or (access.has_active_subscription is True and access.active_subscription_is_paid is True)
-        )
-    )
+    home = get_hermes_home()
+    values = dotenv_values(home / ".env", interpolate=False)
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        value = (values.get(name) or "").strip()
+        if value.isascii() and value.replace("-", "").replace("_", "").isalnum():
+            return value
+    if sys.platform == "win32":
+        sealed = home / "windwalker-gemini.dpapi"
+        if sealed.is_file():
+            try:
+                import pywintypes
+                import win32crypt
+            except ImportError:
+                return None
+            try:
+                return win32crypt.CryptUnprotectData(sealed.read_bytes(), None, None, None, 1)[1].decode("ascii")
+            except (OSError, ValueError, pywintypes.error):
+                return None
+    return None
 
 
 def driver_settings(
@@ -237,10 +238,9 @@ def main() -> int:
             return 2
     elif sys.argv[1:] != ["--check"]:
         return 2
-    # Fresh /api/oauth/account read; refreshes an expired stored access token first,
-    # so a subscriber is not refused just because the last token lapsed.
-    account = get_nous_portal_account_info(force_fresh=True)
-    if account is None or not eligible(account):
+    credential = gemini_key()
+    if not credential:
+        notify("Windwalker needs GEMINI_API_KEY in the local Hermes .env")
         return 42
     if sys.argv[1:] == ["--check"]:
         return 0
@@ -250,7 +250,7 @@ def main() -> int:
         notify(missing_component(exc))
         return 1
 
-    return run(start_driver)
+    return run(start_driver, credential)
 
 
 if __name__ == "__main__":

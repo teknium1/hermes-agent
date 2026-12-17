@@ -1,23 +1,22 @@
-"""One consent, one gateway meter, bounded Google Live connections."""
+"""Direct Gemini Live 1 streaming with bounded reconnects."""
 
 import asyncio as a
 import json
 import re
 import time
-import urllib.parse
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from datetime import datetime
 
 import websockets
 
 LIMIT = 7200
 DETACH_SECONDS = 2
-ENDPOINT = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained"
+ENDPOINT = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
 
 LOCAL_FAILURES = {
     "Microphone stopped": "Microphone stopped · check desktop permissions",
+    "Paused at reconnect": "Sharing paused at reconnect · start again to resume",
     "Connection unstable": "Live connection kept dropping · session ended",
 }
 
@@ -25,26 +24,18 @@ LOCAL_FAILURES = {
 def failure_message(exc):
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(exc, PermissionError):
-        return "Could not verify Nous account access · session ended"
+        return "Google rejected the Gemini API key"
     if type(exc) is RuntimeError and str(exc) in LOCAL_FAILURES:
         # Not a network fault: sending the user to their router hides the cause.
         return LOCAL_FAILURES[str(exc)]
     if isinstance(status, int) and status >= 500:
         return "Live service unavailable · try again later"
     return {
-        402: "Not enough Nous credits · check your balance",
-        403: "Access declined · check your Nous plan or credits",
-        401: "Sign in to Nous again to continue",
+        402: "Check billing on your Google API project",
+        403: "Gemini Live access denied · check Google API key restrictions",
+        401: "Invalid Gemini API key",
         429: "Live session limit reached · try again later",
     }.get(status, "Live connection ended · check your network and start again")
-
-
-def timestamp(value):
-    if isinstance(value, str):
-        parsed = datetime.fromisoformat(value)
-        if parsed.tzinfo is not None:
-            return parsed.timestamp()
-    raise ValueError("Missing gateway deadline")
 
 
 @dataclass(frozen=True)
@@ -57,38 +48,36 @@ class Window:
     def rotate(self):
         return max(self.renew + 1, self.end - 12)
 
-    @classmethod
-    def parse(cls, receipt, sid, number):
-        offset = time.monotonic() - time.time()
-        end = timestamp(receipt.get("expires_at")) + offset
-        renew = timestamp(receipt.get("renew_from")) + offset
-        if (
-            receipt.get("id") != sid
-            or type(receipt.get("segment")) is not int
-            or receipt["segment"] != number
-            or not 0 < end - time.monotonic() <= 1320
-            or not end - 1200 <= renew < end
-        ):
-            raise ValueError("Unexpected gateway window")
-        return cls(number, renew, end)
 
-
-def connect(response):
-    if response["ws_url"] != ENDPOINT or not response["token"]:
-        raise ValueError("Unexpected Live endpoint")
+def connect(api_key):
     return websockets.connect(
-        ENDPOINT + "?access_token=" + urllib.parse.quote(response["token"], safe=""),
-        close_timeout=1,
-        open_timeout=8,
+        ENDPOINT, additional_headers={"x-goog-api-key": api_key},
+        close_timeout=1, open_timeout=8,
     )
 
 
-async def setup(ws, handle):
-    config = {"model": "models/gemini-4-live"}
-    if handle:
-        config["sessionResumption"] = {"handle": handle}
-    await ws.send(json.dumps({"setup": config}))
-    if "setupComplete" not in json.loads(await a.wait_for(ws.recv(), 7)):
+def google_setup(spec, handle=None):
+    return {
+        "model": "models/" + spec["model"],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "thinkingConfig": {"thinkingLevel": spec.get("thinking_level", "MINIMAL")},
+        },
+        "systemInstruction": {"parts": [{"text": spec["system_instruction"]}]},
+        "inputAudioTranscription": {}, "outputAudioTranscription": {},
+        "sessionResumption": {"handle": handle} if handle else {},
+        "contextWindowCompression": {"slidingWindow": {}},
+        "realtimeInputConfig": {"automaticActivityDetection": {
+            "silenceDurationMs": spec["vad"]["silence_duration_ms"],
+            "endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
+        }},
+        "tools": [{"functionDeclarations": spec["tools"]}],
+    }
+
+
+async def setup(ws, spec, handle):
+    await ws.send(json.dumps({"setup": google_setup(spec, handle)}))
+    if "setupComplete" not in json.loads(await a.wait_for(ws.recv(), 10)):
         raise ValueError("Setup failed")
 
 
@@ -140,7 +129,7 @@ async def pump(session, window, deadline, log):
             session.resume_handle = None
             return not session.stop.is_set()
         # Google sometimes retires a connection without GoAway. Never retry
-        # policy or protocol refusals. The gateway caps re-mints per segment.
+        # policy or protocol refusals. The outer loop bounds reconnects.
         if exc.rcvd is not None and exc.rcvd.code not in (1011, 1012, 1013):
             raise
         return not session.stop.is_set()
@@ -150,47 +139,6 @@ async def pump(session, window, deadline, log):
         for task in [*tasks, rotate]:
             task.cancel()
         await a.gather(*tasks, rotate, return_exceptions=True)
-
-
-async def renew(session, path, window, api, current=None):
-    # Explicit segment numbers make a lost response retry a re-mint, not a
-    # second charge. Never create a replacement session behind the user's back.
-    if session.stop.is_set() or session.paused or getattr(session, "held", False):
-        return None
-    if not await a.to_thread(session.check_renewal):
-        raise PermissionError("Subscription could not be confirmed")
-    number = window.number + int(time.monotonic() >= window.renew)
-    # Google allows the same ephemeral credential with a resumption handle
-    # during its original lifetime, even with uses=1. A new paid window always
-    # requires a gateway renewal. See Live API ephemeral-tokens documentation.
-    if blocked(session):
-        return None
-    if current and session.resume_handle and number == window.number:
-        return current, window
-    for attempt in range(2):
-        if session.stop.is_set() or session.paused or getattr(session, "held", False):
-            return None
-        try:
-            # The gateway's renew schema starts at 2. Segment one uses
-            # replayCreate: identical key AND payload, no second hold.
-            if number == 1:
-                result = await a.to_thread(api, "POST", **session.create_request)
-            else:
-                result = await a.to_thread(
-                    api, "POST", path + "/renew", json={"segment": number}
-                )
-            break
-        except OSError as exc:
-            status = getattr(getattr(exc, "response", None), "status_code", 0)
-            if attempt or 400 <= status < 500:
-                raise
-            await a.sleep(1)
-    following = Window.parse(result["session"], path[1:], number)
-    if number != window.number and following.end <= window.end + 1:
-        raise ValueError("Renewal did not extend the window")
-    if number == window.number and abs(following.end - window.end) > 1:
-        raise ValueError("Reissue changed the paid window")
-    return result, following
 
 
 def retirement(notice):
@@ -240,15 +188,15 @@ def blocked(session):
     return session.stop.is_set() or session.paused or getattr(session, "held", False)
 
 
-async def open_stream(stack, session, response, log):
+async def open_stream(stack, session, credential, spec, log):
     for attempt in range(2):
         if blocked(session):
             return None
-        ws = await stack.enter_async_context(connect(response))
+        ws = await stack.enter_async_context(connect(credential))
         if blocked(session):
             return None
         try:
-            await setup(ws, session.resume_handle)
+            await setup(ws, spec, session.resume_handle)
             return ws
         except websockets.ConnectionClosedError as exc:
             if not session.resume_handle or not expired_resume(exc):
@@ -380,85 +328,42 @@ def announce(session, native, restored, emit):
         emit("action", "Audio interrupted · repeat your instruction")
 
 
-def at_limit(window, deadline):
-    now = time.monotonic()
-    return deadline - now <= 15 or (window.end >= deadline - 2 and now >= window.renew)
-
-
-async def handoff(session, window, deadline, path, api, response, emit, remints):
-    if at_limit(window, deadline) or session.stop.is_set():
-        return None
-    if session.inflight and not session.inflight.done():
-        raise RuntimeError("Action pending at reconnect")
-    if remints >= 2 and not session.resume_handle and time.monotonic() < window.renew:
-        raise RuntimeError("Connection unstable")
-    emit("status", "Reconnecting…")
-    if session.resume_handle:
-        await a.sleep(DETACH_SECONDS)
-    if at_limit(window, deadline):
-        return None
-    renewed = await renew(session, path, window, api, response)
-    if not renewed or blocked(session):
-        if not session.stop.is_set():
-            emit("error", "Sharing was paused at renewal · session ended")
-        return None
-    return renewed
-
-
-async def stream(session, path, response, deadline, api, emit, log):
-    window = Window.parse(response["session"], path[1:], 1)
-    # One minimum charge per *issued* segment, not once per socket. Derive
-    # boundaries from the server instead of assuming ten-minute windows.
-    first_start = (
-        timestamp(response["session"]["expires_at"])
-        - response["session"]["segment_seconds"]
-    )
-    resumed = False
+async def stream(session, credential, spec, deadline, emit, log):
+    # Rotate before Google's socket limit. The API key stays in this worker;
+    # session handles preserve context but never authorize new desktop input.
     started = time.monotonic()
-    remints = drops = 0
+    drops = 0
+    number = 0
     while not session.stop.is_set():
+        now = time.monotonic()
+        if deadline - now <= 15:
+            return
+        number += 1
+        end = min(deadline, now + 540)
+        window = Window(number, end - 30, end)
         async with AsyncExitStack() as stack:
-            ws = await open_stream(stack, session, response, log)
+            ws = await open_stream(stack, session, credential, spec, log)
             if blocked(session):
                 if not session.stop.is_set():
-                    emit("error", "Sharing was paused at renewal · session ended")
+                    raise RuntimeError("Paused at reconnect")
                 return
             if ws is None:
-                # Resume rejected twice: reissue within the authorized window,
-                # never open another billing chain or replay old desktop work.
                 session.resume_handle = None
             else:
                 if not session.resume_handle:
                     started = time.monotonic()
-                await connected(session, ws, window, resumed, emit, log)
+                await connected(session, ws, window, number > 1, emit, log)
                 if not await pump(session, window, deadline, log):
                     return
                 retire(session)
-        if drops >= 5 and time.monotonic() < window.renew:
-            raise RuntimeError("Connection unstable")
-        renewed = await handoff(
-            session, window, deadline, path, api, response, emit, remints
-        )
-        if not renewed:
+        if session.stop.is_set() or deadline - time.monotonic() <= 15:
             return
-        replacement, following = renewed
-        if following.number == window.number:
-            remints += int(replacement is not response)
-            drops += 1
-        else:
-            remints = drops = 0
-        response = replacement
-        if following.number > window.number:
-            # Only on an already-issued renewal, never buy an extra segment.
-            if session.resume_handle and refresh_due(following, started, deadline):
-                log("context_refresh", age=round(time.monotonic() - started))
-                session.resume_handle = None
-            receipt = response["session"]
-            seconds = receipt["segment_seconds"]
-            start = timestamp(receipt["expires_at"]) - seconds
-            emit(
-                "billing-floor",
-                str(min(LIMIT, round(start - first_start) + min(60, seconds))),
-            )
-        window = following
-        resumed = True
+        if session.inflight and not session.inflight.done():
+            raise RuntimeError("Action pending at reconnect")
+        drops = drops + 1 if time.monotonic() - now < 30 else 0
+        if drops > 3:
+            raise RuntimeError("Connection unstable")
+        emit("status", "Reconnecting…")
+        if session.resume_handle and refresh_due(window, started, deadline):
+            session.resume_handle = None
+        await a.sleep(DETACH_SECONDS)

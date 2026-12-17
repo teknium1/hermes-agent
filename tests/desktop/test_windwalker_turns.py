@@ -8,7 +8,6 @@ from unittest.mock import patch
 from PIL import Image
 
 from apps.desktop.scripts import windwalker as W
-from datetime import UTC
 from tests.waiting import async_wait_until
 
 
@@ -665,78 +664,6 @@ class Close(Base):
         self.s.halt("stdin_eof")
         self.assertTrue(self.s.stop.is_set())
 
-    async def test_retry_and_confirm(self):
-        n = {"post": 0}
-
-        def api(method, path="", **kw):
-            if method == "POST":
-                n["post"] += 1
-                if n["post"] < 3:
-                    raise OSError("net")
-                return {}
-            return {"session": {"status": "closed"}}
-
-        W.api, old = api, W.api
-        try:
-            self.assertTrue(await self.s.close("/gls_x"))
-        finally:
-            W.api = old
-        self.assertEqual(n["post"], 3)
-        self.assertEqual(self.events[-1][0], "closed")
-
-    async def test_closed_receipt_survives_parent_exit(self):
-        from unittest.mock import patch
-
-        with (
-            patch.object(W, "api", return_value={"session": {"status": "closed"}}),
-            patch.object(W, "emit", side_effect=BrokenPipeError),
-        ):
-            self.assertTrue(await self.s.close("/gls_x"))
-
-    async def test_unconfirmed(self):
-        def api(method, path="", **kw):
-            raise OSError("down")
-
-        W.api, old = api, W.api
-        try:
-            self.assertFalse(await self.s.close("/gls_x"))
-        finally:
-            W.api = old
-        self.assertEqual(self.events[-1][0], "error")
-
-    async def test_renew_retry_is_bound_to_one_segment_and_pause_cannot_spend(self):
-        from datetime import datetime, timedelta
-        from unittest.mock import patch
-        from apps.desktop.scripts import windwalker_live as live
-
-        now = datetime.now(UTC)
-        calls = []
-
-        def api(method, path, json):
-            calls.append((method, path, json))
-            if len(calls) == 1:
-                raise OSError("lost response")
-            return {
-                "session": dict(
-                    id="gls_x",
-                    segment=2,
-                    expires_at=(now + timedelta(seconds=604)).isoformat(),
-                    renew_from=(now + timedelta(seconds=544)).isoformat(),
-                )
-            }
-
-        window = live.Window(1, time.monotonic() - 30, time.monotonic() + 4)
-        with patch.object(self.s, "check_renewal", return_value=True):
-            renewed = await live.renew(self.s, "/gls_x", window, api)
-            self.assertEqual(renewed[1].number, 2)
-            self.s.pause(True)
-            self.assertIsNone(await live.renew(self.s, "/gls_x", window, api))
-            self.s.pause(False)
-            with patch.object(self.s, "check_renewal", return_value=False):
-                with self.assertRaises(PermissionError):
-                    await live.renew(self.s, "/gls_x", window, api)
-        self.assertEqual(calls, [("POST", "/gls_x/renew", {"segment": 2})] * 2)
-
     async def test_reconnect_requires_new_speech_before_replayed_input(self):
         self.s.live = True
         self.s.await_speech = True
@@ -750,31 +677,6 @@ class Close(Base):
         self.assertEqual(self.s.turn_text, "")
         self.assertTrue(self.s.go_away.is_set())
 
-    def test_windows(self):
-        from datetime import datetime, timedelta
-        from apps.desktop.scripts.windwalker_live import Window
-
-        now = datetime.now(UTC)
-        receipt = dict(
-            id="gls_x",
-            segment=1,
-            expires_at=(now + timedelta(seconds=600)).isoformat(),
-            renew_from=(now + timedelta(seconds=540)).isoformat(),
-        )
-        window = Window.parse(receipt, "gls_x", 1)
-        self.assertAlmostEqual(window.end - time.monotonic(), 600, delta=2)
-        self.assertGreaterEqual(window.rotate, window.renew)
-        self.assertLess(window.rotate, window.end)
-        for change in [
-            dict(id="gls_y"),
-            dict(segment=2),
-            dict(expires_at="bad"),
-            dict(renew_from=None),
-            dict(expires_at=now.isoformat()),
-        ]:
-            with self.assertRaises(ValueError):
-                Window.parse(receipt | change, "gls_x", 1)
-
     async def test_resumption_handle_invalidated_during_tool_call(self):
         self.s.ws = FakeWS(
             [{"sessionResumptionUpdate": {"resumable": True, "newHandle": "example"}}]
@@ -787,9 +689,7 @@ class Close(Base):
         self.assertNotIn("example", W.logfile.getvalue())
 
 
-class Billing(Base):
-    """Nothing is bought before the desktop can be shared, and whatever is bought is settled."""
-
+class Startup(Base):
     def setUp(self):
         super().setUp()
         self.s.duplex.last = time.monotonic()  # Chromium delivered PCM
@@ -800,17 +700,6 @@ class Billing(Base):
         self.s.private_frame = lambda: self.shot
         self.calls = []
 
-    def gateway(self, create=None, fail_with=None):
-        def api(method, path="", **kw):
-            self.calls.append((method, path))
-            if fail_with is not None:
-                raise fail_with
-            if method == "POST" and not path:
-                return create() if create else {"session": {"id": "gls_x"}}
-            return {"session": {"status": "closed"}}
-
-        return patch.object(W, "api", api)
-
     def kinds(self):
         return [kind for kind, _ in self.events]
 
@@ -820,7 +709,7 @@ class Billing(Base):
     async def serve(self, opened):
         watchdog = a.create_task(a.Event().wait())
         try:
-            await self.s.serve(*opened, watchdog)
+            await self.s.serve(opened, watchdog, "test")
         finally:
             watchdog.cancel()
 
@@ -829,108 +718,30 @@ class Billing(Base):
             raise ValueError("Empty screen capture")
 
         for frame, text in [
-            (lambda: None, "Hide sensitive windows before sharing your desktop."),
+            (lambda: None, W.capture_failure()),
             (unreadable, W.capture_failure()),
             (lambda: ("bm90IGEganBlZw==", self.shot[1], "7"), W.capture_failure()),
         ]:
             self.events.clear()
             W.reported.clear()
             self.s.private_frame = frame
-            with self.gateway():
-                self.assertIsNone(await self.s.begin())
+            self.assertIsNone(await self.s.begin())
             self.assertEqual(self.calls, [])
             self.assertEqual(self.errors(), [text])
             self.assertNotIn("billable", self.kinds())
 
-    async def test_billable_is_announced_as_soon_as_the_session_exists(self):
-        with self.gateway():
-            path, _, _ = await self.s.begin()
-        self.assertEqual((path, self.calls), ("/gls_x", [("POST", "")]))
-        self.assertEqual(self.kinds(), ["audio-open", "status", "status", "billable"])
-
-    async def test_stop_during_create_closes_the_session_it_bought(self):
-        release = threading.Event()
-
-        def create():
-            release.wait(5)
-            return {"session": {"id": "gls_x"}}
-
-        with self.gateway(create):
-            task = a.create_task(self.s.begin())
-            await async_wait_until(lambda: bool(self.calls), timeout=2)
-            self.s.halt("stop")
-            await a.sleep(0)
-            self.assertFalse(task.done())  # an in-flight create is never abandoned at once
-            release.set()
-            await self.serve(await task)
-        self.assertEqual(self.calls, [("POST", ""), ("POST", "/gls_x/close")])
-        self.assertLess(self.kinds().index("billable"), self.kinds().index("closed"))
-        self.assertEqual(self.errors(), [])
-
-    async def test_stop_with_unknown_create_outcome_never_resends_and_says_so(self):
-        release = threading.Event()
-        with (
-            self.gateway(lambda: release.wait(5) and {}),
-            patch.object(W, "CREATE_GRACE", 0.1),
-        ):
-            task = a.create_task(self.s.begin())
-            await async_wait_until(lambda: bool(self.calls), timeout=2)
-            self.s.halt("stop")
-            self.assertIsNone(await a.wait_for(task, 2))
-            release.set()
-        self.assertEqual(self.calls, [("POST", "")])
-        self.assertEqual(self.errors(), [W.UNCONFIRMED_CREATE])
-
-    async def test_offline_create_is_a_network_error_not_a_usage_scare(self):
-        from requests.exceptions import ConnectTimeout, HTTPError
-
-        with self.gateway(fail_with=ConnectTimeout()):
-            self.assertIsNone(await self.s.begin())
-        self.assertEqual(len(self.calls), 2)
-        self.assertEqual(self.errors(), [W.live_transport.failure_message(OSError())])
-        denied = HTTPError(response=types.SimpleNamespace(status_code=402))
-        self.events.clear(), self.calls.clear(), W.reported.clear()
-        with self.gateway(fail_with=denied):
-            self.assertIsNone(await self.s.begin())
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(self.errors(), ["Not enough Nous credits · check your balance"])
-
-    async def test_settlement_cannot_outlast_the_parent_kill_window(self):
-        self.assertLess(W.SETTLE_SECONDS, 15)
-        hang = threading.Event()
-
-        def api(method, path="", **kw):
-            hang.wait(20)
-            raise OSError("late")
-
-        self.s.halt("stop")
-        began = time.monotonic()
-        with patch.object(W, "api", api), patch.object(W, "SETTLE_SECONDS", 1.2):
-            self.assertFalse(await self.s.close("/gls_x"))
-        hang.set()
-        self.assertLess(time.monotonic() - began, 3)
-        self.assertEqual(self.events[-1], ("error", W.UNCONFIRMED_CLOSE))
-        self.assertNotIn("closed", self.kinds())
-
-    async def test_first_error_survives_generic_failure_and_unsettled_close(self):
-        cause = "Hide sensitive windows before sharing your desktop."
-        W.fail(cause)
-        W.fail(W.live_transport.failure_message(RuntimeError("Live connection ended")))
-        with (
-            self.gateway(fail_with=OSError("down")),
-            patch.object(W, "SETTLE_SECONDS", 0.2),
-        ):
-            self.assertFalse(await self.s.close("/gls_x"))
-        self.assertEqual(self.errors(), [cause, f"{cause} · {W.UNCONFIRMED_CLOSE}"])
+    async def test_google_connect_only_after_valid_capture(self):
+        self.assertGreater(await self.s.begin(), time.monotonic())
+        self.assertNotIn("billable", self.kinds())
 
     async def test_cap_is_announced_once_even_when_the_stream_ends_first(self):
         async def stream(*args):
             return None
 
-        with self.gateway(), patch.object(W.live_transport, "stream", stream):
-            await self.serve(("/gls_x", {}, time.monotonic() + 60))
+        with patch.object(W.live_transport, "stream", stream):
+            await self.serve(time.monotonic() + 60)
         self.assertEqual(self.errors(), [W.CAP_NOTICE])
-        self.assertEqual(self.events[-1][0], "closed")
+        self.assertNotIn("closed", self.kinds())
 
     def test_driver_refusal_reaches_the_parent_and_keeps_its_text(self):
         def start():
@@ -939,7 +750,7 @@ class Billing(Base):
             )
 
         with patch.object(W, "setup_worker"):
-            self.assertEqual(W.run(start), 1)
+            self.assertEqual(W.run(start, "test"), 1)
         self.assertIn("Accessibility and Screen Recording", self.errors()[-1])
 
 

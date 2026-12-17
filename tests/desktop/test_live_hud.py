@@ -8,62 +8,16 @@ import unittest
 from unittest.mock import patch
 
 from apps.desktop.scripts.windwalker_intent import IntentGate, approval_summary
-from dataclasses import replace
-from hermes_cli.nous_account import NousPaidServiceAccessInfo, NousPortalAccountInfo
 from apps.desktop.scripts import live_hud
-from apps.desktop.scripts.live_hud import eligible, driver_settings
+from apps.desktop.scripts.live_hud import driver_settings
 
 
 class LiveHUD(unittest.TestCase):
-    def test_subscription_or_portal_approved_credits(self):
-        access = NousPaidServiceAccessInfo(
-            allowed=True, has_active_subscription=True, active_subscription_is_paid=True
-        )
-        paid = NousPortalAccountInfo(
-            logged_in=True,
-            source="account_api",
-            fresh=True,
-            paid_service_access=True,
-            paid_service_access_info=access,
-            portal_base_url="https://portal.nousresearch.com",
-        )
-        self.assertTrue(eligible(paid))
-        credits = replace(
-            access,
-            has_active_subscription=False,
-            active_subscription_is_paid=False,
-            reason="usable_credits",
-        )
-        self.assertTrue(eligible(replace(paid, paid_service_access_info=credits)))
-        for change in [
-            dict(paid_service_access_info=replace(credits, allowed=False)),
-            dict(
-                paid_service_access_info=replace(
-                    credits, member_spend_cap_exceeded=True
-                )
-            ),
-            dict(paid_service_access=False, paid_service_access_info=credits),
-            dict(fresh=False),
-            dict(logged_in=False),
-            dict(source="jwt"),
-            dict(account_tier="anonymous"),
-            dict(paid_service_access=False),
-            dict(paid_service_access_info=None),
-            dict(portal_base_url="https://example.org"),
-            dict(
-                paid_service_access_info=replace(
-                    access,
-                    has_active_subscription=False,
-                    purchased_credits_remaining=100,
-                )
-            ),
-            dict(
-                paid_service_access_info=replace(
-                    access, active_subscription_is_paid=None
-                )
-            ),
-        ]:
-            self.assertFalse(eligible(replace(paid, **change)))
+    def test_key_required_without_portal(self):
+        with patch.object(sys, "argv", ["live_hud", "--check"]), patch.object(live_hud, "gemini_key", return_value=None):
+            self.assertEqual(live_hud.main(), 42)
+        with patch.object(sys, "argv", ["live_hud", "--check"]), patch.object(live_hud, "gemini_key", return_value="test"):
+            self.assertEqual(live_hud.main(), 0)
 
     def test_only_measured_paths(self):
         self.assertEqual(
@@ -156,8 +110,7 @@ class StartFailures(unittest.TestCase):
             patch.dict(sys.modules, {"apps.desktop.scripts.windwalker": None}),
             patch.object(sys, "argv", ["live_hud", "--desktop"]),
             patch.object(live_hud, "seat_problem", return_value=None),
-            patch.object(live_hud, "get_nous_portal_account_info"),
-            patch.object(live_hud, "eligible", return_value=True),
+            patch.object(live_hud, "gemini_key", return_value="test"),
             contextlib.redirect_stdout(out),
         ):
             self.assertEqual(live_hud.main(), 1)

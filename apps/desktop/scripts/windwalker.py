@@ -9,12 +9,9 @@ import subprocess as sp
 import sys
 import time
 from . import windwalker_live as live_transport
-import uuid
 from pathlib import Path
 
-import requests
 import websockets
-from urllib3.exceptions import NewConnectionError
 from .windwalker_screen import DesktopScreen, typing_timeout
 from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
@@ -32,16 +29,12 @@ from .windwalker_intent import (
 )
 from . import windwalker_trace as trace
 
-from hermes_cli.auth import resolve_nous_access_token
 
 
 def setup_worker():
     # Dedicated, single-use Desktop subprocess. Never open logs or resolve
     # credentials on module import (including test discovery).
-    global key, SPEAK, logfile
-    key = resolve_nous_access_token()
-    if not key:
-        raise RuntimeError("Missing Nous authentication")
+    global SPEAK, logfile
     logfile = None
     if os.getenv("HUD_QA"):
         qa = Path(os.environ["HUD_QA"]).resolve()
@@ -68,12 +61,7 @@ def log(kind, **kw):
     print(json.dumps(dict(at=time.time(), kind=kind, **kw)), file=logfile)
 
 
-# Worker protocol (one JSON object per stdout line), billing lifecycle:
-#   billable  a gateway session exists from here on; expect a settlement result
-#   closed    the gateway CONFIRMED the session closed (never sent on a guess)
-#   error     the first one names the cause; a later unconfirmed close is
-#             appended to it rather than replacing it
-# The parent prefers an emitted error over anything it infers from exit status.
+# Preserve the first worker error for Desktop.
 reported = []
 parent_lost = False
 
@@ -86,7 +74,7 @@ def emit(kind, text):
         print(json.dumps(dict(kind=kind, text=text)), flush=True)
     except (OSError, ValueError):
         # The parent closed our pipe (EPIPE, or EINVAL on Windows). Nobody is
-        # watching, but the gateway session still has to be settled.
+        # watching, stop the stream on the next heartbeat.
         parent_lost = True
     log(kind)
 
@@ -106,90 +94,8 @@ def xd(*args):
     ).strip()
 
 
-base = "https://gemini-live-gateway.nousresearch.com/v1/live/sessions"
-
-
-# Electron stops waiting 15 s after Stop (SIGTERM; TerminateProcess on Windows,
-# where nothing can be caught). Settlement must be finished before that.
-SETTLE_SECONDS = 12
-CREATE_GRACE = 4
-# A healthy socket drains a frame in milliseconds; slow links still well inside this.
 SEND_TIMEOUT = 10
-CLOSED = ("closed", "ended", "expired", "completed")
-UNCONFIRMED_CREATE = (
-    "Could not confirm the live session · check Nous usage before retrying"
-)
-UNCONFIRMED_CLOSE = "Live session close not confirmed · check usage"
 CAP_NOTICE = "Live session time limit reached · stopped"
-
-
-def api(method, path="", idem=None, timeout=12, **opts):
-    h = {"Authorization": "Bearer " + key}
-    if not path:
-        h["x-idempotency-key"] = idem or str(uuid.uuid4())
-    r = requests.request(
-        method, base + path, headers=h, allow_redirects=False, timeout=timeout, **opts
-    )
-    log(
-        "http",
-        status=r.status_code,
-        op=method + (" close" if path.endswith("close") else ""),
-    )
-    r.raise_for_status()
-    body = r.json()
-    if not isinstance(body, dict):
-        raise ValueError("Malformed gateway response")
-    return body
-
-
-def background(fn, *args, **kwargs):
-    """Await a blocking call on a daemon thread.
-
-    ``asyncio.to_thread`` joins its pool at exit, so one hung request could
-    hold the worker past the parent's kill and lose the close receipt.
-    """
-    from agent.memory_provider import spawn_context_thread
-
-    loop = a.get_running_loop()
-    future = loop.create_future()
-
-    def deliver(error, value):
-        if future.done():
-            return
-        if error is not None:
-            future.set_exception(error)
-        else:
-            future.set_result(value)
-
-    def work():
-        # The awaiting task must always wake, whatever the call raised.
-        outcome = (RuntimeError("Gateway call failed"), None)
-        try:
-            outcome = (None, fn(*args, **kwargs))
-        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
-            outcome = (exc, None)
-        finally:
-            try:
-                loop.call_soon_threadsafe(deliver, *outcome)
-            except RuntimeError:
-                pass  # loop already closed: the worker is exiting
-
-    spawn_context_thread(work, name="windwalker-gateway").start()
-    return future
-
-
-def http_status(exc):
-    return getattr(getattr(exc, "response", None), "status_code", None) or 0
-
-
-def never_sent(exc):
-    # No connection ever existed, so the gateway cannot be holding a session.
-    if isinstance(exc, requests.exceptions.ConnectTimeout):
-        return True
-    reason = getattr(exc.args[0] if exc.args else None, "reason", None)
-    return isinstance(exc, requests.exceptions.ConnectionError) and isinstance(
-        reason, NewConnectionError
-    )
 
 
 def capture_failure(platform=None):
@@ -405,12 +311,10 @@ def conflicting_history(steps):
 
 
 def session_spec():
-    # Trial only: reasoning affects latency and can add spoken filler. The
-    # gateway locks generation settings when it mints the live session token.
-    level = os.getenv("HUD_WINDWALKER_THINKING", "")
+    level = os.getenv("HUD_WINDWALKER_THINKING", "MINIMAL").upper()
     return {
-        **({"thinking_level": level} if level in ("LOW", "MINIMAL") else {}),
-        "model": "gemini-4-live",
+        **({"thinking_level": level} if level in ("LOW", "MINIMAL", "MEDIUM", "HIGH") else {}),
+        "model": "gemini-live-1",
         "input_audio_transcription": True,
         "output_audio_transcription": True,
         "vad": {"silence_duration_ms": 850, "end_sensitivity": "LOW"},
@@ -558,21 +462,6 @@ class Session(SpeechSettle, DesktopScreen):
         self.pending_transcript = ""
         # One worker serves one session: start its error record clean.
         reported.clear()
-
-    def check_renewal(self):
-        # Never switch accounts or trust a cached tier. The gateway also binds
-        # renew and close to the original principal. Keep the last good token
-        # for close if the subscription lookup fails.
-        from .live_hud import eligible
-        from hermes_cli.nous_account import stored_token_account_info
-
-        global key
-        refreshed = resolve_nous_access_token(refresh_skew_seconds=180)
-        account = stored_token_account_info()
-        if not refreshed or account is None or not eligible(account):
-            return False
-        key = refreshed
-        return True
 
     def holdable(self):
         # Microphone input may be kept for the user's stream (live or not).
@@ -756,7 +645,6 @@ class Session(SpeechSettle, DesktopScreen):
     def halt(self, why):
         if not self.stop.is_set():
             log("halt", reason=why)
-            # Settlement is budgeted from the first stop, whoever asked.
             self.stopped_at = time.monotonic()
         self.epoch += 1
         self.intent_reset()
@@ -893,7 +781,7 @@ class Session(SpeechSettle, DesktopScreen):
         # not start one for intermediate receipts or a suppressed duplicate.
         # A partial sentence needs more microphone input, not another model turn.
         silent = bool(result.get("pending") or result.get("duplicate") or result.get("awaiting_speech")) and (
-            os.getenv("HUD_WINDWALKER_THINKING") != "LOW"
+            os.getenv("HUD_WINDWALKER_THINKING", "").upper() not in ("LOW", "MEDIUM", "HIGH")
         )
         if silent:
             log("silent_receipt", frame=self.frame)
@@ -1531,7 +1419,7 @@ class Session(SpeechSettle, DesktopScreen):
         self.answered.add(call["id"])
         log("end_session")
         # Same path as a spoken stop: epoch change cancels queued and
-        # in-flight steps; the close is confirmed by the gateway.
+        # in-flight steps; the stream exits on stop.
         self.halt("voice_stop")
 
     def cancel_speculative_speech(self):
@@ -1672,70 +1560,6 @@ class Session(SpeechSettle, DesktopScreen):
         self.halt("cap")
         fail(CAP_NOTICE)
 
-    async def settle_call(self, end, method, path, reserve=0.0, **kw):
-        left = end - time.monotonic() - reserve
-        if left < 0.5:
-            raise TimeoutError("Settlement window exhausted")
-        return await a.wait_for(
-            background(api, method, path, timeout=min(left, 5), **kw), left
-        )
-
-    async def close(self, path):
-        """Settle with the gateway inside the parent's kill window; report only what it confirmed."""
-        end = (self.stopped_at or time.monotonic()) + SETTLE_SECONDS
-        status = body = None
-
-        def confirmed(reply):
-            nonlocal status, body
-            session = reply.get("session") if isinstance(reply, dict) else None
-            if isinstance(session, dict):
-                status, body = session.get("status"), reply
-            return status in CLOSED
-
-        closed = False
-        for attempt in range(3):
-            try:
-                # Keep time for one status read even if every close attempt hangs.
-                closed = confirmed(
-                    await self.settle_call(
-                        end, "POST", path + "/close", reserve=2.5, json={}
-                    )
-                )
-                break
-            except (OSError, ValueError) as exc:
-                if 400 <= http_status(exc) < 500 or end - time.monotonic() < 3:
-                    break
-                await a.sleep(0.3 * (attempt + 1))
-        for attempt in range(0 if closed else 3):
-            try:
-                if confirmed(await self.settle_call(end, "GET", path)):
-                    closed = True
-                    break
-            except (OSError, ValueError) as exc:
-                if 400 <= http_status(exc) < 500:
-                    break
-            if end - time.monotonic() < 1:
-                break
-            await a.sleep(0.3 * (attempt + 1))
-        usage = body.get("usage") if closed and isinstance(body, dict) else None
-        log(
-            "closed",
-            status=str(status)[:20],
-            confirmed=closed,
-            seconds=usage.get("seconds") if isinstance(usage, dict) else None,
-        )
-        try:
-            if closed:
-                emit("closed", "Live session closed")
-            else:
-                # Keep the cause: the parent shows the last error it received.
-                cause = [text for text in reported if text != UNCONFIRMED_CLOSE][:1]
-                emit("error", " · ".join([*cause, UNCONFIRMED_CLOSE]))
-        except OSError:
-            # The parent can be gone; preserve the gateway reconciliation result.
-            log("parent_disconnected")
-        return closed
-
     def watch_parent(self, loop):
         if sys.platform == "win32":
             from agent.memory_provider import spawn_context_thread
@@ -1749,7 +1573,7 @@ class Session(SpeechSettle, DesktopScreen):
         os.set_blocking(sys.stdin.fileno(), False)
         loop.add_reader(sys.stdin, self.command)
         # A terminal Ctrl+C or hangup reaches the whole process group; neither
-        # may cancel the close that settles the session.
+        # should prevent socket cleanup.
         for name in ("SIGTERM", "SIGINT", "SIGHUP"):
             try:
                 loop.add_signal_handler(getattr(signal, name), self.halt, name.lower())
@@ -1798,49 +1622,6 @@ class Session(SpeechSettle, DesktopScreen):
             fail(capture_failure())
         return valid
 
-    async def create(self):
-        """Open the one billable session. Returns its response, or None with the reason reported."""
-        self.create_request = {"idem": str(uuid.uuid4()), "json": session_spec()}
-        unknown, last = False, None
-        for attempt in range(2):
-            if self.stop.is_set():
-                break
-            call = background(api, "POST", **self.create_request)
-            stopping = a.ensure_future(self.stop.wait())
-            await a.wait({call, stopping}, return_when=a.FIRST_COMPLETED)
-            stopping.cancel()
-            if not call.done():
-                # Stopped mid-create. The gateway may already hold the session:
-                # wait briefly for its id so it can be closed, and never resend.
-                await a.wait({call}, timeout=CREATE_GRACE)
-            if not call.done():
-                call.cancel()
-                unknown = True
-                break
-            try:
-                return call.result()
-            except OSError as exc:
-                if 400 <= http_status(exc) < 500:
-                    fail(live_transport.failure_message(exc))
-                    return None
-                unknown = unknown or not never_sent(exc)
-                last = exc
-            except ValueError:
-                # 2xx without a usable body: charged, but there is no id to close.
-                emit("billable", "")
-                fail("Invalid session receipt · check usage")
-                return None
-            if not attempt:
-                try:
-                    await a.wait_for(self.stop.wait(), 1)
-                except TimeoutError:
-                    pass
-        if unknown:
-            fail(UNCONFIRMED_CREATE)
-        elif not self.stop.is_set():
-            fail(live_transport.failure_message(last))
-        return None
-
     async def begin(self):
         emit("audio-open", "")
         if not await self.duplex.ready(self.stop):
@@ -1854,20 +1635,10 @@ class Session(SpeechSettle, DesktopScreen):
             fail("Microphone stopped · check desktop permissions")
             return None
         deadline = time.monotonic() + live_transport.LIMIT
-        emit("status", "Opening Windwalker session…")
-        r = await self.create()
-        if r is None:
-            return None
-        # From here the parent must see a settlement result for this run.
-        emit("billable", "")
-        receipt = r.get("session")
-        sid = receipt.get("id") if isinstance(receipt, dict) else None
-        if not isinstance(sid, str) or not re.fullmatch("gls_[a-zA-Z0-9_-]+", sid):
-            fail("Invalid session receipt · check usage")
-            raise ValueError("Invalid session id")
-        return "/" + sid, r, deadline
+        emit("status", "Connecting to Gemini Live 1…")
+        return deadline
 
-    async def serve(self, path, r, deadline, watchdog):
+    async def serve(self, deadline, watchdog, credential):
         loop = a.get_running_loop()
         tasks = []
         try:
@@ -1876,7 +1647,7 @@ class Session(SpeechSettle, DesktopScreen):
             tasks = [
                 a.create_task(job)
                 for job in (
-                    live_transport.stream(self, path, r, deadline, api, emit, log),
+                    live_transport.stream(self, credential, session_spec(), deadline, emit, log),
                     self.stop.wait(),
                     self.timer(max(0, deadline - time.monotonic())),
                 )
@@ -1885,8 +1656,6 @@ class Session(SpeechSettle, DesktopScreen):
             for task in done:
                 task.result()
             if not self.stop.is_set():
-                # The stream only returns unasked when no further window may
-                # be bought. Its own timer can lose that race; say why once.
                 log("cap")
                 fail(CAP_NOTICE)
         except (
@@ -1910,31 +1679,27 @@ class Session(SpeechSettle, DesktopScreen):
                 loop.remove_reader(sys.stdin)
             except (OSError, ValueError, NotImplementedError):
                 pass
-            close_task = a.create_task(self.close(path))
             if self.inflight and not self.inflight.done():
                 await a.wait([self.inflight], timeout=3)
             self.duplex.flush()
             await a.gather(*tasks, return_exceptions=True)
-            await close_task
 
-    async def run(self):
+    async def run(self, credential):
         self.lock = a.Lock()
         # Driver start-up ran before this loop; queued heartbeats are read now.
         self.beat = time.monotonic()
         self.watch_parent(a.get_running_loop())
         log("desktop")
-        # Covers the microphone wait and the create call too: a parent that
-        # hangs before the session exists must not leave one open behind it.
         watchdog = a.create_task(self.deadman())
         try:
             opened = await self.begin()
             if opened:
-                await self.serve(*opened, watchdog)
+                await self.serve(opened, watchdog, credential)
         finally:
             watchdog.cancel()
 
 
-def run(start_driver):
+def run(start_driver, credential):
     setup_worker()
     from .windwalker_intent import IntentGate
     from .live_hud import use_native_screen
@@ -1960,7 +1725,7 @@ def run(start_driver):
             logfile.close()
         return 1
     try:
-        a.run(session.run())
+        a.run(session.run(credential))
         return 0
     except (
         OSError,
