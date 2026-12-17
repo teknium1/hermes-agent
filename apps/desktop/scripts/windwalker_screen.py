@@ -1337,9 +1337,34 @@ class DesktopScreen:
         request = tab_request(str(getattr(self, "_heard", "") or ""))
         return (*request, True) if request else None
 
+    def native_strip(self, pid, wid):
+        """This window's tabs from a fresh scoped AT-SPI read (tens of ms, versus the driver's
+        whole-tree walk), or None when that read cannot prove it is this window's strip."""
+        from . import windwalker_atspi as atspi
+
+        if not sys.platform.startswith("linux") or callable(getattr(self, "frontmost", None)):
+            return None  # X11 seat only; native backends keep their own readers
+        reader = self.__dict__.get("_atspi")
+        if reader is None:
+            reader = self._atspi = atspi.StripReader()
+        row = next((w for w in self.windows() if int(w[0], 16) == int(wid)), None)
+        if row is None or row[2] != str(pid):
+            return None
+        started = time.monotonic()
+        try:
+            found = atspi.strip_tabs(reader.read(pid, self.window_title(wid)), int(wid), int(pid), row[3:7])
+        except (OSError, ValueError, TypeError, KeyError, sp.SubprocessError):
+            found = None
+        self.rt().log("tab_read", source="atspi", ms=round(1000 * (time.monotonic() - started), 1),
+                      tabs=-1 if found is None else len(found))
+        return found
+
     def strip_tabs(self, pid, wid, retry=True):
         from .windwalker_tabs import som_tabs
 
+        native = self.native_strip(pid, wid)
+        if native:
+            return native
         for attempt in range(2 if retry else 1):
             try:
                 capture = self.recent_ax(pid, wid) if attempt == 0 else None
