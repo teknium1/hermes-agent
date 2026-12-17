@@ -108,6 +108,22 @@ class Outcome(Base):
         self.assertEqual(r["not_attempted"], 2)
         self.assertIn("destination", r["note"])
 
+    async def test_reconfirmed_current_tab_does_not_discard_followup_field_steps(self):
+        from apps.desktop.scripts.windwalker_tabs import SelectedTabWindow, UnchangedTabWindow
+        self.speak("Switch to the Budget tab. Set the project name to Blue Orchard.")
+        self.frames(self.before, self.before)
+        results = iter([SelectedTabWindow(1), UnchangedTabWindow(1), None, None, None])
+        async def step(op, epoch):
+            self.sent.append(op["action"])
+            return next(results)
+        self.s.step = step
+        await self.s.execute(call("tab", [click(787, 14)]))
+        r = await self.s.execute(call("edit", [click(785, 15), click(450, 472),
+            {"action": "type", "text": "Blue Orchard"}, click(362, 530)]))
+        self.assertEqual(self.sent, ["click", "click", "click", "type", "click"], r)
+        self.assertEqual(r["verified_tab_steps"], [1])
+        self.assertFalse(r["verified"])
+
     async def test_single_verified_switch_does_not_invite_another_click(self):
         from apps.desktop.scripts.windwalker_tabs import SelectedTabWindow
         self.speak("Switch to the Harbor tab")

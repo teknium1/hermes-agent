@@ -996,6 +996,9 @@ class NativeScreen(DesktopScreen):
                 raise ValueError("Tab not confirmed") from exc
             raise ValueError(str(exc)) from exc
         self.rt().log("tab_select", method=result.method, document=result.in_document, verified=result.verified)
+        if (result.verified and result.selected_by_state and target.selected is True
+                and not target.in_document and reader is not som):
+            return tabs.UnchangedTabWindow(wid)
         return tabs.SelectedTabWindow(wid) if result.verified else wid
 
     def physical_click(self, x, y, count):

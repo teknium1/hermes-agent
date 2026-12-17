@@ -398,6 +398,14 @@ class VisualTabClick(unittest.TestCase):
         (point,) = s.points()
         self.assertTrue(280 <= point[1] < 360, point)
 
+    def test_only_positive_strip_selection_can_keep_the_current_page_plan(self):
+        for selected in (True, False):
+            with self.subTest(selected=selected):
+                reader = Reader({10: ([tab("Travel", selected=selected)], [])})
+                s = self.seeded([], reader=reader)
+                result = s.act(self.click("Travel tab"), 0)
+                self.assertEqual(isinstance(result, tabs.UnchangedTabWindow), selected)
+
     def test_unknown_name_never_clicks_the_tab_under_the_point(self):
         s = self.seeded(strip_elements("Docs", "Twitter", "Google", "Mail"))
         with self.assertRaisesRegex(ValueError, "^Tab not found$"):

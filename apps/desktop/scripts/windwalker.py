@@ -18,7 +18,7 @@ from urllib3.exceptions import NewConnectionError
 from .windwalker_screen import DesktopScreen, typing_timeout
 from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
-from .windwalker_tabs import SelectedTabWindow
+from .windwalker_tabs import SelectedTabWindow, needs_tab_replan
 from .windwalker_feedback import (
     add_tab_evidence, partial_tab_evidence,
     NO_EFFECT_NOTE, PRE_DISPATCH_REASONS, REFUSAL_HINTS, batch_outcome, failure_status, refusal, refusal_reason,
@@ -1361,7 +1361,7 @@ class Session(SpeechSettle, DesktopScreen):
                     self.sent.append(action_identity(requested))
                     emit("action", self.action_status(op, n in tab_steps))
                     await a.sleep(0.12)
-                    if n in tab_steps and n < len(steps) and steps[n]["action"] in ("click", "double_click", "focus"):
+                    if n in tab_steps and n < len(steps) and needs_tab_replan(result, steps[n]["action"], followup and n == 1, observed):
                         break
             receipt = await self.batch_result(epoch, annotations, chain, n, delivered_steps, before)
             add_tab_evidence(receipt, tab_steps, chain, self.result_note, len(steps) - n)

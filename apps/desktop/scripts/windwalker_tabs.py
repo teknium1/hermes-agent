@@ -51,6 +51,17 @@ class SelectedTabWindow(int):
     """Window id returned only after checking the requested tab is selected."""
 
 
+class UnchangedTabWindow(SelectedTabWindow):
+    """Active strip tab was reconfirmed without navigating or changing windows."""
+
+
+def needs_tab_replan(result, following, followup, observed):
+    # Only an idempotent check of the visible strip may retain a field click.
+    if following == "click" and followup and isinstance(result, UnchangedTabWindow) and str(result) == str(observed):
+        return False
+    return following in ("click", "double_click", "focus")
+
+
 class TabResult(NamedTuple):
     hwnd: int
     pid: int
@@ -59,6 +70,7 @@ class TabResult(NamedTuple):
     method: str  # "already" | "select" | "click"
     verified: bool
     point: Optional[tuple[int, int]] = None
+    selected_by_state: bool = False
 
 
 class TabError(ValueError):
@@ -408,7 +420,7 @@ def select_tab(title: str, windows: Sequence[dict[str, Any]], reader: Any, *, gu
         guard()  # a Stop or focus change during the read must not report success
         if ready is not None:
             ready(target)
-        return TabResult(target.hwnd, target.pid, target.name, target.in_document, "already", True)
+        return TabResult(target.hwnd, target.pid, target.name, target.in_document, "already", True, selected_by_state=known is True)
     # A gated reader (UI Automation) runs ``armed`` itself, after its element lookup and identity
     # re-check, right before the COM action: the lookup can walk thousands of nodes.
     gated = bool(getattr(reader, "gated", False))
