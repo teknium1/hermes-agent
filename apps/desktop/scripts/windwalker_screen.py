@@ -923,6 +923,8 @@ class DesktopScreen:
             }]
         exact = [w for w in rows if w[9].strip().casefold() == want]
         matches = exact if len(exact) == 1 else rows
+        if not matches:
+            raise ValueError("No window")
         if len(matches) != 1:
             raise ValueError("Ambiguous window")
         wid, pid = int(matches[0][0], 16), int(matches[0][2])

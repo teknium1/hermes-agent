@@ -371,7 +371,7 @@ class Screen(unittest.TestCase):
         self.assertEqual(s.expected, str(0x30))
         self.assertIn(("front", 0x30), s.calls)
         self.assertRaisesRegex(
-            ValueError, "Ambiguous", s.act, {"action": "focus", "text": "bash"}, 0
+            ValueError, "^No window$", s.act, {"action": "focus", "text": "bash"}, 0
         )
         s.act({"action": "focus", "text": "gedit"}, 0)
         self.assertEqual(s.expected, str(0x10))

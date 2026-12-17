@@ -21,6 +21,14 @@ class ClickFake(Fake):
 
 @mock.patch.dict(os.environ, {"HUD_OWNER_PID": OWNER})
 class ClickTarget(unittest.TestCase):
+    def test_focus_distinguishes_missing_and_ambiguous_titles(self):
+        s = ClickFake([EDITOR, CALC], [0x10, 0x30], active=0x10)
+        with self.assertRaisesRegex(ValueError, "^No window$"):
+            s.focus({"text": "not an open window"}, 0)
+        s.rows = [row(i, 100, 0, 0, 300, 200, "Editor", "Document") for i in (0x10, 0x30)]
+        with self.assertRaisesRegex(ValueError, "^Ambiguous window$"):
+            s.focus({"text": "Document"}, 0)
+
     def test_click_swallowed_by_other_apps_menu_stops_batch(self):
         # Files (on top, right half) holds focus with a context menu open; the click aimed at the
         # editor only dismisses that menu. Later keys must not be typed into Files.
