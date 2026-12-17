@@ -121,6 +121,89 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(s.requested_steps(call("b", [text(typed)])), [])
                 self.assertEqual(s.batch_refusal, "Earlier request")
 
+    def test_reference_to_another_object_does_not_reuse_text(self):
+        # "that window" / "this tab" name a different thing, not the earlier text,
+        # including text whose delivery was only attempted.
+        for words in ("move that window left", "use this tab instead", "find that button",
+                      "put that file in the archive", "type into this field"):
+            for delivered in (True, False):
+                with self.subTest(words=words, delivered=delivered):
+                    s = Desk()
+                    s.heard("type blue whales")
+                    if delivered:
+                        s.sent = [W.action_identity(text("blue whales")), W.action_identity(key("return"))]
+                    else:
+                        s.attempted = ["blue whales"]
+                    s.new_turn()
+                    s.heard(words)
+                    self.assertEqual(s.requested_steps(call("b", [text("blue whales")])), [])
+                    self.assertEqual(s.batch_refusal, "Earlier request")
+
+    def test_reuse_expires_after_unrelated_input_turn(self):
+        s = Desk()
+        s.heard("type blue whales")
+        s.sent = [W.action_identity(text("blue whales"))]
+        s.new_turn()
+        s.heard("move right")
+        s.sent = [W.action_identity(key("right"))]
+        s.new_turn()
+        s.heard("search that on the other site")
+        self.assertEqual(s.requested_steps(call("b", [text("blue whales")])), [])
+        self.assertEqual(s.batch_refusal, "Earlier request")
+        self.assertIn("blue whales", s.prior_typed)
+        # Dictation still names the text explicitly.
+        s.new_turn()
+        s.heard("type blue whales in the other box")
+        self.assertTrue(s.requested_steps(call("c", [text("blue whales")])), s.batch_refusal)
+
+    def test_reference_survives_a_turn_that_sent_nothing(self):
+        s = Desk()
+        s.heard("search for blue whales")
+        s.sent = [W.action_identity(text("blue whales"))]
+        s.new_turn()
+        s.heard("what does it say")
+        s.new_turn()
+        s.heard("search that on the other site")
+        self.assertTrue(s.requested_steps(call("b", [text("blue whales")])), s.batch_refusal)
+
+    def test_redirection_with_text_nouns_and_places(self):
+        for words in ("put that text in the title", "paste it here", "type that again please",
+                      "use the same query on the next site", "enter it into the address bar",
+                      "write that down in the notes", "add this to the end"):
+            with self.subTest(words=words):
+                s = Desk()
+                s.heard("search for blue whales")
+                s.sent = [W.action_identity(text("blue whales"))]
+                s.new_turn()
+                s.heard(words)
+                self.assertTrue(s.requested_steps(call("b", [text("blue whales")])), s.batch_refusal)
+
+    def test_context_remark_does_not_authorize_old_search(self):
+        # Trace: "Okay, we are on Discord now." many turns after a search; the
+        # model proposed click, the old query, Return. Nothing names the text.
+        hud = []
+        W.emit = lambda kind, text: hud.append((kind, text))
+        s = Desk()
+        s.heard("search for synthetic query words")
+        s.sent = [W.action_identity(click(10, 10)), W.action_identity(text("synthetic query words")),
+                  W.action_identity(key("return"))]
+        for k in range(22):
+            s.new_turn()
+            s.heard(f"scroll down {k}")
+            s.sent = [W.action_identity(key("down"))]
+        s.new_turn()
+        s.heard("Okay, we are on Discord now.")
+        steps = [click(200, 300, "Message box"), text("synthetic query words"), key("return")]
+        for _ in range(2):
+            self.assertEqual(s.requested_steps(call("b", steps)), [])
+            self.assertEqual(s.batch_refusal, "Earlier request")
+        # One short clarification on the HUD per request, never the text itself.
+        notes = [v for k, v in hud if k == "action"]
+        self.assertEqual(len(notes), 1, hud)
+        self.assertNotIn("synthetic", notes[0].casefold())
+        self.assertNotIn("query", notes[0].casefold())
+        self.assertIn("ask", W.FOLLOWUP_HINTS["Earlier request"].casefold())
+
     def test_refusal_text_never_claims_success(self):
         for reason in ("Replayed batch", "Already done", "Replay blocked"):
             with self.subTest(reason=reason):

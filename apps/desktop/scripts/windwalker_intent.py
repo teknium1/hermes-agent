@@ -507,6 +507,23 @@ def resend_sensitive(steps):
                for op in steps)
 
 
+# What may follow the reference when it names the text itself: a text noun
+# ("that query") or a place, adverb or connective ("it here", "that again").
+# Any other word makes it a determiner for a different object ("that window",
+# "this tab"), which says nothing about retyping.
+_REUSE_FOLLOW = frozenset({
+    "text", "query", "queries", "word", "words", "phrase", "term", "terms", "search", "string",
+    "message", "sentence", "line", "entry", "in", "into", "on", "onto", "at", "to", "there", "here",
+    "again", "elsewhere", "too", "also", "instead", "now", "please", "then", "and", "for", "from",
+    "with", "up", "down", "back", "over", "once", "as", "inside", "under", "below", "above",
+})
+
+
 def refers_to_last(spoken):
-    reuse = _REUSE.search(spoken)
-    return bool(reuse and not _REUSE_NEGATED.search(spoken[: reuse.start()]))
+    for reuse in _REUSE.finditer(spoken):
+        if _REUSE_NEGATED.search(spoken[: reuse.start()]):
+            continue
+        following = re.match(r"\W*(\w+)", spoken[reuse.end():])
+        if following is None or following.group(1).lower() in _REUSE_FOLLOW:
+            return True
+    return False

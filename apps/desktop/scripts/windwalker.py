@@ -495,7 +495,7 @@ FOLLOWUP_HINTS = {
     "Already done": "That input was already sent; its outcome is unverified. Inspect the screen; if it did not take effect, use a different target or ask.",
     "Follow-up limit": "Too many follow-up batches for one request. End your turn and tell the user what is left.",
     "Follow-up expired": "Too long since the last step. End your turn and wait for new speech.",
-    "Earlier request": "That text was typed for an earlier request. Do only what the latest speech asks; if unclear, end your turn.",
+    "Earlier request": "That text was typed for an earlier request. Do only what the latest speech asks; if it needs text, ask the user in one short sentence what to type, then end your turn.",
 }
 
 
@@ -671,6 +671,10 @@ class Session(SpeechSettle, DesktopScreen):
         self.attempted = []
         typed = list(dict.fromkeys(typed))
         if not typed:
+            # A request that sent other input is unrelated work: "that" no longer
+            # names the earlier text. Refusal history stays in prior_typed.
+            if self.sent:
+                self.last_typed = []
             return
         self.last_typed = typed
         self.prior_typed = (typed + [t for t in self.prior_typed if t not in typed])[:HISTORY_LIMIT]
@@ -1015,6 +1019,10 @@ class Session(SpeechSettle, DesktopScreen):
         if self.stale_edit(steps):
             log("stale_edit_blocked")
             self.batch_refusal = "Earlier request"
+            # Ask once per request instead of a silent dead end; never echo the text.
+            if getattr(self, "_stale_notice", None) != self.epoch:
+                self._stale_notice = self.epoch
+                emit("action", "Earlier text not retyped · say the text to type")
             return []
         if not self.used:
             return steps
