@@ -104,6 +104,11 @@ class Fake(NativeScreen):
         self.recent, self.shots, self.expected, self.acted_at = [], [], "10", 0.0
         self.approval_pending = False
 
+    def focused(self):
+        # Hermetic: never read the host's real keyboard focus (lsappinfo on macOS,
+        # GetForegroundWindow on Windows); tests that need focus assign their own.
+        return None
+
     def ok(self, call):
         self.calls.append(call)
         return SimpleNamespace(ok=True)
