@@ -560,6 +560,8 @@ class Session(DesktopScreen):
         self.cancelled = set()
         self.queue = a.Queue()
         self.executing_epoch = self.quiet_epoch = None
+        # Epoch of audio played since the last turnComplete, if any.
+        self.spoke_epoch = None
         self.inflight = None
         self.beat = time.monotonic()
         self.stdin_buf = b""
@@ -1276,6 +1278,20 @@ class Session(DesktopScreen):
             else:
                 queued.add(call["id"])
                 self.queue.put_nowait({**call, "_epoch": self.epoch})
+                self.cancel_speculative_speech()
+
+    def cancel_speculative_speech(self):
+        # Speech in the same unfinished model turn as new action predicts its
+        # outcome ("Done, I saved it"). Drop what the player still holds and
+        # its transcript; the result decides what is said next. A finished
+        # answer (turnComplete) and the user's microphone are untouched.
+        if self.spoke_epoch != self.epoch:
+            return
+        log("speech_before_action", frame=self.frame)
+        self.spoke_epoch = None
+        self.quiet_epoch = self.epoch
+        self.checkpoint.reply = ""
+        self.duplex.flush(discard_input=False)
 
     def speculative_reply(self, sc):
         # Suppress a whole speculative utterance, not just the leading syllables.
@@ -1361,10 +1377,11 @@ class Session(DesktopScreen):
                     ):
                         continue
                     self.duplex.play(data)
+                    self.spoke_epoch = self.epoch
                     log("playback")
             if sc.get("turnComplete"):
                 log("complete")
-                self.quiet_epoch = None
+                self.quiet_epoch = self.spoke_epoch = None
                 self.turn_open = False
                 # Only finalized turns: one user entry per spoken turn, even
                 # when the model completes several turns answering it.
