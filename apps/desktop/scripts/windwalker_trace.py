@@ -178,7 +178,9 @@ def default_root(env=None) -> Path:
 def _prune(root: Path, keep: int) -> None:
     try:
         runs = sorted(
-            (p for p in root.iterdir() if p.is_dir() and (p / "trace.jsonl").exists()),
+            (p for p in root.iterdir()
+             if re.fullmatch(r"\d{8}-\d{6}-\d+-[0-9a-f]{6}", p.name)
+             and not p.is_symlink() and p.is_dir() and (p / "trace.jsonl").is_file()),
             key=lambda p: p.stat().st_mtime,
         )
     except OSError:
@@ -350,7 +352,8 @@ def configure(env=None, *, root: Path | str | None = None, run_id: str | None = 
         if root is None:
             root = Path(flag) if flag not in ("1", "true", "yes", "on") else default_root(env)
         root = Path(root).expanduser()
-        _private_dir(root)
+        if not root.exists():
+            _private_dir(root)
         _prune(root, KEEP_RUNS - 1)
         rid = run_id or time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}-{uuid.uuid4().hex[:6]}"
         tracer = Tracer(

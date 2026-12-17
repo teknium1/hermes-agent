@@ -128,13 +128,18 @@ def test_span_timings_and_errors(tmp_path):
 
 
 def test_prunes_old_runs(tmp_path):
+    other = tmp_path / "unrelated"
+    other.mkdir()
+    (other / "trace.jsonl").write_text("keep")
+    os.utime(other, (0, 0))
     for i in range(wt.KEEP_RUNS + 3):
-        d = tmp_path / f"old{i:02d}"
+        d = tmp_path / f"20260101-101010-{i}-abcdef"
         d.mkdir()
         (d / "trace.jsonl").write_text("")
         os.utime(d, (i, i))
     wt.configure({"HERMES_WINDWALKER_TRACE": str(tmp_path)})
-    runs = [p for p in tmp_path.iterdir() if (p / "trace.jsonl").exists()]
+    runs = [p for p in tmp_path.iterdir() if p != other and (p / "trace.jsonl").exists()]
+    assert (other / "trace.jsonl").read_text() == "keep"
     assert len(runs) == wt.KEEP_RUNS
 
 
