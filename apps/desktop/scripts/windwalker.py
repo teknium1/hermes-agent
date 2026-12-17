@@ -1069,6 +1069,19 @@ class Session(DesktopScreen):
             raise ValueError("Keep annotations separate from input")
         return annotations
 
+    def rejected_steps(self, followup):
+        reason = getattr(self, "batch_refusal", None) or "Invalid step"
+        if reason == "Invalid step" and not followup:
+            return refusal(reason)
+        # A schema correction after delivery invites an endless retry:
+        # acknowledge the no-op without claiming delivery.
+        return {
+            "delivered": 0,
+            **({"duplicate": True} if reason in ("Already done", "Replay blocked") else {}),
+            "error": ("Repeated input skipped." if reason == "Already done" else f"{reason}. Nothing was done. Do not retry."),
+            "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
+        }
+
     async def execute(self, call):
         if self.paused or self.stop.is_set():
             return {"delivered": 0, "error": "Paused. Do not retry."}
@@ -1081,17 +1094,7 @@ class Session(DesktopScreen):
                 return refusal("Stopped")
         steps = self.requested_steps(call)
         if not steps:
-            reason = getattr(self, "batch_refusal", None) or "Invalid step"
-            if reason == "Invalid step" and not followup:
-                return refusal(reason)
-            # A schema correction after delivery invites an endless retry:
-            # acknowledge the no-op without claiming delivery.
-            return {
-                "delivered": 0,
-                **({"duplicate": True} if reason in ("Already done", "Replay blocked") else {}),
-                "error": ("Repeated input skipped." if reason == "Already done" else f"{reason}. Nothing was done. Do not retry."),
-                "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
-            }
+            return self.rejected_steps(followup)
         if not followup and incomplete_instruction(self.turn_text):
             # Speech cut off mid-request: refuse without consuming the turn so
             # the finished sentence can still act.
