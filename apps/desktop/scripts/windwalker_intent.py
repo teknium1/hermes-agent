@@ -95,7 +95,7 @@ _OBJECT = (
 _STOP_CLAUSE = (
     rf"(?:shar(?:e in|ing) (?:my |the )?screen"
     rf"|(?:please )?(?:stop|end|quit) {_OBJECT}(?: now| please)?"
-    rf"|(?:you can|you may|go ahead and|can you|could you)(?: just)? (?:stop|end|quit|finish)(?: {_OBJECT})?(?: now| here| please)*)"
+    rf"|(?:you can|you may|go ahead and|can you|could you)(?: just)? (?:stop|end|quit|finish)(?: {_OBJECT})?(?:[,.!?;]? (?:now|here|please))*)"
 )
 _VOICE_STOP = re.compile(
     rf"(?:(?:{_FILLER}|{_DONE}){_SEP})*"

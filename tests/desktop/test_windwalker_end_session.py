@@ -33,6 +33,7 @@ class FastPath(Base):
         "Okay. I am done. You can stop now.",  # real Windows trace, verbatim
         "Okay, I'm done, you can stop now",
         "I’m done. You can stop.",
+        "I am done. You can stop. Now.",
         "That's all, thanks. You can end the session.",
         "Stop sharing my screen.",
         "Share in my screen.",
