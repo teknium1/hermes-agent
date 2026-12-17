@@ -596,7 +596,9 @@ class NativeScreen(DesktopScreen):
             elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements
             return [e for e in elements if e.role.casefold() == "tabitem"
                     and self.tab_title(e.label) == want
-                    and e.pid == pid and e.window_id == wid and not terminal_control(e)]
+                    # Window-scoped UIA snapshots can omit both per-element IDs.
+                    # Reject explicit conflicts and re-check focus before dispatch.
+                    and e.pid in (0, pid) and e.window_id in (0, wid) and not terminal_control(e)]
 
         matches = [r for r in candidates for _ in tabs(r)]
         if not matches:
