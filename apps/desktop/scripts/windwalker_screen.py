@@ -926,7 +926,11 @@ class DesktopScreen:
         form = (result.get("outcome") == "unverified" and "type" in steps and steps[-1] == "click"
                 and result.get("delivered") == len(steps))
         if not steps and "observations_left" in result and self.checking_form():
-            form = True  # one whole frame per look, not two arbitrary tiles from the top left
+            # Extra navigation may leave just one image. Keep it for the final
+            # observation rather than anchoring the model on a pending status.
+            if used == DETAIL_PER_TURN - 1 and result["observations_left"]:
+                return None
+            form = True
         if (tab or form) and used < DETAIL_PER_TURN:
             note = ("This is the new tab. For a requested readback, answer from this image only, "
                     "never earlier frames. If unreadable, say so. Do not send keys to read a page."

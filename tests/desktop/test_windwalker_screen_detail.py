@@ -146,6 +146,19 @@ class NativeDetail(unittest.TestCase):
             self.assertEqual(parts[0]["inlineData"]["data"], s._shared_jpeg[2])
         self.assertIsNone(s.read_detail(receipt))
 
+    def test_extra_navigation_does_not_spend_last_form_image_while_pending(self):
+        s = big_fake((1600, 1000))
+        asyncio.run(one_frame(s))
+        s._detail_spent = (s.epoch, 3)  # two tab receipts and a submission
+        s.sent = [{"action": "type"}, {"action": "click"}]
+        receipt = {"frame": s.frame, "fresh_frame": True, "steps": [], "delivered": 0,
+                   "observations_left": 1, "outcome": "unverified"}
+        self.assertIsNone(s.read_detail(receipt))
+        receipt["observations_left"] = 0
+        parts, _ = s.read_detail(receipt)
+        self.assertEqual(parts[0]["inlineData"]["data"], s._shared_jpeg[2])
+        self.assertIsNone(s.read_detail(receipt))
+
     def test_form_result_includes_status_outside_the_edited_fields(self):
         s = big_fake((3200, 2000))
         asyncio.run(one_frame(s))
