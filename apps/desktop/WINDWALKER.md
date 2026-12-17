@@ -52,9 +52,9 @@ Give one instruction per outcome. A follow-up instruction that rescues a failure
 
 For timing diagnostics set `HERMES_WINDWALKER_TRACE=1` before launch in an isolated development environment. Leave text and frame capture off. Local traces are under `HERMES_HOME/logs/windwalker`. Treat them as private.
 
-- `mic_queue` measures time inside the worker queue, not device capture, transcription, or network latency. `audio-drop` counts discarded live frames.
+- `mic_queue` measures time inside the worker queue, not device capture, transcription, or network latency. For each 32-frame window, `sent` counts completed socket writes and `voiced` counts frames sent above the loudness threshold. Neither proves the service understood the words. `audio-drop` counts discarded live frames.
 - `dispatch` means input was sent. `observation` means Windwalker checked for a subsequent screen frame, not that the task succeeded. Check `fresh_frame` and compare the requested outcome with independent app state.
-- `speech_before_result` records suppressed speculative speech. `silent_receipt` records a tool response sent without requesting another spoken turn. Check actual playback timing relative to app changes, not just transcript timing.
+- `speech_before_result` records speech suppressed while an action is pending. `speech_before_action` means a tool call interrupted an unfinished reply. Windwalker clears queued playback, not words already heard or microphone input. `silent_receipt` records a tool response sent without requesting another spoken turn. Check actual playback timing relative to app changes, not just transcript timing.
 
 ## Internal packages
 
