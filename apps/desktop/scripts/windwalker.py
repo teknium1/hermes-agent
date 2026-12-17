@@ -102,6 +102,8 @@ base = "https://gemini-live-gateway.nousresearch.com/v1/live/sessions"
 # where nothing can be caught). Settlement must be finished before that.
 SETTLE_SECONDS = 12
 CREATE_GRACE = 4
+# A healthy socket drains a frame in milliseconds; slow links still well inside this.
+SEND_TIMEOUT = 10
 CLOSED = ("closed", "ended", "expired", "completed")
 UNCONFIRMED_CREATE = (
     "Could not confirm the live session · check Nous usage before retrying"
@@ -731,7 +733,18 @@ class Session(DesktopScreen):
                     sent = voiced = 0
 
     async def send(self, **obj):
-        await self.ws.send(json.dumps(obj))
+        # A peer that stops reading leaves ws.send waiting on drain forever,
+        # silencing microphone and screen alike. Past the bound, drop the
+        # socket so the stream takes its normal lost-socket path.
+        ws = self.ws
+        try:
+            await a.wait_for(ws.send(json.dumps(obj)), SEND_TIMEOUT)
+        except TimeoutError:
+            log("send_stalled", seconds=SEND_TIMEOUT)
+            transport = getattr(ws, "transport", None)
+            if transport is not None:
+                transport.abort()
+            raise websockets.ConnectionClosedError(None, None) from None
 
     def interrupt(self, *, rotating=False):
         # Invalidate queued actions immediately; reopening requires fresh speech.
