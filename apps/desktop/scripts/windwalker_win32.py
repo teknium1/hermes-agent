@@ -146,6 +146,89 @@ def restore_app(app, guard):
     return False
 
 
+_PMV2 = -4  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+_GA_ROOT, _GA_ROOTOWNER = 2, 3
+_DWMWA_EXTENDED_FRAME_BOUNDS = 9
+
+
+def _physical(user, fn):
+    # cua-driver clicks and get_screen_size use physical (Per-Monitor V2)
+    # pixels. A DPI-unaware Python thread would read virtualized geometry.
+    user.SetThreadDpiAwarenessContext.restype = c.c_void_p
+    user.SetThreadDpiAwarenessContext.argtypes = [c.c_void_p]
+    previous = user.SetThreadDpiAwarenessContext(c.c_void_p(_PMV2))
+    if not previous:
+        raise OSError("Physical pixel context unavailable")
+    try:
+        return fn()
+    finally:
+        user.SetThreadDpiAwarenessContext(c.c_void_p(previous))
+
+
+def _window_pid(user, h):
+    pid = wt.DWORD()
+    return pid.value if user.GetWindowThreadProcessId(h, c.byref(pid)) else 0
+
+
+def _frame(user, dwm, h):
+    rect = wt.RECT()
+    if dwm.DwmGetWindowAttribute(h, _DWMWA_EXTENDED_FRAME_BOUNDS, c.byref(rect), c.sizeof(rect)) != 0:
+        if not user.GetWindowRect(h, c.byref(rect)):
+            raise OSError("Window geometry unavailable")
+    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def _user32():
+    user = c.WinDLL("user32", use_last_error=True)
+    user.WindowFromPoint.argtypes = [wt.POINT]
+    user.WindowFromPoint.restype = wt.HWND
+    user.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+    user.GetAncestor.restype = wt.HWND
+    user.GetForegroundWindow.restype = wt.HWND
+    user.GetWindowThreadProcessId.argtypes = [wt.HWND, c.POINTER(wt.DWORD)]
+    return user
+
+
+def window_geometry(hwnd):
+    """``(pid, (left, top, width, height))`` of a top-level window in physical pixels."""
+    if sys.platform != "win32":
+        raise OSError("Windows desktop required")
+    user, dwm = _user32(), c.WinDLL("dwmapi", use_last_error=True)
+    h = wt.HWND(hwnd)
+    if not user.IsWindow(h) or not user.IsWindowVisible(h) or user.IsIconic(h):
+        raise OSError("Window unavailable")
+    return _physical(user, lambda: (_window_pid(user, h), _frame(user, dwm, h)))
+
+
+def point_owner(x, y):
+    """What a physical-pixel click at (x, y) would hit, as the driver resolves it.
+
+    Returns ``{"window_id", "pid", "root_owner", "foreground"}``. cua-driver's
+    desktop-scope click uses WindowFromPoint + GA_ROOT; this mirrors it so the
+    caller can refuse a point covered by another window before dispatch.
+    """
+    if sys.platform != "win32":
+        raise OSError("Windows desktop required")
+    user = _user32()
+
+    def probe():
+        hit = user.WindowFromPoint(wt.POINT(int(x), int(y)))
+        if not hit:
+            raise OSError("No window at point")
+        root = user.GetAncestor(hit, _GA_ROOT) or hit
+        owner = user.GetAncestor(root, _GA_ROOTOWNER) or root
+        fg = user.GetForegroundWindow()
+        # HWND restype is c_void_p: ctypes returns a plain int or None.
+        return {
+            "window_id": int(root or 0),
+            "pid": _window_pid(user, root),
+            "root_owner": int(owner or 0),
+            "foreground": int(fg or 0),
+        }
+
+    return _physical(user, probe)
+
+
 def desktop_windows(*, minimized=False):
     if sys.platform != "win32":
         raise OSError("Windows desktop required")

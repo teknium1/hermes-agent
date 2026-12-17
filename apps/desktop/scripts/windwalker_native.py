@@ -216,7 +216,10 @@ def preflight(
         "window_list": has("list_windows"),
         "window_rects": False,  # list_windows exposes no geometry
         "element_click": has("click") and has("get_window_state"),
-        "coordinate_click": False,  # disabled by design: no window rects to protect against
+        # Windows only: desktop-scope physical point clicks, guarded by native Win32 geometry/focus.
+        "coordinate_click": platform == "win32" and has("click") and bool(
+            session and session.supports_input_property("click", "scope")
+        ),
         "focus": has("bring_to_front"),
         "foreground_type": fg("type_text"),
         "foreground_key": fg("press_key") or fg("hotkey") or fg("key"),
@@ -242,6 +245,11 @@ def preflight(
         if status.get("ready") is not True:
             reason = _mac_grant_reason(status)
     elif platform == "win32":
+        if caps["coordinate_click"]:
+            gaps[0] = (
+                "Clicks are physical screen points (no accessibility element required) and refuse unless the "
+                "point's top-level window is the focused, expected window at the frame's geometry."
+            )
         if status is not None and status.get("ready") is not True:
             reason = (
                 "cua-driver doctor reports the driver is not ready; run `hermes computer-use doctor`"
@@ -494,6 +502,16 @@ class NativeScreen(DesktopScreen):
             active = None  # protected/unknown focus: the frame is safe to share, input stays refused
         if self.sensitive_visible():
             return None
+        if sys.platform == "win32" and active is not None:
+            # Remember where the active window was in this frame; a click from it refuses if it moved.
+            from .windwalker_win32 import window_geometry
+
+            geom = getattr(self, "_frame_geom", {})
+            try:
+                geom[id(self.last)] = (int(active), window_geometry(int(active))[1])
+            except OSError:
+                geom.pop(id(self.last), None)
+            self._frame_geom = dict(list(geom.items())[-16:])
         return data, self.last, active
 
 
@@ -703,8 +721,127 @@ class NativeScreen(DesktopScreen):
             raise ValueError("Ambiguous target")
         return x, y
 
+    # ----- Windows visual-first point clicks ---------------------------------
+    def physical_click_ready(self) -> bool:
+        """cua-driver's ``click`` takes ``scope:"desktop"`` screen-absolute physical pixels on Windows."""
+        session = getattr(self.b, "_session", None)
+        try:
+            return bool(session and session.supports_input_property("click", "scope"))
+        except Exception:  # health: allow BLE001 -- capability probe only; absent means use the element route
+            return False
+
+    def point_guard(self, wid: int, pid: int, x: int, y: int, geometry=None) -> None:
+        """Refuse unless a physical click at (x, y) lands in the focused, expected top-level window.
+
+        Mirrors the driver's WindowFromPoint + GA_ROOT resolution, so covered points, the HUD, another
+        app, a moved/resized window, or a focus change all refuse before input. No pixel comparison.
+        """
+        from .windwalker_win32 import point_owner, window_geometry
+
+        try:
+            hit = point_owner(x, y)
+            gpid, rect = window_geometry(wid)
+        except OSError as exc:
+            raise ValueError("Window geometry unavailable") from exc
+        if hit["foreground"] != wid or gpid != pid:
+            raise ValueError("Focus changed")
+        left, top, width, height = rect
+        if not (left <= x < left + width and top <= y < top + height):
+            raise ValueError("Outside focused window")
+        if geometry is not None and geometry != (wid, rect):
+            raise ValueError("Target changed")  # the window moved or resized since the model's frame
+        if hit["window_id"] == wid:
+            return
+        # Same-app owned popups (menus, dropdowns) sit above their owner and may take the click.
+        # They are often untitled, so judge their identity, not blocked()'s empty-title rule.
+        if hit["pid"] == pid and hit["root_owner"] == wid:
+            row = next((w for w in self.visible() if int(w.get("window_id", 0)) == hit["window_id"]),
+                       {"window_id": hit["window_id"], "pid": hit["pid"]})
+            if not (is_protected(row, int(self.owner())) or SENSITIVE.search(_text(row))):
+                return
+        raise ValueError("Target covered")
+
+    def frame_geometry(self):
+        """(wid, rect) the newest seen frame was captured with, or None when not recorded."""
+        shots = self.seen()
+        if not shots:
+            return None
+        return getattr(self, "_frame_geom", {}).get(id(shots[-1][1]))
+
+    def label_hidden(self, op) -> bool:
+        """True when the target point sat mostly under a HUD label in a seen frame (the model could not see it)."""
+        from .windwalker_screen import label_rect
+
+        if not getattr(self, "size", None) or not self.native_size:
+            return False
+        x, y = self.point(op, self.size)
+        scale = self.size[0] / self.native_size[0]
+        for _, _, labels in self.seen():
+            for _, lx, ly in labels:
+                left, top, right, bottom = label_rect(lx, ly, self.size, scale)
+                if left <= x <= right and top <= y <= bottom:
+                    return True
+        return False
+
+    def visual_click(self, op, epoch, name):
+        """Physical point click from the frame the model saw. AX is optional: canvases, games, empty
+        or lazy UIA trees all work. Protection comes from focus/geometry, not from an element match."""
+        self.fresh()
+        if self.label_hidden(op):
+            raise ValueError("Target changed")
+        seen_geometry = self.frame_geometry()
+        self.grab()
+        wid, pid = self.current()
+        self.accept_active(wid)
+        x, y = self.native_point(op)
+        try:
+            elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements or []
+        except (RuntimeError, OSError, ValueError, TimeoutError, AttributeError):
+            elements = []  # canvas / custom-drawn / hung provider: the point route still works
+        try:
+            element = self.hit(elements, x, y) if elements else None
+        except ValueError:
+            element = None  # overlapping or no element under the point: not a reason to refuse
+        if element is not None and (
+            (element.window_id and element.window_id != wid)
+            or (element.pid and element.pid != pid)
+            or terminal_control(element)
+        ):
+            raise ValueError("Protected control")
+        self.point_guard(wid, pid, x, y, seen_geometry)
+        self.guard(epoch)
+        if self.current() != (wid, pid):
+            raise ValueError("Focus changed")
+        self.point_guard(wid, pid, x, y, seen_geometry)  # last check, immediately before input
+        self.mark()
+        try:
+            # No pid/window_id: x, y are true physical screen pixels (get_screen_size space).
+            r = self.b.call_tool(
+                "click",
+                {"x": int(x), "y": int(y), "scope": "desktop", "button": "left",
+                 "count": 2 if name == "double_click" else 1},
+                timeout=10.0,
+            )
+        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+            raise ValueError("Input unavailable") from exc
+        if not isinstance(r, dict) or r.get("isError"):
+            raise ValueError("Input unavailable")  # never replay a click through another route
+        time.sleep(0.08)
+        return self.current()[0]  # a click that raised a protected surface stops the batch
+
+    def control_context(self, op):
+        target = super().control_context(op)
+        if sys.platform == "win32" and op.get("action") in ("click", "double_click") and target[0]:
+            # The risk check must describe the window the point actually hits, AX or not.
+            wid, pid = target[0]
+            self.point_guard(wid, pid, *self.native_point(op))
+        return target
+
     def click(self, op, epoch, name):
-        """Clicks land only on one accessibility element of the focused, expected window."""
+        """Windows: physical point click behind focus/geometry guards. Elsewhere (or on drivers without
+        desktop-scope clicks): clicks land only on one accessibility element of the focused window."""
+        if sys.platform == "win32" and self.physical_click_ready():
+            return self.visual_click(op, epoch, name)
         self.fresh()
         self.grab()
         if self.changed(op):
