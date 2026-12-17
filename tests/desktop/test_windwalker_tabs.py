@@ -112,7 +112,8 @@ class SelectTab(unittest.TestCase):
 
     def test_alert_suffix_must_not_change_duplicate_order_or_identity(self):
         for suffix in ("Audio playing", "Network error", "Crashed", "Camera or microphone recording",
-                       "Audio playing - Memory usage - 32 MB"):
+                       "Audio playing - Memory usage - 32 MB", "Pinned", "High memory usage - 900 MB",
+                       "Inactive tab - 175 MB freed up", "Pinned - Audio playing - High memory usage - 1.5 GB"):
             with self.subTest(suffix=suffix):
                 strip = [tab("Bills" + extra, key=str(i), rect=(100*i, 0, 100*i+90, 30))
                          for i, extra in enumerate((" - " + suffix, "", ""))]
@@ -120,6 +121,18 @@ class SelectTab(unittest.TestCase):
                     tabs.resolve(strip, "Bills")
                 self.assertEqual(tabs.resolve(strip, "Bills", ordinal=2).key, "1")
                 self.assertEqual(len(tabs.twins(strip, strip[0])), 3)
+
+    def test_explicit_group_must_not_fall_back_to_the_wrong_inbox(self):
+        home = tab("Inbox - Part of group Home")
+        work = tab("Inbox - Part of group Work - Pinned - Audio playing")
+        request = tabs.tab_request("Inbox - Part of group Work tab")
+        assert request is not None
+        title, ordinal = request
+        with self.assertRaises(TabError):
+            tabs.resolve([home], title, ordinal)
+        self.assertEqual(tabs.resolve([home, work], title, ordinal), work)
+        self.assertEqual(len(tabs.twins([home, work], work)), 2)
+        self.assertEqual(tabs.match([home], work, [work]), [])
 
     def test_already_selected_tab_is_not_reselected(self):
         reader = Reader({10: ([tab("Travel", selected=True)], [])})

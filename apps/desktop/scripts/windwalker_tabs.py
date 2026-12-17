@@ -93,7 +93,9 @@ TAB_PRE_DISPATCH = frozenset({"Ambiguous tab", "Tab not found"})
 
 
 # ----- naming -----------------------------------------------------------------------------------
-_STATUS = re.compile(r"\s+[-–—]\s+memory usage(?:\s*[-–—]|:)\s*[\d.,]+\s*[kmgt]?b$")
+_STATUS = re.compile(r"\s+[-–—]\s+(?:(?:high )?memory usage(?:\s*[-–—]|:)\s*[\d.,]+\s*[kmgt]?b|"
+                     r"(?:inactive tab\s+[-–—]\s+)?[\d.,]+\s*[kmgt]?b freed up|inactive tab)$")
+_PINNED = re.compile(r"\s+[-–—]\s+pinned$")
 _ALERT = re.compile(r"\s+[-–—]\s+(?:audio playing|network error|crashed|camera or microphone recording)$")
 _SEP = r"\s*(?:[-–—|:·•]|\(\d+\))"
 ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
@@ -106,12 +108,15 @@ _FILLER = re.compile(r"\b(?:switch|go|change|move|jump|back)\s+to\b|\b(?:click|o
                      r"activate|show|focus|press|tap)\b(?:\s+on)?|\b(?:the|a|an|browser)\b")
 
 
-def norm(label: str) -> str:
+def _with_group(label: str) -> str:
     text = re.sub(r"\s+", " ", str(label or "")).strip().casefold()
     # Chrome appends accessibility-only status to a tab's displayed title.
     # Use the same name for ordinal counting, resolution and selection proof.
-    text = GROUP_SUFFIX.sub("", _STATUS.sub("", text).strip()).strip()
-    return _ALERT.sub("", text).strip()
+    return _PINNED.sub("", _ALERT.sub("", _STATUS.sub("", text))).strip()
+
+
+def norm(label: str) -> str:
+    return GROUP_SUFFIX.sub("", _with_group(label)).strip()
 
 
 def tab_request(target: str) -> Optional[tuple[str, int]]:
@@ -119,7 +124,7 @@ def tab_request(target: str) -> Optional[tuple[str, int]]:
 
     ``ordinal`` is 0 when none was said, -1 for "last". Generic "tab" with no title is None.
     """
-    text = norm(target).strip(" .!?\"'")
+    text = _with_group(target).strip(" .!?\"'")
     if not re.search(r"\btabs?\b", text) or _NON_SWITCH.search(text):
         return None
     ordinal = 0
@@ -150,12 +155,17 @@ def _tier(name: str, want: str) -> Optional[int]:
 def candidates(tabs: Iterable[Tab], title: str) -> list[Tab]:
     """All tabs in the best matching tier (chrome tabs before document tabs), left to right.
     Disabled tabs (hidden in a collapsed group) count, so a hidden twin keeps a name ambiguous."""
-    want = norm(title)
+    # A named group constrains resolution, but never proves which twin is active.
+    qualified = bool(GROUP_SUFFIX.search(title))
+    want = _with_group(title) if qualified else norm(title)
     if not want:
         return []
     tabs = list(tabs)
     for group in ([t for t in tabs if not t.in_document], [t for t in tabs if t.in_document]):
-        tiers = [(_tier(norm(t.name), want), t) for t in group]
+        if qualified:
+            tiers = [(0, t) for t in group if _with_group(t.name) == want]
+        else:
+            tiers = [(_tier(norm(t.name), want), t) for t in group]
         best = min((k for k, _ in tiers if k is not None), default=None)
         if best is not None:
             return sorted((t for k, t in tiers if k == best), key=lambda t: (t.hwnd, t.rect[1], t.rect[0]))
@@ -270,6 +280,8 @@ def match(tabs: Sequence[Tab], target: Tab, basis: Optional[Sequence[Tab]] = Non
         return now  # another tab took the same title: ambiguous, never guess
     if len(now) < len(then):
         return []  # one of the same-titled tabs vanished: its position no longer names the target
+    if GROUP_SUFFIX.search(target.name) and _with_group(now[rank].name) != _with_group(target.name):
+        return []  # a same-title replacement in a different group is not the requested tab
     if len(then) == 1:
         return now  # a unique title is its own identity
     return [now[rank]] if now[rank].key == target.key else []
