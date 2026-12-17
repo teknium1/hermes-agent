@@ -715,10 +715,13 @@ class DesktopScreen:
         except ValueError:
             raise ValueError("Invalid key") from None
         parts = key.split("+")
-        if key in ("ctrl", "alt", "shift", "meta"):
-            raise ValueError("Key not allowed")  # backends need a main key
+        if key in ("ctrl", "alt", "shift") or (key == "meta" and sys.platform == "darwin"):
+            raise ValueError("Key not allowed")  # backends need a main key (Win alone opens Start)
         if "meta" in parts and sys.platform != "darwin":
-            raise ValueError("Key not allowed")  # no portable Win/Super delivery
+            from . import windwalker_superkey as superkey
+
+            if not superkey.supported():
+                raise ValueError("Key not allowed")  # e.g. Wayland: no safe Win/Super path
         return key
 
     def validate(self, op):
@@ -824,6 +827,15 @@ class DesktopScreen:
         )  # a click that raised a protected surface stops the batch
         return wid
 
+    def press(self, key, fg):
+        """Win/Super chords go through the guarded native helper; the rest via TryCUA."""
+        from . import windwalker_superkey as superkey
+
+        if superkey.needs_native(key):
+            superkey.send(key)
+            return type("Sent", (), {"ok": True})()
+        return self.b.key(key, **fg)
+
     def act(self, op, epoch):
         rt = self.rt()
         self.guard(epoch)
@@ -858,7 +870,7 @@ class DesktopScreen:
             if name == "type":
                 r = self.b.type_text(op["text"], **fg)
             elif name == "key":
-                r = self.b.key(op["key"], **fg)
+                r = self.press(op["key"], fg)
             else:
                 r = self.b.scroll(direction=op["direction"], amount=3, **fg)
             if not getattr(r, "ok", False):

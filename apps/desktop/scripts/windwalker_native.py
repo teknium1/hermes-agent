@@ -899,7 +899,10 @@ class NativeScreen(DesktopScreen):
         """DesktopScreen.act with platform key translation; focus/click use the native overrides."""
         if isinstance(op, dict) and op.get("action") == "key":
             self.validate(op)
-            op = {**op, "key": translate_key(op["key"])}
+            from .windwalker_superkey import needs_native
+
+            if not needs_native(op["key"]):  # Win/Super stays canonical for the native helper
+                op = {**op, "key": translate_key(op["key"])}
             self._translated = True
         try:
             return super().act(op, epoch)

@@ -122,5 +122,88 @@ class Approvals(unittest.TestCase):
                 self.assertIsNone(approval_summary([{"action": "key", "key": key}], "go to the next tab"))
 
 
+class SuperKeyRouting(unittest.TestCase):
+    X11 = {"DISPLAY": ":0", "XDG_SESSION_TYPE": "x11"}
+
+    def test_routing_by_platform(self):
+        from apps.desktop.scripts import windwalker_superkey as sk
+
+        self.assertTrue(sk.needs_native("meta+r", "win32"))
+        self.assertTrue(sk.needs_native("meta+l", "linux"))
+        self.assertFalse(sk.needs_native("meta+tab", "darwin"))
+        self.assertFalse(sk.needs_native("ctrl+r", "win32"))
+        self.assertTrue(sk.supported("win32"))
+        self.assertTrue(sk.supported("linux", self.X11))
+        self.assertFalse(sk.supported("linux", {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"}))
+        self.assertFalse(sk.supported("linux", {"DISPLAY": ":0", "XDG_SESSION_TYPE": "wayland"}))
+        self.assertFalse(sk.supported("linux", {}))
+        self.assertFalse(sk.supported("freebsd", self.X11))
+
+    def test_windows_sendinput_vks(self):
+        from apps.desktop.scripts import windwalker_superkey as sk
+
+        sent = []
+        self.assertEqual(sk.send("meta+r", "win32", send_input=sent.append), "sendinput")
+        self.assertEqual(sent, [[0x5B, ord("R")]])
+        self.assertEqual(sk.win_vks("ctrl+shift+meta+left"), [0x11, 0x10, 0x5B, 0x25])
+        self.assertEqual(sk.win_vks("meta+f12"), [0x5B, 0x7B])
+        self.assertEqual(sk.win_vks("meta"), [0x5B])
+
+    def test_x11_xdotool_argv(self):
+        from apps.desktop.scripts import windwalker_superkey as sk
+
+        calls = []
+        self.assertEqual(sk.send("meta+e", "linux", self.X11, run=calls.append), "xdotool")
+        self.assertEqual(calls, [["xdotool", "key", "--clearmodifiers", "super+e"]])
+        self.assertEqual(sk.x11_combo("alt+meta+pagedown"), "alt+super+Next")
+        self.assertEqual(sk.x11_combo("meta+f1"), "super+F1")
+
+    def test_refusals(self):
+        from apps.desktop.scripts import windwalker_superkey as sk
+
+        never = lambda *a: self.fail("delivered")
+        wayland = {"DISPLAY": ":0", "WAYLAND_DISPLAY": "w"}
+        for key, platform, env in (("meta+r", "linux", wayland), ("ctrl+r", "win32", None),
+                                   ("meta+tab", "darwin", None), ("Win+R", "win32", None),
+                                   ("meta+r; reboot", "linux", self.X11)):
+            with self.subTest(key=key, platform=platform):
+                with self.assertRaises(ValueError):
+                    sk.send(key, platform, env, run=never, send_input=never)
+
+    def test_screen_routes_meta_to_helper_and_others_to_trycua(self):
+        from unittest.mock import patch
+        from apps.desktop.scripts import windwalker_superkey as sk
+
+        s = DesktopScreen.__new__(DesktopScreen)
+        trycua = []
+        s.b = SimpleNamespace(key=lambda k, **kw: trycua.append(k) or SimpleNamespace(ok=True))
+        with patch.object(sk.sys, "platform", "linux"), patch.object(sk, "send") as send:
+            self.assertTrue(s.press("meta+r", {}).ok)
+            send.assert_called_once_with("meta+r")
+            s.press("ctrl+r", {})
+        self.assertEqual(trycua, ["ctrl+r"])
+
+    def test_screen_validate_meta_depends_on_support(self):
+        from unittest.mock import patch
+        from apps.desktop.scripts import windwalker_screen as ws
+        from apps.desktop.scripts import windwalker_superkey as sk
+
+        s = DesktopScreen.__new__(DesktopScreen)
+        s.runtime = SimpleNamespace(ops=["key"], keys=[], canonical_key=W.canonical_key)
+        with patch.object(ws.sys, "platform", "linux"):
+            with patch.object(sk, "supported", return_value=True):
+                op = {"action": "key", "key": "Win+R"}
+                s.validate(op)
+                self.assertEqual(op["key"], "meta+r")
+            with patch.object(sk, "supported", return_value=False):
+                with self.assertRaisesRegex(ValueError, "Key not allowed"):
+                    s.validate({"action": "key", "key": "meta+r"})
+
+    def test_meta_still_requires_approval(self):
+        for key in ("meta", "meta+r", "meta+l", "ctrl+meta+d"):
+            self.assertEqual(key_risk(key), "System shortcut")
+            self.assertTrue(approval_summary([{"action": "key", "key": key}], "open run").startswith("System shortcut"))
+
+
 if __name__ == "__main__":
     unittest.main()
