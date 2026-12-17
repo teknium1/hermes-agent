@@ -173,6 +173,25 @@ class VisualClick(unittest.TestCase):
             s.act({"action": "click", "x": 500, "y": 500}, 0)
         self.assertFalse(s.points())
 
+    def test_label_mask_uses_the_primary_display_dpi_on_windows(self):
+        # Electron sizes labels in DIPs of the primary display; the worker maps clicks in physical
+        # pixels. At 150% a label covers 1.5x the physical area, so a point the model could not see
+        # under its lower part must still refuse.
+        op = {"action": "click", "x": 600, "y": 900}
+        with mock.patch.object(api, "primary_scale", create=True, return_value=1.5):
+            s = self.seeded([])
+            s.shots = [(time.monotonic(), s.last, ((time.monotonic(), 500, 500),))]
+            with self.assertRaisesRegex(ValueError, "Target changed"):
+                s.act(dict(op), 0)
+            self.assertFalse(s.points())
+        # 100% (or the scale is unknown): the same point outside the label still clicks.
+        for scale in (1.0, OSError("no shcore")):
+            with mock.patch.object(api, "primary_scale", create=True, side_effect=scale if isinstance(scale, Exception) else lambda: scale):
+                s = self.seeded([])
+                s.shots = [(time.monotonic(), s.last, ((time.monotonic(), 500, 500),))]
+                s.act(dict(op), 0)
+                self.assertEqual(len(s.points()), 1)
+
     def test_driver_error_is_not_retried_through_another_route(self):
         s = self.seeded([el(1, 450, 200, 100, 100)], click_error=RuntimeError("desktop_scope_disabled"))
         with self.assertRaisesRegex(ValueError, "Input unavailable"):

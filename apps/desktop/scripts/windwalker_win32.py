@@ -361,6 +361,27 @@ def window_geometry(hwnd):
     return _physical(user, lambda: (_window_pid(user, h), _frame(user, dwm, h)))
 
 
+def primary_scale():
+    """Physical pixels per DIP on the primary display (1.5 at 150%).
+
+    The HUD sizes and places labels in Electron DIPs of the primary display while
+    the worker's frame and clicks use physical pixels."""
+    if sys.platform != "win32":
+        raise OSError("Windows desktop required")
+    user, shcore = _user32(), c.WinDLL("shcore", use_last_error=True)
+    user.MonitorFromPoint.argtypes = [wt.POINT, wt.DWORD]
+    user.MonitorFromPoint.restype = wt.HMONITOR
+
+    def probe():
+        monitor = user.MonitorFromPoint(wt.POINT(0, 0), 1)  # MONITOR_DEFAULTTOPRIMARY
+        dx, dy = wt.UINT(), wt.UINT()
+        if not monitor or shcore.GetDpiForMonitor(monitor, 0, c.byref(dx), c.byref(dy)) != 0 or not dx.value:
+            raise OSError("Display scale unavailable")  # MDT_EFFECTIVE_DPI above
+        return dx.value / 96
+
+    return _physical(user, probe)
+
+
 def point_owner(x, y):
     """What a physical-pixel click at (x, y) would hit, as the driver resolves it.
 

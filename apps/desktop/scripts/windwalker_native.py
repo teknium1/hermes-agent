@@ -926,6 +926,19 @@ class NativeScreen(DesktopScreen):
             return None
         return getattr(shots[-1][1], "windwalker_geometry", None)
 
+    def label_scale(self) -> float:
+        """Frame pixels per label DIP. Windows: get_screen_size is physical while Electron sizes
+        labels in DIPs of the primary display, so the primary display's DPI scale applies too."""
+        scale = super().label_scale()
+        if sys.platform == "win32":
+            from . import windwalker_win32
+
+            try:
+                scale *= windwalker_win32.primary_scale()
+            except (OSError, AttributeError, ValueError):
+                pass  # unknown scale: keep the 100% mask rather than refusing every click
+        return scale
+
     def label_hidden(self, op) -> bool:
         """True when the target point sat mostly under a HUD label in a seen frame (the model could not see it)."""
         from .windwalker_screen import label_rect
@@ -933,7 +946,7 @@ class NativeScreen(DesktopScreen):
         if not getattr(self, "size", None) or not self.native_size:
             return False
         x, y = self.point(op, self.size)
-        scale = self.size[0] / self.native_size[0]
+        scale = self.label_scale()
         for _, _, labels in self.seen():
             for _, lx, ly in labels:
                 left, top, right, bottom = label_rect(lx, ly, self.size, scale)

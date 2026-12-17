@@ -1083,13 +1083,17 @@ class DesktopScreen:
         if not shots or shots[-1][1].size != self.last.size:
             return True
         x, y = self.point(op, self.size)
-        native = getattr(self, "native_size", None)
-        scale = self.size[0] / native[0] if native else 1.0
+        scale = self.label_scale()
         for _, lx, ly in shots[-1][2]:
             left, top, right, bottom = label_rect(lx, ly, self.size, scale)
             if left <= x < right and top <= y < bottom:
                 return True
         return False
+
+    def label_scale(self):
+        """Frame pixels per label point (labels are sized in display points)."""
+        native = getattr(self, "native_size", None)
+        return self.size[0] / native[0] if native else 1.0
 
     def point(self, op, size):
         return tuple(
