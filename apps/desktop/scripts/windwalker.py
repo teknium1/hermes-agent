@@ -464,7 +464,7 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
         "tools": [
             {
                 "name": "desktop",
-                "description": "Control the desktop. Use full-screen coordinates: x=0 left to 1000 right, y=0 top to 1000 bottom. Aim at the center. Use type for content, key for shortcuts. To point without clicking use label(x,y,text); clear removes labels. To check again after input use observe alone; it waits for a new screen without sending input.",
+                "description": "Control the desktop. Use full-screen coordinates: x=0 left to 1000 right, y=0 top to 1000 bottom. Aim at the center. Use type for content, key for shortcuts. To point without clicking use label(x,y,text); clear removes labels. Every batch returns a new screen. Only for a loading screen, observe alone waits for another view without input.",
                 "parameters": {
                     "type": "OBJECT",
                     "properties": {
@@ -902,6 +902,10 @@ class Session(DesktopScreen):
             self.batch_refusal = "Invalid step"
             return []
         steps = [canonical_step(op) for op in steps]
+        # Every input batch already ends with an observation. Accept an explicit
+        # trailing one without adding a second wait or changing replay identity.
+        if len(steps) > 1 and steps[-1] == {"action": "observe"}:
+            steps.pop()
         if not self.used:
             return steps
         chain = getattr(self, "chain", None)

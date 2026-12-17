@@ -483,7 +483,8 @@ class Followups(Base):
         self.s.step = step
         self.s.observe_after_action = observe
         key = {"action": "key", "key": "ctrl+n"}
-        first = await self.s.execute(call("a", [key]))
+        first = await self.s.execute(call("a", [key, {"action": "observe"}]))
+        self.assertEqual(first["delivered"], 1)
         self.assertNotIn("Done", first["note"])
         self.assertEqual(first["screen"], "little_change")
         look = [{"action": "observe"}]
