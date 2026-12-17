@@ -570,14 +570,14 @@ class NativeScreen(DesktopScreen):
             return None
         if sys.platform == "win32" and active is not None:
             # Remember where the active window was in this frame; a click from it refuses if it moved.
+            # Stored on the frame object itself: a dict keyed by id() hands a freed frame's
+            # geometry to the next frame CPython allocates at the same address.
             from .windwalker_win32 import window_geometry
 
-            geom = getattr(self, "_frame_geom", {})
             try:
-                geom[id(self.last)] = (int(active), window_geometry(int(active))[1])
+                self.last.windwalker_geometry = (int(active), window_geometry(int(active))[1])
             except OSError:
-                geom.pop(id(self.last), None)
-            self._frame_geom = dict(list(geom.items())[-16:])
+                pass
         return data, self.last, active
 
 
@@ -587,7 +587,7 @@ class NativeScreen(DesktopScreen):
             return {"focus": None, "protected": True}  # protected or unknown focus
         from .windwalker_screen import norm_box
 
-        geom = getattr(self, "_frame_geom", {}).get(id(getattr(self, "last", None)))
+        geom = getattr(getattr(self, "last", None), "windwalker_geometry", None)
         if geom and str(geom[0]) == str(active):
             return {"focus": norm_box(*geom[1], getattr(self, "size", None)), "protected": False}
         return {"focus": None, "protected": False}
@@ -924,7 +924,7 @@ class NativeScreen(DesktopScreen):
         shots = self.seen()
         if not shots:
             return None
-        return getattr(self, "_frame_geom", {}).get(id(shots[-1][1]))
+        return getattr(shots[-1][1], "windwalker_geometry", None)
 
     def label_hidden(self, op) -> bool:
         """True when the target point sat mostly under a HUD label in a seen frame (the model could not see it)."""

@@ -196,6 +196,33 @@ class VisualClick(unittest.TestCase):
         # Keys are not positional.
         self.assertEqual(s.control_context({"action": "key", "key": "return"})[0], (10, 100))
 
+    def test_frame_without_known_focus_never_inherits_an_older_frames_geometry(self):
+        # A freed frame's address is reused by the next one; geometry must belong to the frame
+        # object, not its id(), or a protected-focus frame reports another frame's window box.
+        s = self.seeded([])
+        known = s.current
+
+        def protected():
+            raise ValueError("Protected window")
+
+        for _ in range(50):
+            s.current = known
+            s.seed()
+            self.assertEqual(s.frame_geometry(), (10, RECT))
+            s.shots = s.recent = []
+            s.current = protected
+            _, image, active = s.private_frame()
+            s.shots, s.recent = [(time.monotonic(), image, ())], [image]
+            self.assertIsNone(s.frame_geometry())
+            self.assertEqual(s.frame_focus(active), {"focus": None, "protected": True})
+            self.assertIsNone(s.frame_focus("10")["focus"])
+        # A later grab (e.g. the pre-click re-grab) does not move the seen frame's geometry.
+        s.current = known
+        s.seed()
+        s.grab()
+        self.assertEqual(s.frame_geometry(), (10, RECT))
+        self.assertIsNone(s.frame_focus("10")["focus"])  # the new grab recorded no focus
+
 
 class VisualPreflight(unittest.TestCase):
     def test_windows_reports_point_clicks_only_with_desktop_scope(self):
