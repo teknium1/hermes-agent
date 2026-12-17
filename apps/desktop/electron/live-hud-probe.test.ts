@@ -104,6 +104,12 @@ test('consent states the per-minute billing, renewal cap and paused billing', ()
   assert.match(detail, /Pause keeps billing but does not auto-renew while paused/)
 })
 
+test('minimizing Windows Terminal is a separate standard mode choice', () => {
+  assert.match(consentDetail(false, undefined, 'win32'), /Windows Terminal.*stay minimized/)
+  assert.doesNotMatch(consentDetail(false, undefined, 'linux'), /Windows Terminal/)
+  assert.equal(consentGrantsDirect({ response: 2, checkboxChecked: true }), false)
+})
+
 test('approval ids are hex UUIDs only', () => {
   assert.equal(isApprovalId(UUID), true)
   assert.equal(isApprovalId(UUID.replaceAll('-', '')), true)

@@ -1942,9 +1942,7 @@ class Session(SpeechSettle, DesktopScreen):
 def run(start_driver):
     setup_worker()
     from .windwalker_intent import IntentGate
-
     from .live_hud import use_native_screen
-
     if use_native_screen():
         from .windwalker_native import NativeScreen
 
@@ -1958,10 +1956,12 @@ def run(start_driver):
     session = LiveSession()
     try:
         emit("status", "Starting desktop control…")
+        if sys.platform == "win32" and os.getenv("HUD_WINDWALKER_MINIMIZE_TERMINAL") == "1":
+            from .windwalker_win32 import minimize_background_terminals
+            minimize_background_terminals()
         session.b = start_driver()
     except (OSError, RuntimeError, ValueError, ImportError, sp.SubprocessError) as e:
         from .live_hud import driver_failure
-
         log("failure", type=type(e).__name__, stage="driver")
         emit("error", driver_failure(e))
         if logfile:

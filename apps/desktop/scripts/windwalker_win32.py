@@ -291,6 +291,23 @@ def launch(app):
         pythoncom.CoUninitialize()
 
 
+def _minimize_terminals(user, rows):
+    for row in rows:
+        if row["app_name"].casefold() != "windowsterminal.exe" or not row["can_focus"]:
+            continue
+        h = wt.HWND(row["window_id"])
+        if _window_pid(user, h) == row["pid"] and not user.IsIconic(h) and user.GetForegroundWindow() != h.value:
+            user.ShowWindowAsync(h, 7)  # SW_SHOWMINNOACTIVE: leave the user's target focused
+
+
+def minimize_background_terminals():
+    """One explicit start-dialog choice. Preflight still independently checks every window."""
+    import time
+
+    _minimize_terminals(_user32(), desktop_windows())
+    time.sleep(0.35)  # let the minimize animation finish before the first capture
+
+
 def restore_app(app, guard):
     if sys.platform != "win32":
         return False

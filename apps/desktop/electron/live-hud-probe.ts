@@ -296,7 +296,10 @@ export const consentDetail = (
   const stopLine = shortcut?.fallback
     ? `${primary} is in use by another app. Stop at any time with ${shortcut.label} instead.`
     : `Stop at any time with ${shortcut?.label ?? primary}.`
-  return `${LIVE_HUD_CONSENT_DETAIL}\n\n${LIVE_HUD_DIRECT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n${stopLine}`
+  const terminal = platform === 'win32'
+    ? '\n\nMinimize Terminal and share: background Windows Terminal windows stay minimized until you reopen them. This option always uses standard controls.'
+    : ''
+  return `${LIVE_HUD_CONSENT_DETAIL}${terminal}\n\n${LIVE_HUD_DIRECT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n${stopLine}`
 }
 
 /** Direct control only when the user confirmed AND ticked the native checkbox. Cancel never grants. */
@@ -426,6 +429,7 @@ export function registerLiveHud(
     approving: boolean
     // Set only from the native consent checkbox for this run; never from renderer input.
     direct: boolean
+    minimizeTerminal?: boolean
     releaseAudioHold?: () => void
     stopLockWatch?: () => void
     detach: () => void
@@ -728,6 +732,7 @@ export function registerLiveHud(
           HERMES_HOME: process.env.HUD_QA ? process.env.HUD_AUTH_HOME || home : home,
           HUD_SPEAK: wantSpeak ? '1' : '0',
           HUD_WINDWALKER_DIRECT: direct ? '1' : '0',
+          HUD_WINDWALKER_MINIMIZE_TERMINAL: current.minimizeTerminal && !direct && run === current ? '1' : '0',
           HUD_OWNER_PID: String(process.pid)
         },
         stdio: 'pipe',
@@ -809,7 +814,9 @@ export function registerLiveHud(
         title: LIVE_HUD_CONSENT_TITLE,
         message: LIVE_HUD_CONSENT_MESSAGE,
         detail: consentDetail(wantSpeak, current.shortcut),
-        buttons: [...LIVE_HUD_CONSENT_BUTTONS],
+        buttons: process.platform === 'win32'
+          ? [...LIVE_HUD_CONSENT_BUTTONS, 'Minimize Terminal and share']
+          : [...LIVE_HUD_CONSENT_BUTTONS],
         defaultId: 0,
         cancelId: 0,
         checkboxLabel: LIVE_HUD_DIRECT_CHECKBOX,
@@ -832,7 +839,8 @@ export function registerLiveHud(
       const late = guard(hud()!.webContents, [hud()!], gone, end)
       current.detach = () => (detach(), late())
     }
-    if (run !== current || consent !== 1 || !trusted(e)) {
+    current.minimizeTerminal = process.platform === 'win32' && consent === 2
+    if (run !== current || (consent !== 1 && !current.minimizeTerminal) || !trusted(e)) {
       finish(current)
       throw new Error('Windwalker was not started.')
     }
