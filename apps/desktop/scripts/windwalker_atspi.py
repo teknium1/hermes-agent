@@ -249,7 +249,8 @@ def strip_tabs(reply: Optional[dict], hwnd: int, pid: int, geometry: Sequence[in
         blockers = tuple((bx, by, bx + bw, by + bh) for bx, by, bw, bh in (tuple(int(v) for v in b) for b in t.get("buttons", ()))
                          if bw > 0 and bh > 0 and bw * bh < w * h and x <= bx + bw / 2 < x + w and y <= by + bh / 2 < y + h)
         out.append(Tab(name=str(t.get("name", "")), key=f"atspi/{i}", strip="atspi", in_document=False,
-                       selected=None, hwnd=hwnd, pid=pid, rect=(x, y, x + w, y + h),
+                       selected=t.get("selected") if isinstance(t.get("selected"), bool) else None,
+                       hwnd=hwnd, pid=pid, rect=(x, y, x + w, y + h),
                        blockers=blockers, index=i))
     if out and not any(t.enabled for t in out):
         return None  # nothing on this strip can be aimed at

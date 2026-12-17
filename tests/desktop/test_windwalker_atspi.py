@@ -15,13 +15,32 @@ def reply(*tabs, frames=1):
     return {"frames": frames, "tabs": [dict(name=n, rect=r, buttons=b, showing=True) for n, r, b in tabs]}
 
 
+def test_duplicate_title_requires_fresh_selection_of_exact_twin():
+    from types import SimpleNamespace
+    data = reply(*[(name, [10 + i * 200, 5, 190, 30], []) for i, name in enumerate(("Home", "Bills", "Bills"))])
+    strip = A.strip_tabs(data, 7, 42, GEO)
+    screen = SimpleNamespace(window_title=lambda wid: "Bills - Chromium",
+                             native_strip=lambda pid, wid: A.strip_tabs(data, wid, pid, GEO),
+                             rt=lambda: SimpleNamespace(log=lambda *args, **kw: None))
+    def verify():
+        return WS.DesktopScreen.verify_tab(screen, strip[2], strip, "Home - Chromium", 7, 0, timeout=0)
+    for selected in ((), (1,), (1, 2), (2,)):
+        for i, item in enumerate(data["tabs"]):
+            item["selected"] = i in selected
+        if selected == (2,):
+            assert verify()
+        else:
+            with pytest.raises(ValueError, match="Tab not confirmed"):
+                verify()
+
+
 def test_strip_tabs_builds_tabs_with_close_button_blockers():
     got = A.strip_tabs(reply(("Alpha", [10, 5, 200, 30], [[180, 10, 16, 16]]),
                              ("Beta", [205, 5, 200, 30], [])), 7, 42, GEO)
     assert [t.name for t in got] == ["Alpha", "Beta"]
     assert got[0].rect == (10, 5, 210, 35) and got[0].blockers == ((180, 10, 196, 26),)
     assert got[0].strip == "atspi" and got[0].hwnd == 7 and got[0].pid == 42
-    assert got[0].selected is None  # the window title, not the AX flag, stays the outcome evidence
+    assert got[0].selected is None  # absent selection state is not proof
     x, _ = T.clear_point(got[0], got)
     assert x < 180 - 4  # aimed clear of the close button
 

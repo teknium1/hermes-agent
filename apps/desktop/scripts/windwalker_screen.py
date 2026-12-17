@@ -1476,6 +1476,12 @@ class DesktopScreen:
         end = time.monotonic() + timeout
         while True:
             named = tabs.title_tabs(self.window_title(wid), strip)
+            if len(named) > 1 and tab in named and tab.strip == "atspi" and tab.hwnd == wid:
+                # Title identifies the twins, not their ordinal. Never use a cached pre-click tree.
+                fresh = self.native_strip(tab.pid, wid) or []
+                if tabs.state(fresh, tab, strip) is True:
+                    self.rt().log("tab_verify", result="selected")
+                    return True
             if named == [tab]:
                 self.rt().log("tab_verify", result="selected")
                 return True
