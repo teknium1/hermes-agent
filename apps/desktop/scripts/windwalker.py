@@ -225,6 +225,7 @@ REFUSAL_HINTS = {
     "Protected window": "Hermes cannot control this window (Hermes HUD, terminal or administrator).",
     "No current frame": "No fresh screenshot yet; wait for the next instruction.",
     "Stopped": "This action was interrupted. Do not resume or replay it.",
+    "Typing not confirmed": "Text may still be arriving. Do not retype or send further input.",
     "Select all exceeds edit scope": "Select only the requested portion. If you cannot locate it, ask.",
     "Key not allowed": "That shortcut cannot be sent on this system; use another.",
     "Invalid key": "Use a key name like ctrl+s, alt+f4, f5 or left.",
@@ -956,7 +957,11 @@ class Session(DesktopScreen):
         fut = a.ensure_future(a.to_thread(self.act, op, epoch))
         self.inflight = fut
         try:
-            await a.wait_for(a.shield(fut), 10)
+            timeout = 10.0
+            if sys.platform.startswith("linux") and op.get("action") == "type" and not callable(getattr(self, "frontmost", None)):
+                # A 4K Unicode send alone can take 21s, before waiting for the app to drain.
+                timeout += min(4096, len(op.get("text", ""))) / 100
+            await a.wait_for(a.shield(fut), timeout)
         except TimeoutError:
             self.epoch += 1
             emit("action", "Action timed out · check the desktop")

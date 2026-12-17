@@ -40,6 +40,21 @@ def fake_ping(seat):
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "X11 window model")
 class TypeDrain(unittest.TestCase):
+    def test_worker_deadline_covers_driver_and_drain_for_long_input_only(self):
+        from apps.desktop.scripts import windwalker as worker
+
+        async def exercise():
+            seat = Seat([])
+            seat.inflight = None
+            seat.act = lambda *_: None
+            with mock.patch.object(asyncio, "wait_for", wraps=asyncio.wait_for) as wait:
+                for op in ({"action": "type", "text": "a" * 4096}, {"action": "key", "key": "ctrl+s"}):
+                    await worker.Session.step(seat, op, 1)
+                self.assertGreater(wait.call_args_list[0].args[1], 21.4 + ws.TYPE_DRAIN_S + 4096 / 200)
+                self.assertEqual(wait.call_args_list[1].args[1], 10)
+
+        asyncio.run(exercise())
+
     def run_type(self, seat, text="hello, мир ✓"):
         with mock.patch.object(ws, "x11_ping", fake_ping(seat)):
             return seat.type_input(text, {"delivery_mode": "foreground"}, WID, PID, 1)
