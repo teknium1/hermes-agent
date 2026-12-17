@@ -251,6 +251,11 @@ def refusal_reason(exc):
     return type(exc).__name__
 
 
+# Lookup misses that the window code raises before any input. With no
+# mark() during the step they prove nothing reached the desktop.
+PRE_DISPATCH_REASONS = frozenset({"No window", "Ambiguous window"})
+
+
 def refusal(reason, delivered=0):
     if not delivered and reason in {"Frame too old", "No current frame"}:
         return {"delivered": 0, "error": reason, "hint": "Check the next screen, then retry once if still needed."}
@@ -974,7 +979,9 @@ class Session(DesktopScreen):
         if not self.used:
             return steps
         chain = getattr(self, "chain", None)
-        if not self.sent or not chain or chain["epoch"] != self.epoch:
+        # A batch proven refused before any input leaves its chain open for
+        # one corrected batch; otherwise a follow-up needs delivered input.
+        if not chain or chain["epoch"] != self.epoch or not (self.sent or chain.get("correctable")):
             log("duplicate_blocked")
             self.batch_refusal = "Replay blocked"
             return []
@@ -1086,6 +1093,21 @@ class Session(DesktopScreen):
             raise ValueError("Keep annotations separate from input")
         return annotations
 
+    def pre_dispatch(self, exc, delivered, marked):
+        """True only when this step provably sent no input: nothing earlier in
+        the batch was delivered, the input thread finished (no timeout or
+        cancel) with a pre-input lookup miss, and it never marked dispatch."""
+        fut = self.inflight
+        return (
+            not delivered
+            and type(exc) is ValueError
+            and str(exc) in PRE_DISPATCH_REASONS
+            and fut is not None
+            and fut.done()
+            and not fut.cancelled()
+            and getattr(self, "acted_at", 0.0) == marked
+        )
+
     def rejected_steps(self, followup):
         reason = getattr(self, "batch_refusal", None) or "Invalid step"
         if reason == "Invalid step" and not followup:
@@ -1194,13 +1216,16 @@ class Session(DesktopScreen):
                             await check_target(op, epoch)
                         if op["action"] in ("click", "double_click"):
                             await self.refresh_target(op, epoch)
+                        marked = getattr(self, "acted_at", 0.0)
                         try:
                             with trace.span("input", call_id=call.get("id"), index=n, action=op["action"],
                                             shortcut=op.get("key"), x=op.get("x"), y=op.get("y"),
                                             expected=self.expected, frame=self.frame):
                                 await self.step(op, epoch)
-                        except (a.CancelledError, ValueError):
-                            if self.inflight is not None:
+                        except (a.CancelledError, ValueError) as e:
+                            if self.pre_dispatch(e, n, marked):
+                                chain["unsent"] = True
+                            elif self.inflight is not None:
                                 self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
                             raise
                     n += 1
@@ -1227,10 +1252,19 @@ class Session(DesktopScreen):
             reason = refusal_reason(e)
             trace_input_error(call, e)
             log("refused", reason=reason, delivered=n)
-            # A refused batch ends the chain: no follow-up may build on it.
-            self.chain = None
             self.checkpoint.actions(steps[n:], 0, refused=reason)
             emit("action", f"Action blocked · {reason}")
+            if chain is not None and chain.pop("unsent", False) and not chain.get("corrected"):
+                # Proven pre-dispatch: allow exactly one corrected batch.
+                log("correctable", reason=reason)
+                chain.update(correctable=True, corrected=True, at=time.monotonic())
+                return {
+                    "delivered": 0,
+                    "error": f"{reason}. Nothing was sent.",
+                    "hint": f"{REFUSAL_HINTS.get(reason, '')} You may send one corrected batch; do not repeat this one.".strip(),
+                }
+            # A refused batch ends the chain: no follow-up may build on it.
+            self.chain = None
             return refusal(reason, n)
 
     def connection_update(self, obj):
