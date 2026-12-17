@@ -7,6 +7,8 @@ import re
 import secrets
 from typing import TYPE_CHECKING
 
+from .windwalker_feedback import PRE_DISPATCH_REASONS
+
 
 # Speech that deliberately asks for the previous request's edit again without
 # naming it. Deictic only: "save the file again" repeats saving, not typing.
@@ -447,3 +449,44 @@ class IntentGate:
             raise ValueError("Approval expired") from exc
         finally:
             self._request = self._decision = None
+
+
+# Refusals raised before any step of the batch reached the input thread. The
+# model may re-aim once from the latest screen. User-control refusals (stop,
+# approval, cancellation, expired speech) are deliberately absent.
+CORRECTABLE_REASONS = PRE_DISPATCH_REASONS | frozenset({
+    "Target changed", "Target changed; wait for a new instruction", "Focus changed",
+    "Focus changed before input", "No current frame", "Frame too old", "Invalid key",
+    "Invalid step", "Key not allowed", "Select all exceeds edit scope",
+    "Protected window", "Replayed batch",
+})
+# Input that repeats a consequence when sent twice (text, submit, paste, cut,
+# undo/redo, deletion). Pointer and navigation repeats under new speech are
+# corrections: the user saw the result and asked again.
+RESEND_KEYS = frozenset({
+    "return", "ctrl+return", "shift+return", "alt+return", "ctrl+v", "ctrl+shift+v",
+    "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+shift+z", "backspace", "delete",
+    "ctrl+backspace", "ctrl+delete", "space",
+})
+
+
+# "Search that elsewhere" / "put it in the search box": an entry verb aimed at
+# a reference reuses the previous request's text (only that request's; older
+# history still needs the words spoken).
+_REUSE = re.compile(
+    r"\b(?:search|type|enter|put|paste|write|insert|add|look|find|try|use|move|redo)\b"
+    r"(?:\W+\w+){0,3}?\W+(?:it|that|this|them|those|the same(?: thing| text| query)?)\b",
+    re.IGNORECASE,
+)
+# A leading "no," is a correction, not a refusal of the text.
+_REUSE_NEGATED = re.compile(r"\b(?:don['’]?t|do not|never|stop|without|not)\W+(?:\w+\W+)?$", re.IGNORECASE)
+
+
+def resend_sensitive(steps):
+    return any(op.get("action") == "type" or (op.get("action") == "key" and op.get("key") in RESEND_KEYS)
+               for op in steps)
+
+
+def refers_to_last(spoken):
+    reuse = _REUSE.search(spoken)
+    return bool(reuse and not _REUSE_NEGATED.search(spoken[: reuse.start()]))

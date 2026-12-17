@@ -299,6 +299,24 @@ DETAIL_SCALE = 1.5  # -> 768x480: one model image tile, small text legible
 DETAIL_PER_REPLY = 2
 DETAIL_PER_TURN = 4
 DETAIL_STEPS = frozenset({"type", "key"})
+FRAME_BOX = (1600, 1000)  # largest live video frame sent to the model
+POST_INPUT_SETTLE = 0.12  # s: let the target repaint before the post-input capture
+POST_INPUT_GAP = 0.25  # s: closest an input-driven capture follows the previous one
+FRAME_PERIOD = 1.01  # s: idle cadence
+
+
+def detail_geometry(scale):
+    """Tile size in sent-frame px and the magnification of the native crop.
+
+    *scale* is native px per sent px. Each attached image stays one model
+    tile (768x480); a downscaled frame is cut at native resolution instead of
+    re-magnifying pixels the thumbnail already lost.
+    """
+    out = (round(DETAIL_TILE[0] * DETAIL_SCALE), round(DETAIL_TILE[1] * DETAIL_SCALE))
+    scale = max(1.0, scale)
+    magnify = max(1.0, DETAIL_SCALE / scale)
+    native = (out[0] / magnify, out[1] / magnify)
+    return (max(1, round(native[0] / scale)), max(1, round(native[1] / scale))), magnify
 
 
 def norm_box(x, y, w, h, size):
@@ -314,13 +332,22 @@ def norm_box(x, y, w, h, size):
     return box if box[2] > box[0] and box[3] > box[1] else None
 
 
-def detail_boxes(im, focus, regions, limit):
+def point_box(size, at, tile):
+    """Tile box (pixels of a *size* image) centred on 0-1000 point *at*."""
+    W, H = size
+    tw, th = min(tile[0], W), min(tile[1], H)
+    cx, cy = int(number(at[0])) * W // 1000, int(number(at[1])) * H // 1000
+    left, top = max(0, min(W - tw, cx - tw // 2)), max(0, min(H - th, cy - th // 2))
+    return (left, top, left + tw, top + th)
+
+
+def detail_boxes(im, focus, regions, limit, tile=DETAIL_TILE):
     """Up to *limit* tile boxes (pixels of *im*) worth magnifying, and the
     tile count of the whole area. Area: the focused window, narrowed to the
     changed regions when they fit the budget; tiles that overlap changes come
     first, then non-blank tiles in reading order."""
     W, H = im.size
-    tw, th = min(DETAIL_TILE[0], W), min(DETAIL_TILE[1], H)
+    tw, th = min(tile[0], W), min(tile[1], H)
 
     def px(b):
         try:
@@ -761,7 +788,13 @@ class DesktopScreen:
             raise ValueError("Display changed")
         self.layout = layout
         self.size = im.size
-        im.thumbnail((1600, 1000))
+        # Native pixels of this same capture, only when the sent frame is a
+        # downscale: detail tiles cut from them keep small text legible.
+        self.native_last = None
+        if im.width > FRAME_BOX[0] or im.height > FRAME_BOX[1]:
+            self.native_last = im
+            im = im.copy()
+        im.thumbnail(FRAME_BOX)
         self.last = im.copy()
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=90)
@@ -795,6 +828,8 @@ class DesktopScreen:
             return None
         data = self.grab()
         image = self.last
+        native = getattr(self, "native_last", None)
+        self.native_last = self._frame_native = None
         try:
             active = self.rt().xd("getactivewindow")
         except sp.CalledProcessError:
@@ -805,6 +840,8 @@ class DesktopScreen:
         if before:
             sx, sy = image.width / self.size[0], image.height / self.size[1]
             for left, top, right, bottom in before:
+                if native is not None:
+                    native.paste((20, 24, 30), (int(left), int(top), int(right) + 1, int(bottom) + 1))
                 image.paste(
                     (20, 24, 30),
                     (
@@ -817,6 +854,7 @@ class DesktopScreen:
             buf = io.BytesIO()
             image.save(buf, "JPEG", quality=90)
             data = base64.b64encode(buf.getvalue()).decode()
+        self._frame_native = native  # read by the pump under the same lock
         return data, image, active
 
     def screen_change(self, before, active):
@@ -860,8 +898,9 @@ class DesktopScreen:
 
         Live video reaches the model at a few hundred image tokens, so small
         text is read stale or wrong. When the model observes, or verifies an
-        edit, attach a few legible crops cut ONLY from the exact JPEG already
-        sent as that frame (already privacy-masked); never a new capture.
+        edit, attach a few legible crops cut ONLY from the frame already sent:
+        its JPEG, or the same capture's native pixels (masked identically)
+        when that JPEG was a downscale; never a new capture.
         Returns ``(parts, meta)``; pixels stay out of the JSON response/trace.
         """
         shared = getattr(self, "_shared_jpeg", None)
@@ -876,22 +915,44 @@ class DesktopScreen:
             return None
         steps = result.get("steps") or ()
         observe = not steps and not result.get("delivered")
+        evidence = result.get("evidence") or {}
+        aim = None
         if not observe and not any(s in DETAIL_STEPS for s in steps):
-            return None
+            # A click is verified where it landed (which tab/item is now
+            # selected): one tile on the last target the screen changed at.
+            if not any(s in ("click", "double_click") for s in steps):
+                return None
+            hits = [t.get("at") for t in evidence.get("targets") or ()
+                    if isinstance(t, dict) and t.get("near") == "changed"]
+            aim = hits[-1] if hits and isinstance(hits[-1], list) and len(hits[-1]) == 2 else None
+            if aim is None:
+                return None
         spent = getattr(self, "_detail_spent", (None, 0))
         used = spent[1] if spent[0] == self.epoch else 0
-        limit = min(DETAIL_PER_REPLY, DETAIL_PER_TURN - used)
+        limit = min(1 if aim else DETAIL_PER_REPLY, DETAIL_PER_TURN - used)
         if limit <= 0:
             return None
-        regions = (result.get("evidence") or {}).get("regions") or ()
+        regions = evidence.get("regions") or ()
+        native = shared[4] if len(shared) > 4 and isinstance(shared[4], Image.Image) else None
         try:
             with Image.open(io.BytesIO(base64.b64decode(shared[2]))) as im:
                 im = im.convert("RGB")
-                boxes, total = detail_boxes(im, meta.get("focus"), regions, limit)
+                sx = native.width / im.width if native else 1.0
+                sy = native.height / im.height if native else 1.0
+                tile, magnify = detail_geometry(min(sx, sy))
+                if aim:
+                    boxes, total = [point_box(im.size, aim, tile)], 1
+                else:
+                    boxes, total = detail_boxes(im, meta.get("focus"), regions, limit, tile)
                 parts, shown = [], []
                 for box in boxes:
-                    crop = im.crop(box)
-                    size = (round(crop.width * DETAIL_SCALE), round(crop.height * DETAIL_SCALE))
+                    if native is not None:
+                        crop = native.crop((round(box[0] * sx), round(box[1] * sy),
+                                            min(native.width, round(box[2] * sx)),
+                                            min(native.height, round(box[3] * sy))))
+                    else:
+                        crop = im.crop(box)
+                    size = (round(crop.width * magnify), round(crop.height * magnify))
                     buf = io.BytesIO()
                     crop.resize(size, Image.Resampling.LANCZOS).save(buf, "JPEG", quality=90)
                     parts.append({"inlineData": {"mimeType": "image/jpeg",
@@ -924,7 +985,9 @@ class DesktopScreen:
         try:
             async with a.timeout(2.5):
                 while epoch == self.epoch and not self.paused and not self.stop.is_set():
-                    if getattr(self, "_sent_capture_at", 0.0) > getattr(self, "acted_at", 0.0):
+                    # Captured after the target had a moment to repaint.
+                    acted = getattr(self, "acted_at", 0.0)
+                    if getattr(self, "_sent_capture_at", 0.0) >= acted + POST_INPUT_SETTLE:
                         return True
                     signal.clear()
                     await signal.wait()
@@ -941,11 +1004,18 @@ class DesktopScreen:
             if self.paused or getattr(self, "approval_pending", False):
                 await a.sleep(0.1)
                 continue
+            settle = getattr(self, "acted_at", 0.0) + POST_INPUT_SETTLE - time.monotonic()
+            if settle > 0:  # input just went out: capture its effect, not the old screen
+                await a.sleep(settle)
+                continue
             epoch = self.epoch
             try:
                 async with self.lock:
                     started = time.monotonic()
+                    self._frame_native = None
                     shot = await a.to_thread(self.private_frame)
+                    native = getattr(self, "_frame_native", None)
+                    self._frame_native = None
                     at = time.monotonic()
                     if shot is not None:
                         labels = self.live_labels(at)
@@ -995,6 +1065,7 @@ class DesktopScreen:
                 self.held = False
                 rt.emit("status", "Listening")
             data, image, self.active = shot
+            native = native if isinstance(native, Image.Image) else None
             self.shots = (getattr(self, "shots", []) + [(at, image, labels)])[-3:]
             self.recent = [s[1] for s in self.shots]
             await self.send(
@@ -1005,7 +1076,7 @@ class DesktopScreen:
                 focus = self.frame_focus(self.active)
             except (ValueError, TypeError, OSError, sp.SubprocessError):
                 focus = {"focus": None, "protected": True}
-            self._shared_jpeg = (epoch, self.frame, data, focus) if epoch == self.epoch and not self.paused else None
+            self._shared_jpeg = (epoch, self.frame, data, focus, native) if epoch == self.epoch and not self.paused else None
             self._sent_capture_at = started
             self._frame_sent.set()
             tracer = getattr(rt, "trace", None)
@@ -1023,7 +1094,20 @@ class DesktopScreen:
                 if callback:
                     self.on_shared = None
                     callback()
-            await a.sleep(max(0, started + 1.01 - time.monotonic()))
+            await self.next_capture(started)
+
+    async def next_capture(self, started):
+        """Idle cadence, cut short by input: the post-input frame goes out once
+        the target settled, not up to a full period later."""
+        while not self.stop.is_set():
+            due = started + FRAME_PERIOD
+            acted = getattr(self, "acted_at", 0.0)
+            if acted >= started:
+                due = min(due, max(acted + POST_INPUT_SETTLE, started + POST_INPUT_GAP))
+            left = due - time.monotonic()
+            if left <= 0:
+                return
+            await a.sleep(min(0.03, left))
 
     def hold_name(self):
         """App name to show the user for a held frame; never a title (titles can carry secrets)."""

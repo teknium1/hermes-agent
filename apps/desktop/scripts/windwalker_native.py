@@ -538,7 +538,13 @@ class NativeScreen(DesktopScreen):
         if abs(im.size[0] * logical[1] - im.size[1] * logical[0]) > 2 * max(logical):
             raise ValueError("Display changed")
         self.native_size, self.size = logical, im.size
-        im.thumbnail((1600, 1000))
+        from .windwalker_screen import FRAME_BOX
+
+        self.native_last = None
+        if im.width > FRAME_BOX[0] or im.height > FRAME_BOX[1]:
+            self.native_last = im
+            im = im.copy()
+        im.thumbnail(FRAME_BOX)
         self.last = im.copy()
         self._grabbed_at = time.monotonic()
         buf = io.BytesIO()
@@ -559,9 +565,11 @@ class NativeScreen(DesktopScreen):
             raise ValueError("Display changed")
 
     def private_frame(self):
+        self._frame_native = self.native_last = None
         if self.sensitive_visible():
             return None
         data = self.grab()
+        native, self.native_last = self.native_last, None
         try:
             active: Optional[str] = str(self.current()[0])
         except ValueError:
@@ -578,6 +586,7 @@ class NativeScreen(DesktopScreen):
                 self.last.windwalker_geometry = (int(active), window_geometry(int(active))[1])
             except OSError:
                 pass
+        self._frame_native = native
         return data, self.last, active
 
 

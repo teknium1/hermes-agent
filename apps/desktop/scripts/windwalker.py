@@ -24,6 +24,7 @@ from .windwalker_feedback import (
 from .windwalker_intent import (
     _DICTATION, _STOP_WORDS, _VOICE_STOP, readback_only,
     HISTORY_LIMIT, _REPEAT, _literal, _mentioned, _words, action_identity, direct_mode, incomplete_instruction,
+    refers_to_last, resend_sensitive, CORRECTABLE_REASONS,
 )
 from . import windwalker_trace as trace
 
@@ -496,8 +497,8 @@ TURN_STEPS = 24
 FOLLOWUP_WINDOW = 20.0
 FOLLOWUP_HINTS = {
     "No post-input frame": "Wait for the screen to update. Do not send more input yet.",
-    "Replay blocked": "This call repeats finished or cancelled work. End this turn and wait for new speech.",
-    "Already done": "Input already sent, outcome unknown. Inspect the screen; observe if needed. Do not replay.",
+    "Replay blocked": "No open request to continue. End this turn and wait for new speech.",
+    "Already done": "That input was already sent; its outcome is unverified. Inspect the screen; if it did not take effect, use a different target or ask.",
     "Follow-up limit": "Too many follow-up batches for one request. End your turn and tell the user what is left.",
     "Follow-up expired": "Too long since the last step. End your turn and wait for new speech.",
     "Earlier request": "That text was typed for an earlier request. Do only what the latest speech asks; if unclear, end your turn.",
@@ -683,7 +684,7 @@ class Session(DesktopScreen):
     def stale_edit(self, steps):
         spoken = _words(self.turn_text)
         # "Do that again" names only the previous request's edits.
-        repeat = bool(_REPEAT.search(spoken))
+        repeat = bool(_REPEAT.search(spoken)) or refers_to_last(spoken)
         again = {_literal(t) for t in self.last_typed} if repeat else set()
         # Speech names text word for word: edge punctuation is not spoken, a
         # longer word that contains the earlier text does not ask for it, and
@@ -1287,6 +1288,7 @@ class Session(DesktopScreen):
         )
         n = 0
         self.uncertain_input = False
+        self.input_started = False
         try:
             # Speech authorizes the first batch only while fresh; a follow-up
             # is authorized by the live chain checked in requested_steps().
@@ -1315,6 +1317,7 @@ class Session(DesktopScreen):
             )
             if (
                 not annotations
+                and resend_sensitive(steps)
                 and fp == self.last_batch[0]
                 and time.monotonic() - self.last_batch[1] < 10
             ):
@@ -1377,6 +1380,7 @@ class Session(DesktopScreen):
 
     async def dispatch_step(self, call, op, epoch, n, chain):
         marked = getattr(self, "acted_at", 0.0)
+        self.input_started = True
         self.dispatching = op
         try:
             with trace.span("input", call_id=call.get("id"), index=n, action=op["action"],
@@ -1403,7 +1407,10 @@ class Session(DesktopScreen):
         log("refused", reason=reason, delivered=n)
         self.checkpoint.actions(steps[n:], 0, refused=reason)
         emit("action", failure_status(reason, n))
-        if chain is not None and chain.pop("unsent", False) and not chain.get("corrected"):
+        unsent = chain is not None and chain.pop("unsent", False)
+        if chain is not None and not n and not getattr(self, "input_started", True) and reason in CORRECTABLE_REASONS:
+            unsent = True  # refused before any step reached the input thread
+        if unsent and not chain.get("corrected"):
             # Proven pre-dispatch: allow exactly one corrected batch.
             log("correctable", reason=reason)
             chain.update(correctable=True, corrected=True, at=time.monotonic())
@@ -1413,7 +1420,8 @@ class Session(DesktopScreen):
                 "verified": False,
                 "outcome": "not_attempted",
                 "error": f"{reason}. Nothing was sent.",
-                "hint": f"{REFUSAL_HINTS.get(reason, '')} You may send one corrected batch; do not repeat this one.".strip(),
+                "hint": (REFUSAL_HINTS.get(reason, "") if reason in PRE_DISPATCH_REASONS else "Re-aim from the latest screen.")
+                        + " You may send one corrected batch; do not resend this one unchanged.",
             }
         # A refused batch ends the chain: no follow-up may build on it.
         self.chain = None

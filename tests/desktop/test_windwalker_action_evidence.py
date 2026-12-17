@@ -170,11 +170,27 @@ class BatchResult(Base):
         await self.s.respond(call("edit", []), result)
         self.assertTrue(self.parts(self.responses()[0]))
 
-    async def test_click_only_receipt_has_no_detail(self):
+    async def test_click_receipt_magnifies_only_the_click_target(self):
+        """A click (a tab, a menu item) is verified where it landed: one tile
+        centred on the target, not the window's reading-order tiles."""
+        self.share(canvas(), meta={"focus": [0, 0, 1000, 1000], "protected": False})
+        result = {"delivered": 1, "steps": ["click"], "frame": 15, "fresh_frame": True, "screen": "little_change",
+                  "evidence": {"changed_pct": 1, "regions": [[600, 20, 700, 40]],
+                               "targets": [{"at": [820, 30], "near": "changed"}]}}
+        await self.s.respond(call("click", []), result)
+        receipt = self.responses()[0]
+        self.assertEqual(len(self.parts(receipt)), 1)
+        (l, t, r, b), = receipt["response"]["detail"]["boxes"]
+        self.assertTrue(l <= 820 <= r and t <= 30 <= b, receipt["response"]["detail"])
+
+    async def test_click_without_target_evidence_has_no_detail(self):
         self.share(canvas(), meta={"focus": [0, 0, 1000, 1000], "protected": False})
         result = {"delivered": 1, "steps": ["click"], "frame": 15, "fresh_frame": True, "screen": "little_change"}
         await self.s.respond(call("click", []), result)
         self.assertNotIn("parts", self.responses()[0])
+        await self.s.respond(call("scroll", []), {**result, "steps": ["scroll"],
+                                                  "evidence": {"targets": [{"at": [5, 5], "near": "changed"}]}})
+        self.assertNotIn("parts", self.responses()[1])
 
     async def test_detail_budget_per_turn(self):
         image = self.share(canvas(), meta={"focus": [0, 0, 1000, 1000], "protected": False})
