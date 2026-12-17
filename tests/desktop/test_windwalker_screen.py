@@ -238,7 +238,8 @@ class Screen(unittest.TestCase):
         for op in (
             {"action": "nope"},
             {"action": "click", "x": 5},
-            {"action": "key", "key": "alt+f4"},
+            {"action": "key", "key": "alt+f4; xdotool key super"},
+            {"action": "key", "key": "ctrl+shift"},
             {"action": "type", "text": "=2"},
             {"action": "scroll", "direction": "left"},
             "x",

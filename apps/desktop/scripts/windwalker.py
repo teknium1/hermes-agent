@@ -216,7 +216,8 @@ REFUSAL_HINTS = {
     "Protected window": "Hermes cannot control this window (Hermes HUD, terminal or administrator).",
     "No current frame": "No fresh screenshot yet; wait for the next instruction.",
     "Stopped": "The user stopped the session.",
-    "Key not allowed": "Use another listed key.",
+    "Key not allowed": "That shortcut cannot be sent on this system; use another.",
+    "Invalid key": "Use a key name like ctrl+s, alt+f4, f5 or left.",
     "Replayed batch": "Those steps were already done.",
     "Cancelled instruction": "The user cancelled.",
     "Incomplete spoken instruction": "Ask what to open or click.",
@@ -258,6 +259,8 @@ def platform_prompt(text, platform=None, native=None):
 ops = ["label", "clear", "focus", "click", "double_click", "type", "key", "scroll"]
 if sys.platform == "win32":
     ops.append("open_app")
+# Common shortcuts, shown to the model as examples only. Any well-formed key or
+# chord is accepted (see canonical_key); this list is not an allowlist.
 keys = [
     "ctrl+shift+z",
     "ctrl+l",
@@ -298,22 +301,112 @@ keys = [
     "f3",
 ]
 
+# ----- key grammar ----------------------------------------------------------
+# A key step is a chord: zero or more modifiers plus one key, joined by "+".
+# Only names from this grammar are produced, so the string handed to the input
+# backend is always a short, fixed-vocabulary token list: never free text.
+# "ctrl" is the portable primary modifier (Cmd on macOS); "meta" is the
+# Windows/Super key (Control on macOS).
+MODIFIERS = ("ctrl", "alt", "shift", "meta")
+_MODIFIER_ALIASES = {
+    "ctrl": "ctrl", "control": "ctrl", "ctl": "ctrl", "strg": "ctrl",
+    "cmd": "ctrl", "command": "ctrl", "\u2318": "ctrl", "primary": "ctrl", "mod": "ctrl",
+    "alt": "alt", "option": "alt", "opt": "alt", "\u2325": "alt", "altgr": "alt",
+    "shift": "shift", "\u21e7": "shift",
+    "meta": "meta", "win": "meta", "windows": "meta", "super": "meta", "logo": "meta",
+}
+_NAMED_KEYS = frozenset(
+    {
+        "escape", "return", "tab", "space", "backspace", "delete", "insert",
+        "home", "end", "pageup", "pagedown", "left", "right", "up", "down",
+        "capslock", "numlock", "scrolllock", "printscreen", "pause", "menu",
+        "plus", "minus", "equal", "comma", "period", "slash", "backslash",
+        "semicolon", "quote", "backquote", "bracketleft", "bracketright",
+        "volumeup", "volumedown", "volumemute", "playpause", "nexttrack", "prevtrack",
+    }
+    | {f"f{i}" for i in range(1, 25)}
+    | set("abcdefghijklmnopqrstuvwxyz0123456789")
+)
+_KEY_ALIASES = {
+    "enter": "return", "ret": "return", "esc": "escape", "del": "delete",
+    "forwarddelete": "delete", "ins": "insert", "bksp": "backspace", "back_space": "backspace",
+    "spacebar": "space",
+    "pgup": "pageup", "page_up": "pageup", "prior": "pageup",
+    "pgdn": "pagedown", "pgdown": "pagedown", "page_down": "pagedown", "next": "pagedown",
+    "arrowleft": "left", "leftarrow": "left", "left_arrow": "left", "\u2190": "left",
+    "arrowright": "right", "rightarrow": "right", "right_arrow": "right", "\u2192": "right",
+    "arrowup": "up", "uparrow": "up", "up_arrow": "up", "\u2191": "up",
+    "arrowdown": "down", "downarrow": "down", "down_arrow": "down", "\u2193": "down",
+    "caps_lock": "capslock", "num_lock": "numlock", "scroll_lock": "scrolllock",
+    "prtsc": "printscreen", "print": "printscreen", "print_screen": "printscreen",
+    "apps": "menu", "contextmenu": "menu",
+    "+": "plus", "-": "minus", "=": "equal", "equals": "equal", ",": "comma",
+    ".": "period", "dot": "period", "/": "slash", "\\": "backslash",
+    ";": "semicolon", "'": "quote", "apostrophe": "quote", "`": "backquote",
+    "grave": "backquote", "[": "bracketleft", "]": "bracketright",
+    "mute": "volumemute", "play": "playpause", "media_play_pause": "playpause",
+}
+# Legacy canonical spellings kept stable for replay detection and translation.
+_CHORD_ALIASES = {
+    "ctrl+pagedown": "ctrl+Page_Down", "ctrl+pageup": "ctrl+Page_Up",
+    "ctrl+tab": "ctrl+Page_Down", "ctrl+shift+tab": "ctrl+Page_Up",
+}
+_KEY_CHARS = re.compile(r"[A-Za-z0-9_+\-=,./\\;'`\[\] \u2190-\u2193\u21e7\u2318\u2325]{1,48}")
+
+
+def canonical_key(raw):
+    """Return the canonical spelling of a key or chord, or raise ValueError("Invalid key").
+
+    Validates syntax only (known key names, at most one main key, no repeated
+    modifiers); whether a shortcut needs approval is decided by policy.
+    """
+    if not isinstance(raw, str):
+        raise ValueError("Invalid key")
+    text = raw.strip()
+    if text in ("ctrl+Page_Down", "ctrl+Page_Up"):
+        return text
+    if not text or not _KEY_CHARS.fullmatch(text):
+        raise ValueError("Invalid key")
+    sep = "+" if "+" in text else "-"
+    if text == sep:
+        parts = [sep]
+    elif text.endswith(sep + sep):  # "ctrl++" / "ctrl--": the separator is the key
+        parts = text[:-2].split(sep) + [sep]
+    else:
+        parts = text.split(sep)
+    tokens = []
+    for part in parts:
+        token = part.strip()
+        if not token:
+            raise ValueError("Invalid key")
+        tokens.append(token.lower())
+    *head, last = tokens
+    mods = set()
+    for token in head:
+        mod = _MODIFIER_ALIASES.get(token)
+        if mod is None or mod in mods:
+            raise ValueError("Invalid key")
+        mods.add(mod)
+    if not head and last in _MODIFIER_ALIASES:
+        return _MODIFIER_ALIASES[last]  # a lone modifier tap
+    main = _KEY_ALIASES.get(last, last)
+    if main not in _NAMED_KEYS:
+        raise ValueError("Invalid key")
+    chord = "+".join([m for m in MODIFIERS if m in mods] + [main])
+    return _CHORD_ALIASES.get(chord, chord)
+
 
 def canonical_step(op):
-    # Normalize before policy, replay detection and delivery. Unknown chords
-    # still go through the same allowlist; never forward arbitrary keystrokes.
+    # Normalize before policy, replay detection and delivery. Malformed keys
+    # are left as sent so validation refuses them; nothing is forwarded raw.
     if op.get("action") in ("focus", "open_app") and not op.get("text") and isinstance(op.get("target"), str):
         return {**op, "text": op["target"]}
     if op.get("action") != "key" or not isinstance(op.get("key"), str):
         return op
-    key = op["key"].strip().lower().replace("control+", "ctrl+")
-    aliases = {
-        "ctrl+tab": "ctrl+Page_Down", "ctrl+shift+tab": "ctrl+Page_Up",
-        "ctrl+pagedown": "ctrl+Page_Down", "ctrl+pageup": "ctrl+Page_Up",
-        "ctrl+page_down": "ctrl+Page_Down", "ctrl+page_up": "ctrl+Page_Up",
-        "enter": "return", "esc": "escape", "page_down": "pagedown", "page_up": "pageup",
-    }
-    return {**op, "key": aliases.get(key, key)}
+    try:
+        return {**op, "key": canonical_key(op["key"])}
+    except ValueError:
+        return op
 
 
 def conflicting_history(steps):
@@ -374,7 +467,12 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
                                     "x": {"type": "INTEGER"},
                                     "y": {"type": "INTEGER"},
                                     "text": {"type": "STRING", "description": "Required for focus (exact window or tab title), open_app (app name), type and label."},
-                                    "key": {"type": "STRING", "enum": keys},
+                                    "key": {
+                                        "type": "STRING",
+                                        "description": "Key or chord joined by +: modifiers ctrl (Cmd on macOS), alt, shift, meta (Control on macOS; Win/Super is not available elsewhere) then one key: a-z, 0-9, f1-f24, arrows (left/right/up/down), return, escape, tab, space, backspace, delete, home, end, pageup, pagedown, insert, plus, minus, comma, period, slash. Examples: "
+                                        + ", ".join(keys[:12])
+                                        + ", alt+f4, shift+left.",
+                                    },
                                     "direction": {
                                         "type": "STRING",
                                         "enum": ["up", "down"],

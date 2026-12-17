@@ -58,44 +58,12 @@ SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 
-# Windwalker's key vocabulary -> TryCUA combo per platform. Unknown keys are refused.
+# Canonical Windwalker chords (see windwalker.canonical_key) -> TryCUA combo per
+# platform. "ctrl" is the portable primary modifier (Cmd on macOS); "meta" is
+# the Win/Super key on Windows/Linux and Control on macOS.
 _BASE_KEYS = {
-    "ctrl+shift+z": "ctrl+shift+z",
-    "ctrl+l": "ctrl+l",
     "ctrl+Page_Down": "ctrl+pagedown",
     "ctrl+Page_Up": "ctrl+pageup",
-    "ctrl+c": "ctrl+c",
-    "ctrl+v": "ctrl+v",
-    "ctrl+n": "ctrl+n",
-    "ctrl+o": "ctrl+o",
-    "ctrl+t": "ctrl+t",
-    "ctrl+a": "ctrl+a",
-    "ctrl+f": "ctrl+f",
-    "ctrl+s": "ctrl+s",
-    "ctrl+z": "ctrl+z",
-    "ctrl+y": "ctrl+y",
-    "ctrl+home": "ctrl+home",
-    "ctrl+end": "ctrl+end",
-    "ctrl+b": "ctrl+b",
-    "ctrl+i": "ctrl+i",
-    "ctrl+plus": "ctrl+plus",
-    "ctrl+minus": "ctrl+minus",
-    "ctrl+0": "ctrl+0",
-    "escape": "escape",
-    "return": "return",
-    "tab": "tab",
-    "space": "space",
-    "backspace": "backspace",
-    "home": "home",
-    "end": "end",
-    "left": "left",
-    "right": "right",
-    "up": "up",
-    "down": "down",
-    "pageup": "pageup",
-    "pagedown": "pagedown",
-    "f2": "f2",
-    "f3": "f3",
 }
 _MAC_OVERRIDES = {
     "ctrl+y": "cmd+shift+z",  # macOS redo
@@ -106,19 +74,29 @@ _MAC_OVERRIDES = {
     "home": "cmd+left",  # line start in text fields
     "end": "cmd+right",
     "backspace": "delete",  # macOS names the backspace key Delete
+    "delete": "forwarddelete",
 }
+_MAC_MODIFIERS = {"ctrl": "cmd", "alt": "option", "shift": "shift", "meta": "ctrl"}
+_MAC_KEYS = {"backspace": "delete", "delete": "forwarddelete"}
 
 
 def translate_key(key: str, platform: Optional[str] = None) -> str:
+    """Translate one canonical chord for the input backend; refuse what it cannot express."""
+    from .windwalker import MODIFIERS, canonical_key
+
     platform = platform or sys.platform
-    if key not in _BASE_KEYS:
-        raise ValueError("Unsupported key")
+    if not isinstance(key, str) or canonical_key(key) != key:
+        raise ValueError("Unsupported key")  # only canonical spellings are delivered
+    if key in MODIFIERS:
+        raise ValueError("Unsupported key")  # TryCUA needs a main key
     if platform == "darwin":
         if key in _MAC_OVERRIDES:
             return _MAC_OVERRIDES[key]
-        combo = _BASE_KEYS[key]
-        return "cmd+" + combo[5:] if combo.startswith("ctrl+") else combo
-    return _BASE_KEYS[key]
+        *mods, main = key.split("+")
+        return "+".join([_MAC_MODIFIERS[m] for m in mods] + [_MAC_KEYS.get(main, main)])
+    if "meta" in key.split("+"):
+        raise ValueError("Unsupported key")  # TryCUA has no Win/Super modifier here
+    return _BASE_KEYS.get(key, key)
 
 
 def _owner_pid() -> Optional[int]:
@@ -792,5 +770,5 @@ class NativeScreen(DesktopScreen):
 
     def validate(self, op):
         if getattr(self, "_translated", False) and op.get("action") == "key":
-            return  # already validated against the portable vocabulary before translation
+            return  # already validated against the portable key grammar before translation
         super().validate(op)

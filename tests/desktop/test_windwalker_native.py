@@ -308,8 +308,9 @@ class Native(unittest.TestCase):
         self.assertEqual(translate_key("backspace", "darwin"), "delete")
         self.assertEqual(translate_key("ctrl+Page_Down", "win32"), "ctrl+pagedown")
         self.assertEqual(translate_key("ctrl+y", "win32"), "ctrl+y")
+        self.assertEqual(translate_key("ctrl+q", "darwin"), "cmd+q")
         with self.assertRaises(ValueError):
-            translate_key("cmd+q", "darwin")
+            translate_key("cmd+q", "darwin")  # only canonical spellings are delivered
 
     def test_type_key_scroll_go_to_expected_window(self):
         s = Fake(self.apps)
@@ -320,8 +321,8 @@ class Native(unittest.TestCase):
             [c for c in s.calls if c[0] in ("key", "type", "scroll")],
             [("key", translate_key("ctrl+a")), ("type", "hello"), ("scroll", "down")],
         )
-        with self.assertRaisesRegex(ValueError, "Key not allowed"):
-            s.act({"action": "key", "key": "ctrl+q"}, 0)
+        with self.assertRaisesRegex(ValueError, "Invalid key"):
+            s.act({"action": "key", "key": "ctrl+q $(reboot)"}, 0)
         s.expected = "20"
         with self.assertRaisesRegex(ValueError, "Focus changed"):
             s.act({"action": "type", "text": "x"}, 0)

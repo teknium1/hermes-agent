@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess as sp
+import sys
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -699,6 +700,22 @@ class DesktopScreen:
         # self.labels intentionally kept: masks still apply to frames captured with labels.
 
     # ----- validation / dispatch --------------------------------------------
+    def valid_key(self, key):
+        """Canonical chord from the key grammar; syntax only, approval is policy's job."""
+        canonical = getattr(self.rt(), "canonical_key", None)
+        if canonical is None:
+            from .windwalker import canonical_key as canonical
+        try:
+            key = canonical(key)
+        except ValueError:
+            raise ValueError("Invalid key") from None
+        parts = key.split("+")
+        if key in ("ctrl", "alt", "shift", "meta"):
+            raise ValueError("Key not allowed")  # backends need a main key
+        if "meta" in parts and sys.platform != "darwin":
+            raise ValueError("Key not allowed")  # no portable Win/Super delivery
+        return key
+
     def validate(self, op):
         rt = self.rt()
         if not isinstance(op, dict):
@@ -715,8 +732,8 @@ class DesktopScreen:
                 isinstance(t, str) and t.strip() and t.isprintable() and len(t) <= 120
             ):
                 raise ValueError("Invalid screen label")
-        if name == "key" and op.get("key") not in rt.keys:
-            raise ValueError("Key not allowed")
+        if name == "key":
+            op["key"] = self.valid_key(op.get("key"))
         if name in ("focus", "open_app") and not (
             isinstance(op.get("text"), str) and 2 <= len(op["text"].strip()) <= 100
         ):

@@ -64,6 +64,41 @@ def control_risk(label):
     return risk_reason(label)
 
 
+# Shortcuts whose consequence warrants the same confirmation as a risky click.
+# Keys are canonical chords (windwalker.canonical_key): "ctrl" is Cmd on macOS.
+_KEY_RISKS = {
+    "alt+f4": "Close or quit",
+    "ctrl+q": "Close or quit",
+    "ctrl+w": "Close or quit",
+    "ctrl+shift+q": "Close or quit",
+    "ctrl+shift+w": "Close or quit",
+    "shift+delete": "Destructive change",
+    "ctrl+shift+delete": "Destructive change",
+    "ctrl+shift+backspace": "Destructive change",
+    "ctrl+alt+shift+backspace": "Destructive change",
+    "ctrl+return": "Send or submit",
+    "ctrl+shift+return": "Send or submit",
+    "alt+s": "Send or submit",
+    "ctrl+shift+escape": "System shortcut",
+}
+# Keys that commit the focused control, so its label is checked before delivery.
+COMMIT_KEYS = frozenset({"return", "space", "ctrl+v", "ctrl+return", "shift+return", "alt+return"})
+
+
+def key_risk(key):
+    """Approval reason for a shortcut, or None for ordinary editing/navigation."""
+    if not isinstance(key, str):
+        return "System shortcut"
+    parts = key.split("+")
+    if key in _KEY_RISKS:
+        return _KEY_RISKS[key]
+    if "meta" in parts:
+        return "System shortcut"  # Win/Super chords: Run dialog, lock screen, shell
+    if "ctrl" in parts and "alt" in parts and parts[-1] in ("delete", "escape", "backspace", "f4"):
+        return "System shortcut"
+    return None
+
+
 def operation_summary(step):
     name = step["action"]
     if name == "key":
@@ -119,6 +154,8 @@ def approval_summary(steps, transcript):
     for op in steps:
         if op["action"] in ("click", "double_click", "key"):
             reason = reason or control_risk(str(op.get("target", "")))
+        if op["action"] == "key":
+            reason = reason or key_risk(op.get("key"))
     if not reason:
         return None
     return (
@@ -179,7 +216,7 @@ class IntentGate:
             "key",
         ):
             return
-        if op["action"] == "key" and op["key"] not in ("return", "space", "ctrl+v"):
+        if op["action"] == "key" and op["key"] not in COMMIT_KEYS:
             return
         target = await asyncio.to_thread(self.control_context, op)
         self.guard(epoch)
