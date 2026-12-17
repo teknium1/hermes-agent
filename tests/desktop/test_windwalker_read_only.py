@@ -34,6 +34,21 @@ class ReadOnly(Base):
         self.assertTrue((await s.execute(look))["duplicate"])
         self.assertFalse(s.used or s.authorized or s.sent)
 
+    async def test_explicit_number_readback_leads_with_value_not_status_recap(self):
+        self.speak("Did it save? Read the number on screen without changing anything.")
+        s = self.s
+        s.live = True
+        s._shared_jpeg = (s.epoch, s.frame, "jpeg")
+        look = call("now", [{"action": "observe"}])
+        await s.handle_call(look)
+        note = self.responses()[0]["response"]["note"]
+        self.assertIn("number first", note)
+        self.assertIn("previous", note)
+        s.new_turn()
+        self.speak("Read every line without editing it.")
+        s._shared_jpeg = (s.epoch, s.frame, "jpeg")
+        self.assertNotIn("number first", (await s.execute(look))["note"])
+
     async def test_late_edit_during_readback(self):
         self.speak("Change only the number on the second line from 17 to 42. Save the file.")
         self.s.turn_open = False

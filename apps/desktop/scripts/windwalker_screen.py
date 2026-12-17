@@ -1030,11 +1030,15 @@ class DesktopScreen:
         if epoch != self.epoch or self.paused or self.stop.is_set() or getattr(self, "held", False):
             return {"delivered": 0, "error": "Turn changed. Do not retry."}
         self._readback_epoch = epoch
+        note = "Read the current view, not earlier images. Report only visible facts."
+        if re.search(r"\b(?:read|tell|give|what(?:['’]s| is))\b[^.!?]{0,60}\bnumber\b",
+                     getattr(self, "turn_text", ""), re.IGNORECASE):
+            note = ("Say the requested number first, then its label (including previous if applicable) "
+                    "and any requested status. One short sentence. No recap. If unclear say so; never guess.")
         return {"delivered": 0, "read_only": True, "duplicate": repeated, "frame": self.frame,
                 "fresh_frame": fresh(),
                 "note": "Read-only request. No input sent. Do not retry prior edits. "
-                        + ("Read the current view, not earlier images. Report only visible facts."
-                           if fresh() else "No current view. Say you cannot verify; never use old images.")}
+                        + (note if fresh() else "No current view. Say you cannot verify; never use old images.")}
 
     def pending_form_frame(self, epoch):
         # An explicit observe after submit can catch the same loading screen.
