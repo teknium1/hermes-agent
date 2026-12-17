@@ -83,6 +83,32 @@ class Evidence(unittest.TestCase):
 
 
 class BatchResult(Base):
+    async def test_edit_detail_is_current_shared_pixels_only_and_not_in_receipt_json(self):
+        import base64
+        import io
+
+        image = canvas()
+        ImageDraw.Draw(image).rectangle((136, 104, 328, 112), fill="white")
+        buf = io.BytesIO()
+        image.save(buf, "JPEG", quality=90)
+        self.s.live = True
+        self.s.frame = 15
+        self.s._shared_jpeg = (self.s.epoch, 15, base64.b64encode(buf.getvalue()).decode())
+        result = {"frame": 15, "fresh_frame": True, "screen": "little_change", "steps": ["type"],
+                  "evidence": {"regions": [[390, 766, 610, 850], [550, 766, 610, 783], [85, 116, 205, 125]]}}
+        await self.s.respond(call("edit", []), result)
+        receipt = self.responses()[0]
+        detail = Image.open(io.BytesIO(base64.b64decode(receipt["parts"][0]["inlineData"]["data"])))
+        self.assertEqual(detail.size, (960, 200))
+        self.assertGreater(detail.getpixel((460, 100))[0], 200)
+        self.assertNotIn("parts", result)
+        for attr, value in [("held", True), ("paused", True), ("frame", 16), ("epoch", self.s.epoch + 1)]:
+            old = getattr(self.s, attr, False)
+            setattr(self.s, attr, value)
+            await self.s.respond(call(attr, []), result)
+            self.assertNotIn("parts", self.responses()[-1])
+            setattr(self.s, attr, old)
+
     async def test_batch_result_carries_evidence_even_when_window_changed(self):
         self.s.show_label = lambda op: None
         self.speak("Click the button")

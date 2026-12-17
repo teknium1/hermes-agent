@@ -750,6 +750,7 @@ class Session(DesktopScreen):
         self.used = True
         self.remember_turn_edits()
         self.sent = []
+        self._shared_jpeg = None
         self.recent.clear()
         self.shots = []
         self.active = None
@@ -881,6 +882,7 @@ class Session(DesktopScreen):
                         "id": cid,
                         "name": call.get("name") or "desktop",
                         "response": result,
+                        **({} if silent or result.get("error") else self.edit_detail(result)),
                         **({"scheduling": "SILENT"} if silent else {}),
                     }
                 ]

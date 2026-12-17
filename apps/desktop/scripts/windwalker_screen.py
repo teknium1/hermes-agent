@@ -286,6 +286,7 @@ class DesktopScreen:
         async def send(self, **obj) -> None: ...
         def intent_heard(self, transcript: str) -> None: ...
         def intent_reply(self, line: str) -> bool: ...
+        def listening(self) -> bool: ...
         async def authorize(self, steps, epoch) -> None: ...
         def intent_reset(self) -> None: ...
 
@@ -691,6 +692,33 @@ class DesktopScreen:
         changed = sum(ImageChops.difference(old, new).histogram()[20:])
         return "large_change" if changed > 800 else "little_change"
 
+    def edit_detail(self, result):
+        # Only reuse the JPEG actually sent for this receipt, never a native
+        # capture or an unmasked image. Keep pixels outside the JSON trace.
+        shared = getattr(self, "_shared_jpeg", None)
+        if not shared or not self.listening() or shared[:2] != (self.epoch, result.get("frame")):
+            return {}
+        if not result.get("fresh_frame") or self.frame != result["frame"] or result.get("screen") != "little_change":
+            return {}
+        if "type" not in result.get("steps", ()) or not self.recent:
+            return {}
+        regions = result.get("evidence", {}).get("regions", ())
+        # Prefer a thin horizontal change over a blinking caret or animated panel.
+        lines = [r for r in regions if 0 < r[3] - r[1] <= 50 and r[2] - r[0] >= 2 * (r[3] - r[1])]
+        if not lines:
+            return {}
+        x, y, right, bottom = max(lines, key=lambda r: (r[2] - r[0]) / (r[3] - r[1]))
+        try:
+            with Image.open(io.BytesIO(base64.b64decode(shared[2]))) as im:
+                left = max(0, min(im.width - 480, (x + right) * im.width // 2000 - 240))
+                top = max(0, min(im.height - 100, (y + bottom) * im.height // 2000 - 50))
+                crop = im.crop((left, top, min(im.width, left + 480), min(im.height, top + 100)))
+                buf = io.BytesIO()
+                crop.resize((960, 200), Image.Resampling.LANCZOS).save(buf, "JPEG", quality=92)
+        except (ValueError, OSError):
+            return {}
+        return {"parts": [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(buf.getvalue()).decode()}}]}
+
     def change_evidence(self, before, steps):
         """Text-free before/after evidence local to the batch's own targets."""
         after = self.recent[-1] if self.recent else None
@@ -785,6 +813,7 @@ class DesktopScreen:
                 realtimeInput={"video": {"mimeType": "image/jpeg", "data": data}}
             )
             self.frame += 1
+            self._shared_jpeg = (epoch, self.frame, data) if epoch == self.epoch and not self.paused else None
             self._sent_capture_at = started
             self._frame_sent.set()
             tracer = getattr(rt, "trace", None)
