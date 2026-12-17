@@ -307,6 +307,9 @@ class Receive(Base):
         self.assertNotIn("scheduling", self.responses()[1])
         await self.s.handle_call(call("c", [label("two")]))
         self.assertEqual(self.responses()[2].get("scheduling"), "SILENT")
+        self.s.chain = None  # initial error was already reported
+        await self.s.handle_call(call("d", [label("three")]))
+        self.assertEqual(self.responses()[3].get("scheduling"), "SILENT")
 
     async def test_speculative_speech_does_not_play_over_queued_input(self):
         W.SPEAK = self.s.live = True

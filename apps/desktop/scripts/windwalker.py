@@ -1054,7 +1054,7 @@ class Session(DesktopScreen):
             # acknowledge the no-op without claiming delivery.
             return {
                 "delivered": 0,
-                **({"duplicate": True} if reason == "Already done" else {}),
+                **({"duplicate": True} if reason in ("Already done", "Replay blocked") else {}),
                 "error": ("Repeated input skipped." if reason == "Already done" else f"{reason}. Nothing was done. Do not retry."),
                 "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
             }

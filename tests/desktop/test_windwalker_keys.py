@@ -132,7 +132,7 @@ class SuperKeyRouting(unittest.TestCase):
         self.assertTrue(sk.needs_native("meta+l", "linux"))
         self.assertFalse(sk.needs_native("meta+tab", "darwin"))
         self.assertFalse(sk.needs_native("ctrl+r", "win32"))
-        for key in ("ctrl+end", "ctrl+home", "ctrl+shift+left", "shift+pagedown"):
+        for key in ("ctrl+a", "ctrl+s", "ctrl+end", "ctrl+home", "ctrl+shift+left", "shift+pagedown"):
             self.assertTrue(sk.needs_native(key, "win32"))
             self.assertFalse(sk.needs_native(key, "linux"))
             self.assertFalse(sk.needs_native(key, "darwin"))

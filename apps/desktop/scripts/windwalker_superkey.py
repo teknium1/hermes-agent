@@ -49,6 +49,8 @@ def needs_native(key, platform: Optional[str] = None) -> bool:
     # XAML editors handle navigation in the focused document. Their menus
     # need not advertise a UIA accelerator for these foreground chords.
     if platform == "win32" and mods and set(mods) <= {"ctrl", "shift"}:
+        if "ctrl" in mods and main in {"a", "c", "v", "x", "z", "y", "s", "f", "h"}:
+            return True
         return main in {"home", "end", "pageup", "pagedown", "left", "right", "up", "down"}
     return "meta" in mods or main == "meta"
 
