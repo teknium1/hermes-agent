@@ -866,7 +866,10 @@ class Session(SpeechSettle, DesktopScreen):
                 and self.listening() and self.queue.empty() and self.executing_epoch is None
                 and now - self.heard_at >= FIRST_INPUT_WINDOW):
             self.no_action_epoch = None
-            emit("action", "No action taken · try rephrasing")
+            if self.readback_only() and getattr(self, "readback_sent_epoch", None) != self.epoch:
+                emit("action", "Couldn't verify the current screen")
+            else:
+                emit("action", "No action taken · try rephrasing")
 
     async def deadman(self):
         while not self.stop.is_set():
