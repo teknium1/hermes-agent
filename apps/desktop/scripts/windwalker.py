@@ -473,7 +473,7 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
                                     "text": {"type": "STRING", "description": "Required for focus (exact window or tab title), open_app (app name), type and label."},
                                     "key": {
                                         "type": "STRING",
-                                        "description": "Key or chord joined by +: modifiers ctrl (Cmd on macOS), alt, shift, meta (Control on macOS; Win/Super is not available elsewhere) then one key: a-z, 0-9, f1-f24, arrows (left/right/up/down), return, escape, tab, space, backspace, delete, home, end, pageup, pagedown, insert, plus, minus, comma, period, slash. Examples: "
+                                        "description": "Key or chord joined by +: modifiers ctrl (Cmd on macOS), alt, shift, meta (Windows key on Windows, Super on X11, Control on macOS; unavailable on Wayland) then one key: a-z, 0-9, f1-f24, arrows (left/right/up/down), return, escape, tab, space, backspace, delete, home, end, pageup, pagedown, insert, plus, minus, comma, period, slash. Examples: "
                                         + ", ".join(keys[:12])
                                         + ", alt+f4, shift+left.",
                                     },
