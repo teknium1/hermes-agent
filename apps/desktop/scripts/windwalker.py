@@ -18,6 +18,7 @@ from urllib3.exceptions import NewConnectionError
 from .windwalker_screen import DesktopScreen, typing_timeout
 from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
+from .windwalker_feedback import PRE_DISPATCH_REASONS, REFUSAL_HINTS, failure_status, refusal, refusal_reason
 from .windwalker_intent import (
     _DICTATION, _STOP_WORDS, _VOICE_STOP, readback_only,
     HISTORY_LIMIT, _REPEAT, _literal, _mentioned, _words, action_identity, direct_mode, incomplete_instruction,
@@ -202,77 +203,12 @@ NATIVE_CLICKS = " Click only visible controls in the focused window."
 # copy batch gets a one-off note instead of always-on prompt text.
 COPY_KEYS = frozenset({"ctrl+c", "ctrl+x", "ctrl+insert"})
 CLIPBOARD_NOTE = " You cannot see the clipboard. Read only the newest screen; if unclear, say so."
-# Model-facing refusal reasons: fixed strings only, never screen text.
-REFUSAL_HINTS = {
-    "Ambiguous window": "No unique window matched; ask which window.",
-    "Invalid title": "Use a short visible window title.",
-    "Focus unavailable": "The requested window did not get focus.",
-    "No window": "No matching window was visible.",
-    "No expected window": "Click the intended app to give it focus.",
-    "Focus changed": "Focus changed during the action; check the result.",
-    "No target": "No accessible control found at that spot.",
-    "Ambiguous target": "Overlapping controls; ask which tab or button.",
-    "Frame too old": "The screen preview was stale.",
-    "Sensitive window open": "Hide sensitive windows before continuing.",
-    "Timed out": "Desktop response timed out; check whether the action landed.",
-    "Input unavailable": "Desktop input failed; the cause is unknown.",
-    "HUD not ready": "The overlay did not clear in time. No approval was requested.",
-    "App unavailable": "The app could not be opened.",
-    "App catalog unavailable": "Windows could not list installed apps.",
-    "App not found": "No installed app matched that name.",
-    "Ambiguous app": "Multiple apps matched; ask for the full name.",
-    "App name required": "Ask which app to open.",
-    "Target changed": "The screen changed; wait for the next instruction.",
-    "Target changed; wait for a new instruction": "The screen changed; wait for the next instruction.",
-    "Focus changed before input": "Another window took focus; ask the user to repeat.",
-    "Input not approved": "The action was not approved.",
-    "Approval expired": "The approval request timed out.",
-    "Protected window": "The active window is not an input target. Focus the requested app first.",
-    "No current frame": "No fresh screenshot yet; wait for the next instruction.",
-    "Stopped": "This action was interrupted. Do not resume or replay it.",
-    "Typing not confirmed": "Text may still be arriving. Do not retype or send further input.",
-    "Select all exceeds edit scope": "Select only the requested portion. If you cannot locate it, ask.",
-    "Key not allowed": "That shortcut cannot be sent on this system; use another.",
-    "Invalid key": "Use a key name like ctrl+s, alt+f4, f5 or left.",
-    "Replayed batch": "Those steps were already done.",
-    "Cancelled instruction": "The user cancelled.",
-    "Incomplete spoken instruction": "Ask what to open or click.",
-    "Do not edit applications when labeling the screen": "Use label only for that request.",
-    "Expired or invalid speech turn": "Wait for the user to speak again.",
-    "Invalid step": "Send valid steps from the tool schema.",
-    "Mixed edits and undo": "Send edits and undo as separate requests.",
-}
-
-
 def trace_input_error(call, e):
     if trace.enabled():
         import traceback
         trace.event("input_error", call_id=call.get("id"), error_type=type(e).__name__,
                     stack=[(Path(f.filename).name, f.name, f.lineno)
                            for f in traceback.extract_tb(e.__traceback__)[-10:]])
-
-
-def refusal_reason(exc):
-    if isinstance(exc, ValueError):
-        text = str(exc)
-        if text in REFUSAL_HINTS:
-            return text
-        if text.startswith("Protected window"):
-            return "Protected window"
-    return type(exc).__name__
-
-
-# Lookup misses that the window code raises before any input. With no
-# mark() during the step they prove nothing reached the desktop.
-PRE_DISPATCH_REASONS = frozenset({"No window", "Ambiguous window"})
-
-
-def refusal(reason, delivered=0):
-    if not delivered and reason in {"Frame too old", "No current frame"}:
-        return {"delivered": 0, "error": reason, "hint": "Check the next screen, then retry once if still needed."}
-    hint = REFUSAL_HINTS.get(reason, "Input failed; tell the user briefly.")
-    head = f"Stopped after {delivered} steps: {reason}." if delivered else f"{reason}."
-    return {"delivered": delivered, "error": f"{head} Do not retry.", "hint": hint}
 
 
 def platform_prompt(text, platform=None, native=None):
@@ -1438,7 +1374,7 @@ class Session(DesktopScreen):
         trace_input_error(call, e)
         log("refused", reason=reason, delivered=n)
         self.checkpoint.actions(steps[n:], 0, refused=reason)
-        emit("action", f"Action blocked · {reason}")
+        emit("action", failure_status(reason, n))
         if chain is not None and chain.pop("unsent", False) and not chain.get("corrected"):
             # Proven pre-dispatch: allow exactly one corrected batch.
             log("correctable", reason=reason)
