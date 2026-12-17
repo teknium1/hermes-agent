@@ -55,8 +55,9 @@ class DirectEdit(unittest.TestCase):
 
     def test_mask_enabled_during_length_probe_prevents_insert(self):
         class MaskOnLimit(FakeUser32):
-            def SendMessageTimeoutW(self, hwnd, msg, *args):
-                result = super().SendMessageTimeoutW(hwnd, msg, *args)
+            def SendMessageTimeoutW(self, *args, **kwargs):
+                result = super().SendMessageTimeoutW(*args, **kwargs)
+                msg = args[1] if len(args) > 1 else kwargs["msg"]
                 if msg == 0xD5:
                     self.password_char = ord("*")
                 return result
