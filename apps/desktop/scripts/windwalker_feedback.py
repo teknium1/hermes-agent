@@ -98,7 +98,16 @@ def batch_outcome(attempted, fresh, evidence):
             return "no_visible_effect"
     return "unverified"
 
-def add_tab_evidence(receipt, tab_steps, chain, result_note):
+def add_tab_evidence(receipt, tab_steps, chain, result_note, remaining=0):
+    _record_tabs(receipt, tab_steps, chain, result_note)
+    if remaining:
+        receipt["not_attempted"] = remaining
+        receipt["note"] = receipt.get("note", "") + (
+            " Remaining steps were not attempted. Inspect the destination before continuing. "
+            "For a field use click, not window focus. Do not switch tabs again.")
+
+
+def _record_tabs(receipt, tab_steps, chain, result_note):
     if tab_steps and chain.get("unobserved"):
         chain["pending_tabs"] = tab_steps
     if tab_steps:

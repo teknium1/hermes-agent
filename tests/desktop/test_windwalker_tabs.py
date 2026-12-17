@@ -538,6 +538,8 @@ class VisualTabClick(unittest.TestCase):
             s.wins[0]["title"] = "Docs - Browser"
             s.turn_text = words
             self.assertIsNone(s.tab_target(self.click("button", x=320, y=650)))
+            self.assertEqual(s.tab_target(self.click("Maple Street Budgets tab", x=320)),
+                             ("maple street budget", 0))
             result = s.act(self.click("Maple Street Budgets", x=320), 0)
             self.assertIsInstance(result, tabs.SelectedTabWindow)
             self.assertTrue(200 <= s.points()[0][1] < 258)

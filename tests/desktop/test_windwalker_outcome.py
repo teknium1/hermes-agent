@@ -92,6 +92,22 @@ class Outcome(Base):
         self.assertNotIn("Travel", json.dumps(r))
         self.assertNotEqual(r["outcome"], "no_visible_effect")
 
+    async def test_tab_then_field_focus_replans_from_destination(self):
+        from apps.desktop.scripts.windwalker_tabs import SelectedTabWindow
+        self.speak("Switch to the Budget tab. Set the project name to Blue Orchard.")
+        self.frames(self.before)
+        async def step(op, epoch):
+            if op["action"] == "focus":
+                raise ValueError("No window")
+            return SelectedTabWindow(10)
+        self.s.step = step
+        r = await self.s.execute(call("tab", [click(888, 14),
+            {"action": "focus", "target": "Project name", "x": 496, "y": 485},
+            {"action": "type", "text": "Blue Orchard"}]))
+        self.assertEqual(r["outcome"], "tab_selected", r)
+        self.assertEqual(r["not_attempted"], 2)
+        self.assertIn("destination", r["note"])
+
     async def test_single_verified_switch_does_not_invite_another_click(self):
         from apps.desktop.scripts.windwalker_tabs import SelectedTabWindow
         self.speak("Switch to the Harbor tab")

@@ -1257,6 +1257,18 @@ class Session(SpeechSettle, DesktopScreen):
         ):
             raise ValueError("Expired or invalid speech turn")
 
+    async def target_and_dispatch(self, call, op, epoch, n, chain):
+        focus_point = getattr(self, "focus_point", None)
+        if sys.platform == "win32" and focus_point and op["action"] in ("click", "double_click"):
+            await a.to_thread(focus_point, op, epoch)
+            self.guard(epoch)
+        check_target = getattr(self, "check_target", None)
+        if callable(check_target):
+            await check_target(op, epoch)
+        if op["action"] in ("click", "double_click"):
+            await self.refresh_target(op, epoch)
+        return await self.dispatch_step(call, op, epoch, n, chain)
+
     async def execute_plan(self, call):
         epoch = self.epoch
         followup = self.used
@@ -1336,16 +1348,7 @@ class Session(SpeechSettle, DesktopScreen):
                     elif op["action"] == "clear":
                         await self.clear_labels(epoch)
                     else:
-                        focus_point = getattr(self, "focus_point", None)
-                        if sys.platform == "win32" and focus_point and op["action"] in ("click", "double_click"):
-                            await a.to_thread(focus_point, op, epoch)
-                            self.guard(epoch)
-                        check_target = getattr(self, "check_target", None)
-                        if callable(check_target):
-                            await check_target(op, epoch)
-                        if op["action"] in ("click", "double_click"):
-                            await self.refresh_target(op, epoch)
-                        result = await self.dispatch_step(call, op, epoch, n, chain)
+                        result = await self.target_and_dispatch(call, op, epoch, n, chain)
                         if isinstance(result, SelectedTabWindow):
                             tab_steps.append(n + 1)
                     n += 1
@@ -1358,8 +1361,10 @@ class Session(SpeechSettle, DesktopScreen):
                     self.sent.append(action_identity(requested))
                     emit("action", self.action_status(op, n in tab_steps))
                     await a.sleep(0.12)
+                    if n in tab_steps and n < len(steps) and steps[n]["action"] in ("click", "double_click", "focus"):
+                        break
             receipt = await self.batch_result(epoch, annotations, chain, n, delivered_steps, before)
-            add_tab_evidence(receipt, tab_steps, chain, self.result_note)
+            add_tab_evidence(receipt, tab_steps, chain, self.result_note, len(steps) - n)
             return self.speaking_result(call, receipt)
         except INPUT_ERRORS as e:
             receipt = self.failed_batch(call, steps, n, chain, e)
