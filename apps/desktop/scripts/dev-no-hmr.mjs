@@ -11,11 +11,12 @@
 // Usage: node apps/desktop/scripts/dev-no-hmr.mjs
 //        (then in another shell, run electron --remote-debugging-port=9222 .)
 
+import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const server = await createServer({
-  configFile: new URL('../vite.config.ts', import.meta.url).pathname,
-  root: new URL('../', import.meta.url).pathname,
+  configFile: fileURLToPath(new URL('../vite.config.ts', import.meta.url)),
+  root: fileURLToPath(new URL('../', import.meta.url)),
   server: { hmr: false, host: '127.0.0.1', port: 5174, strictPort: true }
 })
 await server.listen()
