@@ -232,6 +232,14 @@ REFUSAL_HINTS = {
 }
 
 
+def trace_input_error(call, e):
+    if trace.enabled():
+        import traceback
+        trace.event("input_error", call_id=call.get("id"), error_type=type(e).__name__,
+                    stack=[(Path(f.filename).name, f.name, f.lineno)
+                           for f in traceback.extract_tb(e.__traceback__)[-10:]])
+
+
 def refusal_reason(exc):
     if isinstance(exc, ValueError):
         text = str(exc)
@@ -1063,11 +1071,7 @@ class Session(DesktopScreen):
             sp.SubprocessError,
         ) as e:
             reason = refusal_reason(e)
-            if trace.enabled():
-                import traceback
-                trace.event("input_error", call_id=call.get("id"), error_type=type(e).__name__,
-                            stack=[(Path(f.filename).name, f.name, f.lineno)
-                                   for f in traceback.extract_tb(e.__traceback__)[-10:]])
+            trace_input_error(call, e)
             log("refused", reason=reason, delivered=n)
             # A refused batch ends the chain: no follow-up may build on it.
             self.chain = None
