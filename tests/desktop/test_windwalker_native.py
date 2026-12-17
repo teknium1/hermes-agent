@@ -233,6 +233,7 @@ class Native(unittest.TestCase):
             approval_summary([op], "open the app listed on this page")
         with (
             mock.patch.object(api, "installed_apps", return_value=[app]),
+            mock.patch.object(api, "restore_app", return_value=False),
             mock.patch.object(api, "owns_window", side_effect=lambda _, row: row["pid"] == 300),
             mock.patch.object(api, "launch", side_effect=lambda _: s.wins.append(win(22, 300, "Draft", "editor", 1))) as launch,
         ):

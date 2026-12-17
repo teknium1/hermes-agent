@@ -533,7 +533,7 @@ class NativeScreen(DesktopScreen):
         raise ValueError("Focus unavailable")
 
     def open_app(self, op, epoch):
-        from .windwalker_win32 import installed_apps, launch, owns_window, resolve_app
+        from .windwalker_win32 import installed_apps, launch, owns_window, resolve_app, restore_app
 
         app = resolve_app(op["text"], installed_apps())
         if is_hermes({"app_name": app.name}) or PROTECTED.search(f"{app.name} {app.identity} {app.executable}"):
@@ -545,7 +545,8 @@ class NativeScreen(DesktopScreen):
                 raise ValueError("Protected window")
             return self.activate_window(rows[0], epoch)
         self.mark()
-        launch(app)
+        if not restore_app(app, lambda: self.guard(epoch)):
+            launch(app)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             self.guard(epoch)

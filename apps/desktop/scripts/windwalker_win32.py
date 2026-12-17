@@ -90,7 +90,23 @@ def launch(app):
         raise ValueError("App unavailable") from exc
 
 
-def desktop_windows():
+def restore_app(app, guard):
+    if sys.platform != "win32":
+        return False
+    user = c.WinDLL("user32", use_last_error=True)
+    for row in desktop_windows(minimized=True):
+        if row["can_focus"] and owns_window(app, row):
+            guard()
+            h = wt.HWND(row["window_id"])
+            pid = wt.DWORD()
+            user.GetWindowThreadProcessId(h, c.byref(pid))
+            if pid.value != row["pid"] or not user.IsIconic(h):
+                raise ValueError("Focus changed")
+            return bool(user.ShowWindowAsync(h, 9))  # SW_RESTORE
+    return False
+
+
+def desktop_windows(*, minimized=False):
     if sys.platform != "win32":
         raise OSError("Windows desktop required")
     user = c.WinDLL("user32", use_last_error=True)
@@ -118,7 +134,7 @@ def desktop_windows():
 
     def inspect(hwnd):
         h = wt.HWND(hwnd)
-        if not user.IsWindowVisible(h) or user.IsIconic(h):
+        if not user.IsWindowVisible(h) or bool(user.IsIconic(h)) != minimized:
             return
         # Console proxies can have WS_VISIBLE but no pixels. Check physical
         # bounds, not the host process, title or window class.
