@@ -1411,11 +1411,11 @@ class DesktopScreen:
             return names[0]
         return next((w[9] for w in self.windows() if int(w[0], 16) == wid), "")
 
-    def recent_ax(self, pid, wid, max_age=1.0):
+    def recent_ax(self, pid, wid, max_age=1.0, *, after=0.0):
         """This step's own pre-input accessibility read (risk check), if under ``max_age`` s old.
         A strip that moves after it is still caught: the outcome is verified by title."""
         last = self.__dict__.get("_ax_last")
-        if last and last[1] == (int(pid), int(wid)) and time.monotonic() - last[0] < max_age:
+        if last and last[0] > after and last[1] == (int(pid), int(wid)) and time.monotonic() - last[0] < max_age:
             return last[2]
         return None
 

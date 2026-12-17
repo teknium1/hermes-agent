@@ -53,6 +53,30 @@ class ClickLatency(unittest.TestCase):
         self.assertEqual(len(s.points()), 1)
         self.assertEqual(self.captures(s, "vision"), [])  # no second 4K grab
 
+    def test_only_this_click_can_consume_its_recent_risk_read_once(self):
+        for case in ("same", "other", "stale", "input", "empty"):
+            with self.subTest(case=case):
+                s = self.seeded()
+                op = dict(CLICK)
+                button = SimpleNamespace(bounds=(450, 220, 100, 60), label="Next", role="Button", pid=100, window_id=10)
+                original = s.b.capture
+                s.b.capture = lambda mode, **kw: (SimpleNamespace(elements=[] if case == "empty" else [button])
+                                                 if mode == "ax" else original(mode, **kw))
+                s.control_context(op)
+                if case == "stale":
+                    at, key, result = s._ax_last
+                    s._ax_last = (at - 2, key, result)
+                if case == "input":
+                    s.acted_at = time.monotonic()
+                    s.seed()
+                s.act(dict(op) if case == "other" else op, 0)
+                self.assertEqual(len(self.captures(s, "som")), int(case != "same"))
+                self.assertEqual(len(s.points()), 1)
+                if case == "same":
+                    s.seed()
+                    s.act(op, 0)
+                    self.assertEqual(len(self.captures(s, "som")), 1)
+
     def test_display_change_after_the_fresh_frame_is_still_refused(self):
         s = self.seeded()
         s.logical = (1200, 500)  # resolution changed between the frame and the click

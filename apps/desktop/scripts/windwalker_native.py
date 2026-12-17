@@ -1328,8 +1328,15 @@ class NativeScreen(DesktopScreen):
             # UIA resolves and verifies the tab. Only capture a SOM snapshot on fallback.
             return self.visual_tab_click(op, epoch, wid, pid, seen_geometry, request)
         x, y = self.native_point(op)
+        # AX and SOM both call get_window_state. Consume only this click's risk
+        # snapshot, after refresh_target checked the pixels, never across inputs.
+        checked = self.__dict__.pop("_checked_click", None)
+        recent = self.recent_ax(pid, wid, max_age=0.35, after=getattr(self, "acted_at", 0.0)) if checked is op else None
         try:
-            elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements or []
+            if recent and recent.elements:
+                elements = recent.elements
+            else:
+                elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements or []
         except (RuntimeError, OSError, ValueError, TimeoutError, AttributeError):
             elements = []  # canvas / custom-drawn / hung provider: the point route still works
         x, y = self.entry_point(op, elements, x, y)
@@ -1356,11 +1363,13 @@ class NativeScreen(DesktopScreen):
         return self.current()[0]  # a click that raised a protected surface stops the batch
 
     def control_context(self, op):
+        self._ax_last = self._checked_click = None
         target = super().control_context(op)
         if sys.platform == "win32" and op.get("action") in ("click", "double_click") and target[0]:
             # The risk check must describe the window the point actually hits, AX or not.
             wid, pid = target[0]
             self.point_guard(wid, pid, *self.native_point(op))
+            self._checked_click = op
         return target
 
     def click(self, op, epoch, name):
