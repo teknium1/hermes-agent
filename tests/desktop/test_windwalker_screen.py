@@ -433,6 +433,35 @@ class Screen(unittest.TestCase):
             ValueError, "Stopped", s.act, {"action": "key", "key": "return"}, 0
         )
 
+    def test_observation_waits_for_post_input_send_not_capture(self):
+        async def go():
+            s = Fake([EDITOR], [0x10])
+            s.lock, s.frame, s.live = asyncio.Lock(), 0, True
+            entered, release = asyncio.Event(), asyncio.Event()
+
+            async def send(**msg):
+                entered.set()
+                await release.wait()
+
+            s.send = send
+            s.mark()
+            video = asyncio.create_task(s.video())
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                observe = asyncio.create_task(s.observe_after_action(s.epoch))
+                await asyncio.sleep(0)
+                self.assertFalse(observe.done())
+                release.set()
+                self.assertTrue(await asyncio.wait_for(observe, 3))
+                self.assertEqual(s.frame, 1)
+                s.mark()
+                self.assertFalse(await s.observe_after_action(s.epoch - 1))
+            finally:
+                video.cancel()
+                await asyncio.gather(video, return_exceptions=True)
+
+        asyncio.run(go())
+
     def test_video_skips_pending_and_drops_inflight(self):
         s = Fake([EDITOR], [0x10])
         s.lock, s.frame, s.live, sent = asyncio.Lock(), 0, False, []

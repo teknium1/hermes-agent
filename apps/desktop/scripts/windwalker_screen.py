@@ -509,7 +509,25 @@ class DesktopScreen:
             data = base64.b64encode(buf.getvalue()).decode()
         return data, image, active
 
+    async def observe_after_action(self, epoch: int) -> bool:
+        """Wait for the video pump to send an observation captured after input."""
+        signal = getattr(self, "_frame_sent", None)
+        if signal is None:
+            return False
+        try:
+            async with a.timeout(2.5):
+                while epoch == self.epoch and not self.paused and not self.stop.is_set():
+                    if getattr(self, "_sent_capture_at", 0.0) > getattr(self, "acted_at", 0.0):
+                        return True
+                    signal.clear()
+                    await signal.wait()
+        except TimeoutError:
+            self.rt().log("observation_timeout")
+        return False
+
     async def video(self):
+        self._frame_sent = a.Event()
+        self._sent_capture_at = 0.0
         rt = self.rt()
         misses = 0
         while True:
@@ -519,6 +537,7 @@ class DesktopScreen:
             epoch = self.epoch
             try:
                 async with self.lock:
+                    started = time.monotonic()
                     shot = await a.to_thread(self.private_frame)
                     at = time.monotonic()
                     if shot is not None:
@@ -574,7 +593,9 @@ class DesktopScreen:
                 realtimeInput={"video": {"mimeType": "image/jpeg", "data": data}}
             )
             self.frame += 1
-            rt.log("frame", n=self.frame)
+            self._sent_capture_at = started
+            self._frame_sent.set()
+            rt.log("frame", n=self.frame, capture_ms=round((at - started) * 1000))
             if not self.live:
                 if self.paused or epoch != self.epoch or self.stop.is_set():
                     continue
@@ -584,7 +605,7 @@ class DesktopScreen:
                 if callback:
                     self.on_shared = None
                     callback()
-            await a.sleep(1.01)
+            await a.sleep(max(0, started + 1.01 - time.monotonic()))
 
     def hold_name(self):
         """App name to show the user for a held frame; never a title (titles can carry secrets)."""

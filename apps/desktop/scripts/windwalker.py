@@ -238,6 +238,8 @@ def refusal_reason(exc):
 
 
 def refusal(reason, delivered=0):
+    if not delivered and reason in {"Frame too old", "No current frame"}:
+        return {"delivered": 0, "error": reason, "hint": "Check the next screen, then retry once if still needed."}
     hint = REFUSAL_HINTS.get(reason, "Input failed; tell the user briefly.")
     head = f"Stopped after {delivered} steps: {reason}." if delivered else f"{reason}."
     return {"delivered": delivered, "error": f"{head} Do not retry.", "hint": hint}
@@ -692,12 +694,11 @@ class Session(DesktopScreen):
         self.guard(epoch)
         if not shot or self.changed(op):
             raise ValueError("Target changed; wait for a new instruction")
-        data, image, active = shot
+        _, image, active = shot
         if self.expected is not None and str(active) != str(self.expected):
             raise ValueError("Focus changed")
-        await self.send(
-            realtimeInput={"video": {"mimeType": "image/jpeg", "data": data}}
-        )
+        # Local input check only. The video pump owns the model's frame stream;
+        # sending a pre-click frame here competes with the post-action screen.
         self.active = active
         self.shots = [(time.monotonic(), image, ())]
         self.recent = [image]
