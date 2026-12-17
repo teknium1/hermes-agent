@@ -930,7 +930,7 @@ class DesktopScreen:
         if (tab or form) and used < DETAIL_PER_TURN:
             note = ("This is the new tab. For a requested readback, answer from this image only, "
                     "never earlier frames. If unreadable, say so. Do not send keys to read a page."
-                    if tab else "Read the latest status in this image. Report the confirmation or error now. "
+                    if tab else "Check this image. Give just the requested value or error without recapping steps. "
                     "If explicitly pending and observations remain, use observe only. Otherwise report what is "
                     "visible now. Never click or resubmit to check a result.")
             self._detail_spent = (self.epoch, used + 1)

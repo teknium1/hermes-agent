@@ -155,6 +155,7 @@ class NativeDetail(unittest.TestCase):
         self.assertEqual(meta["boxes"], [[0, 0, 1000, 1000]])
         self.assertEqual(parts[0]["inlineData"]["data"], s._shared_jpeg[2])
         self.assertNotIn("new tab", meta["note"])
+        self.assertIn("without recapping", meta["note"])
         self.assertFalse(result.get("verified"))
 
     def test_hidpi_detail_tiles_keep_text_the_thumbnail_lost(self):

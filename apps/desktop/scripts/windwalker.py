@@ -424,7 +424,7 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
         )
         # Live native audio only answers in AUDIO and runs tools NON_BLOCKING: an unneeded spoken turn is billed time before the next call.
         + " For action requests, use the desktop tool instead of coaching. For guidance, point with labels without operating the app. Never claim an unverified result."
-        + (" Work silently. No preambles, progress narration or routine confirmations. Speak only to answer a question, give a requested report or resolve a blocker. On follow-ups, check the same requested result. Quote a value only if the current screen clearly connects it to that result. If absent or unreadable, say so and stop. Never substitute unrelated numbers or guess why an action failed."
+        + (" Work silently. No preambles, progress narration or routine confirmations. Speak only to answer a question, give a requested report or resolve a blocker. Give the requested value first, without recapping actions. On follow-ups, check the same requested result. Quote a value only if the current screen clearly connects it to that result. If absent or unreadable, say so and stop. Never substitute unrelated numbers or guess why an action failed."
            if SPEAK else " The user cannot hear you: your audio is never played. Answer speech and tool results only with tool calls; when done, blocked or unsure, end the turn without words."),
         "tools": [
             {

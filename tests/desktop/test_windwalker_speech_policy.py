@@ -59,6 +59,7 @@ class SpeechPolicy(unittest.TestCase):
         self.assertIn("No preambles, progress narration", text)
         self.assertIn("same requested result", text)
         self.assertIn("unrelated numbers", text)
+        self.assertIn("requested value first", text)
 
     def test_policies_stay_short(self):
         # The policy rides on every turn; keep it a sentence or two.
