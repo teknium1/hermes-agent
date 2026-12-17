@@ -440,15 +440,26 @@ class NativeScreen(DesktopScreen):
         from tools.computer_use.cua_backend_capture import _is_cua_driver_self_window
 
         owner = self.owner()
-        rows = [w for w in self.visible() if not _is_cua_driver_self_window(w)]
-        ours = [w for w in rows if str(w.get("pid")) == owner]
-        rows = [w for w in rows if str(w.get("pid")) != owner]
-        focus = self.focused()
+        for attempt in range(2):
+            rows = [w for w in self.visible() if not _is_cua_driver_self_window(w)]
+            ours = [w for w in rows if str(w.get("pid")) == owner]
+            rows = [w for w in rows if str(w.get("pid")) != owner]
+            focus = self.focused()
+            if focus is None or focus.get("window_id") is None:
+                break
+            if str(focus["pid"]) == owner:
+                raise ValueError("Protected window: Hermes has focus, click the app to use")
+            # The OS names the exact foreground window (Windows HWND + pid). Never substitute
+            # a same-process sibling for it; a snapshot that lags gets one fresh re-read.
+            exact = [w for w in rows if w.get("window_id") == focus["window_id"] and w.get("pid") == focus["pid"]]
+            if exact:
+                return exact[0]
+            if attempt:
+                raise ValueError("Focus changed")
         if focus is not None:
             if str(focus["pid"]) == owner:
                 raise ValueError("Protected window: Hermes has focus, click the app to use")
-            exact = [w for w in rows if w.get("window_id") == focus.get("window_id")]
-            rows = exact or [w for w in rows if w.get("pid") == focus["pid"]]
+            rows = [w for w in rows if w.get("pid") == focus["pid"]]  # pid-only focus (macOS)
         elif ours and (not rows or ours[0].get("z_index", 0) >= rows[0].get("z_index", 0)):
             # A Hermes window is on top and focus is unreadable: it may own the keyboard.
             raise ValueError("Protected window: focused window unknown while Hermes is on top")
@@ -479,8 +490,32 @@ class NativeScreen(DesktopScreen):
             return
         rows = {int(w["window_id"]): w for w in self.visible()}
         if wid in rows and exp in rows and rows[wid]["pid"] == rows[exp]["pid"]:
-            return  # same-app dialog/sheet
+            focus = self.focused()
+            if focus is not None and focus.get("window_id") is None and focus.get("pid") == rows[wid]["pid"]:
+                return  # pid-only focus (macOS): same-app dialog/sheet
+            # Exact-handle focus (Windows): a same-process sibling document is another
+            # destination. Accept only a window verifiably owned by the expected one.
+            owner = self.root_owner(wid)
+            if owner is not None and owner in (exp, getattr(self, "expected_parent", None)):
+                return
         raise ValueError("Focus changed before input")
+
+    @staticmethod
+    def root_owner(wid: int) -> Optional[int]:
+        """GA_ROOTOWNER of a top-level window on Windows; None when it cannot be verified."""
+        if sys.platform != "win32":
+            return None
+        import ctypes as c
+        from ctypes import wintypes as wt
+
+        try:
+            user = c.WinDLL("user32", use_last_error=True)
+            user.GetAncestor.restype = wt.HWND
+            user.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+            owner = user.GetAncestor(wt.HWND(int(wid)), 3)  # GA_ROOTOWNER
+        except (OSError, AttributeError, ValueError):
+            return None
+        return int(owner) if owner and int(owner) != int(wid) else None
 
     # ----- frames ---------------------------------------------------------
     def screen_size(self) -> tuple[int, int]:
@@ -583,7 +618,9 @@ class NativeScreen(DesktopScreen):
                 raise ValueError("Protected window")
             return self.activate_window(rows[0], epoch)
         self.mark(epoch)
-        if not restore_app(app, lambda: self.guard(epoch)):
+        restored = restore_app(app, lambda: self.mark(epoch))
+        self.mark(epoch)  # a stop during the restore lookup must not launch or activate
+        if not restored:
             launch(app)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -650,16 +687,42 @@ class NativeScreen(DesktopScreen):
         row = matches[0]
         wid = self.activate_window(row, epoch)
         current = tabs(row)
-        self.guard(epoch)
         if len(current) != 1 or self.current() != (wid, row["pid"]):
             raise ValueError("Target changed")
+        self.mark(epoch)  # stop gate after the final focus check, immediately before the click
         result = self.b.click(element=current[0].index, click_count=1, delivery_mode="foreground")
         if not getattr(result, "ok", False):
             raise ValueError("Input unavailable")
         self.settle(wid)
         if self.current()[0] != wid:
             raise ValueError("Focus changed")
+        # An unchanged foreground HWND does not prove the tab switched. Require fresh evidence
+        # (the tab reports selected, or the window title now names it); never re-click.
+        if not self.tab_selected(row, want, epoch):
+            raise ValueError("Focus unavailable")
         return wid
+
+    def tab_selected(self, row, want, epoch, timeout=0.6):
+        wid, pid = int(row["window_id"]), int(row["pid"])
+        end = time.monotonic() + timeout
+        while True:
+            self.guard(epoch)
+            live = next((w for w in self.visible() if w.get("window_id") == wid and w.get("pid") == pid), None)
+            title = self.tab_title(str((live or {}).get("title", "")))
+            if re.search(r"(?<!\w)" + re.escape(want) + r"(?!\w)", title):
+                return True
+            try:
+                elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements or []
+            except (RuntimeError, OSError, ValueError, TimeoutError, AttributeError):
+                elements = []
+            for e in elements:
+                if e.role.casefold() == "tabitem" and self.tab_title(e.label) == want:
+                    attrs = getattr(e, "attributes", None) or {}
+                    if any(attrs.get(k) is True for k in ("selected", "is_selected", "SelectionItem.IsSelected")):
+                        return True
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.1)
 
     def activate_window(self, row, epoch):
         wid, pid = int(row["window_id"]), int(row["pid"])

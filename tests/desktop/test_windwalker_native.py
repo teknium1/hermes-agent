@@ -278,6 +278,8 @@ class Native(unittest.TestCase):
         tab = el(8, 10, 10, 80, 25, wid=0, pid=0)
         tab.role, tab.label = "TabItem", "Travel - Memory usage - 24.5 MB"
         s = Fake([win(10, 100, "Work", "App", 1)], [tab])
+        click = s.b.click
+        s.b.click = lambda **k: (s.wins[0].update(title="Travel - App"), click(**k))[1]  # tab switched
         self.assertEqual(s.focus_tab(s.wins, "travel", 0), 10)
         self.assertIn(("click", 8, 1, "foreground"), s.calls)
         s.elements = [tab, tab]
