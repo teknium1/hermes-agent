@@ -544,6 +544,14 @@ class VisualTabClick(unittest.TestCase):
             self.assertIsInstance(result, tabs.SelectedTabWindow)
             self.assertTrue(200 <= s.points()[0][1] < 258)
 
+    def test_followup_field_does_not_rescan_or_reuse_first_tab(self):
+        s = self.seeded(strip_elements("Docs", "Maple Street Budget"))
+        s.turn_text = "Switch to the Maple Street Budget tab. Set the project name."
+        s.sent = [{"action": "click", "x": 180, "y": 14}]
+        s.tab_reader = lambda: self.fail("field click re-enumerated tab strip")
+        self.assertIsNone(s.tab_target(self.click("Project name", x=320, y=650)))
+        self.assertEqual(s.tab_target(self.click("Docs tab", x=120)), ("docs", 0))
+
     def test_risk_context_describes_the_named_tab(self):
         s = self.seeded(strip_elements("Docs", "Twitter", "Google", "Mail"))
         op = self.click("Twitter tab")
