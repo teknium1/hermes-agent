@@ -82,6 +82,48 @@ def action_identity(op):
     return out
 
 
+# Deterministic fast path: a whole spoken turn that only asks to stop halts
+# locally without waiting for a model call. Fillers and "I'm done" may lead;
+# a bare "stop" (often "stop that action") or "I'm done" alone does not match.
+_SEP = r"[\s,.!?;]+"
+_FILLER = r"(?:ok(?:ay)?|alright|all right|right|so|well|please|thanks|thank you|great|perfect|cool|good|yes|yeah)"
+_DONE = r"(?:(?:i|we)(?: am|[’']m| are|[’']re) (?:all )?(?:done|finished)(?: here| now)?|that(?: is|[’']s) (?:all|it)|all done)"
+_OBJECT = (
+    r"(?:wind ?walker|shar(?:e|ing)(?: (?:my |the |this )?screen)?|(?:the |this |my )?(?:screen ?share|session|live session)|"
+    r"(?:the |this )?(?:live |wind ?walker )?session)"
+)
+_STOP_CLAUSE = (
+    rf"(?:shar(?:e in|ing) (?:my |the )?screen"
+    rf"|(?:please )?(?:stop|end|quit) {_OBJECT}(?: now| please)?"
+    rf"|(?:you can|you may|go ahead and|can you|could you)(?: just)? (?:stop|end|quit|finish)(?: {_OBJECT})?(?: now| here| please)*)"
+)
+_VOICE_STOP = re.compile(
+    rf"(?:(?:{_FILLER}|{_DONE}){_SEP})*"
+    rf"(?:{_STOP_CLAUSE}|{_DONE}{_SEP}(?:{_FILLER}{_SEP})*(?:please )?(?:stop|quit)(?: now| please)*)"
+    rf"(?:{_SEP}{_FILLER})*[.!?]*",
+    re.IGNORECASE,
+)
+_STOP_WORDS = re.compile(
+    r"\b(?:stop|end|ending|quit|exit|done|finish(?:ed)?|enough|bye|goodbye|that'?s (?:all|it)|shar(?:e|ing) (?:my |the )?screen)\b",
+    re.IGNORECASE,
+)
+_DICTATION = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|please|now|and)\W+)*(?:type|write|enter|insert|say|spell|paste|dictate)\b",
+    re.IGNORECASE,
+)
+
+
+def readback_only(transcript):
+    text = transcript.strip()
+    if _DICTATION.match(text):
+        return False
+    return bool(re.search(
+        r"\b(?:without (?:editing|changing|modifying|making changes)|"
+        r"(?:don['’]t|do not) (?:edit|change|modify|make changes)|read[- ]only)\b",
+        text, re.IGNORECASE,
+    ) and re.search(r"\b(?:read|tell|describe|what|check|verify|summarize)\b", text, re.IGNORECASE))
+
+
 def direct_mode():
     """Opt-in for interactive Windwalker testing, never selected by a model call."""
     return os.getenv("HUD_WINDWALKER_DIRECT") == "1"

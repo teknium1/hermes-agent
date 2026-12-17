@@ -19,6 +19,7 @@ from .windwalker_screen import DesktopScreen, typing_timeout
 from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
 from .windwalker_intent import (
+    _DICTATION, _STOP_WORDS, _VOICE_STOP, readback_only,
     HISTORY_LIMIT, _REPEAT, _literal, _mentioned, _words, action_identity, direct_mode, incomplete_instruction,
 )
 from . import windwalker_trace as trace
@@ -530,35 +531,6 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
 # with no tool result (a screen) in between, and a transcript, when present,
 # must use stop vocabulary and not be dictation.
 END_SESSION = "end_session"
-# Deterministic fast path: a whole spoken turn that only asks to stop halts
-# locally without waiting for a model call. Fillers and "I'm done" may lead;
-# a bare "stop" (often "stop that action") or "I'm done" alone does not match.
-_SEP = r"[\s,.!?;]+"
-_FILLER = r"(?:ok(?:ay)?|alright|all right|right|so|well|please|thanks|thank you|great|perfect|cool|good|yes|yeah)"
-_DONE = r"(?:(?:i|we)(?: am|[’']m| are|[’']re) (?:all )?(?:done|finished)(?: here| now)?|that(?: is|[’']s) (?:all|it)|all done)"
-_OBJECT = (
-    r"(?:wind ?walker|shar(?:e|ing)(?: (?:my |the |this )?screen)?|(?:the |this |my )?(?:screen ?share|session|live session)|"
-    r"(?:the |this )?(?:live |wind ?walker )?session)"
-)
-_STOP_CLAUSE = (
-    rf"(?:shar(?:e in|ing) (?:my |the )?screen"
-    rf"|(?:please )?(?:stop|end|quit) {_OBJECT}(?: now| please)?"
-    rf"|(?:you can|you may|go ahead and|can you|could you)(?: just)? (?:stop|end|quit|finish)(?: {_OBJECT})?(?: now| here| please)*)"
-)
-_VOICE_STOP = re.compile(
-    rf"(?:(?:{_FILLER}|{_DONE}){_SEP})*"
-    rf"(?:{_STOP_CLAUSE}|{_DONE}{_SEP}(?:{_FILLER}{_SEP})*(?:please )?(?:stop|quit)(?: now| please)*)"
-    rf"(?:{_SEP}{_FILLER})*[.!?]*",
-    re.IGNORECASE,
-)
-_STOP_WORDS = re.compile(
-    r"\b(?:stop|end|ending|quit|exit|done|finish(?:ed)?|enough|bye|goodbye|that'?s (?:all|it)|shar(?:e|ing) (?:my |the )?screen)\b",
-    re.IGNORECASE,
-)
-_DICTATION = re.compile(
-    r"^\W*(?:(?:ok(?:ay)?|please|now|and)\W+)*(?:type|write|enter|insert|say|spell|paste|dictate)\b",
-    re.IGNORECASE,
-)
 
 
 # Follow-up batches let the model finish a multi-step request after observing
@@ -577,6 +549,9 @@ FIRST_INPUT_WINDOW = 8.0
 SPEECH_QUIET = 0.6
 SPEECH_HOLD_CAP = 6.0
 SPEECH_CONTINUED = 10  # 32 ms frames: ~0.32 s, above a trailing syllable
+# After a silent awaiting-speech receipt, settled microphone silence this long
+# with no new transcript means the rest of the request was lost: ask once.
+REST_ASK = 3.0
 FOLLOWUP_BATCHES = 4
 TURN_STEPS = 24
 FOLLOWUP_WINDOW = 20.0
@@ -911,7 +886,35 @@ class Session(DesktopScreen):
         elif line:
             log("stdin_ignored")
 
+    def waiting_for_rest(self):
+        current = (self.epoch, self.last_chunk)
+        return current in (getattr(self, "rest_asked", None), (getattr(self, "rest_wait", None) or ())[:2])
+
+    def check_missing_rest(self, now):
+        # A silent awaiting-speech receipt invites no model turn, and Live may
+        # drop the rest of the sentence while the call was unresolved. Once
+        # the microphone settles with no new transcript, ask once for the
+        # rest. Nothing is replayed or executed; any epoch change cancels.
+        wait = getattr(self, "rest_wait", None)
+        if not wait:
+            return
+        epoch, mark, at = wait
+        if (epoch != self.epoch or mark != self.last_chunk or self.used
+                or self.paused or self.stop.is_set()):
+            self.rest_wait = None
+            return
+        if (now - max(at, self.duplex.last_speech) < REST_ASK or not self.listening()
+                or not self.queue.empty() or self.executing_epoch is not None):
+            return
+        self.rest_wait = None
+        self.rest_asked = (epoch, mark)
+        log("ask_rest")
+        emit("action", "Missed the end of that · say the rest of the request")
+
     def check_no_action(self, now):
+        self.check_missing_rest(now)
+        if self.waiting_for_rest():
+            return
         # Live may finish a spoken reply well before sending the tool call.
         # Do not invite the user to repeat while we can still act on this turn.
         if (self.no_action_epoch == self.epoch and not self.turn_open and not self.used
@@ -946,6 +949,8 @@ class Session(DesktopScreen):
         )
         if silent:
             log("silent_receipt", frame=self.frame)
+            if result.get("awaiting_speech") and not self.used and not self.waiting_for_rest():
+                self.rest_wait = (self.epoch, self.last_chunk, time.monotonic())
         # Read/verify receipts carry magnified tiles of the frame just sent.
         detail = None if silent or result.get("error") else self.read_detail(result)
         if detail:
@@ -1234,6 +1239,12 @@ class Session(DesktopScreen):
         """
         if self.used:
             return None
+        if self.waiting_for_rest():
+            # We asked for the rest; nothing new was heard. Never act on the part.
+            log("rest_still_missing")
+            return {"delivered": 0, "awaiting_speech": True,
+                    "error": "Waiting for the rest of the request. Nothing was done.",
+                    "hint": "Do not guess the rest or repeat this call."}
         duplex = self.duplex
         voiced = call.get("_voiced", duplex.voiced)
         quiet = lambda: time.monotonic() - duplex.last_speech >= SPEECH_QUIET
@@ -1261,14 +1272,7 @@ class Session(DesktopScreen):
         }
 
     def readback_only(self):
-        text = self.turn_text.strip()
-        if _DICTATION.match(text):
-            return False
-        return bool(re.search(
-            r"\b(?:without (?:editing|changing|modifying|making changes)|"
-            r"(?:don['’]t|do not) (?:edit|change|modify|make changes)|read[- ]only)\b",
-            text, re.IGNORECASE,
-        ) and re.search(r"\b(?:read|tell|describe|what|check|verify|summarize)\b", text, re.IGNORECASE))
+        return readback_only(self.turn_text)
 
     def readback_receipt(self, epoch):
         repeated = getattr(self, "_readback_epoch", None) == epoch

@@ -182,5 +182,89 @@ class SpeechGate(unittest.IsolatedAsyncioTestCase):
         self.assertLess(time.monotonic() - start, W.SPEECH_QUIET)
 
 
+class Wire:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, text):
+        import json
+        self.sent.append(json.loads(text))
+
+
+class SettledWithoutTranscript(SpeechGate):
+    """Live drops audio streamed while a tool call is unresolved (livewire
+    runFull.jsonl), so the rest of a split request may never be transcribed.
+    The SILENT receipt then invites no model turn: nothing may happen at all."""
+
+    def setUp(self):
+        super().setUp()
+        self.notices = []
+        W.emit = lambda kind, text="", *_: self.notices.append((kind, text))
+
+    async def refused_split(self):
+        s = self.session(SPLIT)
+        s.ws = Wire()
+        s.duplex.feed(LOUD, True, True)
+        talker = a.create_task(self.speak(s, 1.2))  # rest of the sentence, never transcribed
+        c = call("a", CLICK)
+        await s.respond(c, await s.execute(c))
+        await talker
+        receipt = s.ws.sent[-1]["toolResponse"]["functionResponses"][0]
+        self.assertEqual(receipt.get("scheduling"), "SILENT")
+        self.assertTrue(receipt["response"].get("awaiting_speech"))
+        return s
+
+    def asks(self):
+        return [n for n in self.notices if n[0] == "action" and "rest" in n[1]]
+
+    async def test_settled_silence_asks_for_the_missing_part_once(self):
+        s = await self.refused_split()
+        retry = await s.execute(call("premature", CLICK))
+        self.assertTrue(retry.get("awaiting_speech"))
+        self.assertEqual(s.done, [])
+        s.no_action_epoch = s.epoch
+        s.turn_open = False
+        later = time.monotonic() + W.REST_ASK + 0.1
+        s.check_no_action(later)
+        self.assertEqual(len(self.asks()), 1, self.notices)
+        s.check_no_action(later + 5)
+        self.assertEqual(len(self.asks()), 1, "ask once, never loop")
+        # A re-plan from the same partial words is stale: refused silently, no new ask.
+        c = call("b", CLICK)
+        again = await s.execute(c)
+        await s.respond(c, again)
+        self.assertEqual(s.done, [])
+        self.assertTrue(again.get("awaiting_speech"), again)
+        self.assertEqual(s.ws.sent[-1]["toolResponse"]["functionResponses"][0].get("scheduling"), "SILENT")
+        s.check_no_action(later + 10)
+        self.assertEqual(len(self.asks()), 1)
+        self.assertNotIn("realtimeInput", str(s.ws.sent), "no audio or text replayed to the model")
+        # The user supplies the rest: the complete request may act.
+        s.heard(REST)
+        s.duplex.last_speech = time.monotonic() - 1
+        done = await s.execute(call("c", CLICK))
+        self.assertEqual(done["delivered"], 1, done)
+
+    async def test_no_ask_before_settled_or_when_transcript_arrives(self):
+        s = await self.refused_split()
+        s.check_no_action(time.monotonic())
+        self.assertEqual(self.asks(), [], "not before silence settles")
+        s.heard(REST)
+        s.check_no_action(time.monotonic() + W.REST_ASK + 1)
+        self.assertEqual(self.asks(), [])
+
+    async def test_stop_pause_or_new_turn_cancels_the_ask(self):
+        for action in ("stop", "pause", "barge", "new"):
+            with self.subTest(action=action):
+                self.notices.clear()
+                s = await self.refused_split()
+                if action == "new":
+                    s.new_turn()
+                else:
+                    s.line(action)
+                s.check_no_action(time.monotonic() + W.REST_ASK + 1)
+                self.assertEqual(self.asks(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
