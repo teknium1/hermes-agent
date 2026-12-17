@@ -395,6 +395,24 @@ def _fast_size() -> Optional[tuple[int, int]]:
     return primary_size()
 
 
+def _window_snapshot():
+    """``(primary_size, rows)`` with physical window extents (Windows), else None.
+
+    Rows are every visible, non-minimized top-level window with ``bounds``/``framed``/
+    ``root_owner`` from ``desktop_windows(geometry=True)``. Raises OSError on a partial walk."""
+    if sys.platform != "win32":
+        return None
+    from .windwalker_win32 import desktop_windows, primary_size
+
+    return primary_size(), desktop_windows(geometry=True)
+
+
+def _outside(bounds, primary) -> bool:
+    """True when ``(l, t, r, b)`` shares no pixel with the primary display ``(0, 0, w, h)``."""
+    left, top, right, bottom = bounds
+    return right <= 0 or bottom <= 0 or left >= primary[0] or top >= primary[1]
+
+
 class NativeScreen(DesktopScreen):
     """macOS/Windows (and opted-in native Wayland) overrides of DesktopScreen's X11 primitives."""
 
@@ -576,10 +594,12 @@ class NativeScreen(DesktopScreen):
                 return size
         return self.screen_size()
 
-    def grab(self) -> str:
+    def grab(self, fast=None) -> str:
+        """Capture and encode a frame; ``fast`` is an already-read ``fast_pixels()`` result."""
         from PIL import Image
 
-        fast = self.fast_pixels()
+        if fast is None:
+            fast = self.fast_pixels()
         if fast is not None:
             im, logical = fast
         else:
@@ -621,17 +641,77 @@ class NativeScreen(DesktopScreen):
         if self.display_size() != self.native_size:
             raise ValueError("Display changed")
 
+    def off_primary_snapshot(self):
+        """Proof that every sensitive window lies wholly outside the primary display, or None.
+
+        Only meaningful for a GDI primary-display frame: the driver's whole-screen capture is
+        not known to stop at the primary display, so it never earns this exemption. Returns a
+        comparable value (primary size plus every visible HWND, its pid, its physical extent
+        and whether it holds sharing); the caller takes one before and one after the capture
+        and shares the frame only when both are equal. Sensitivity spreads to every visible
+        window of a sensitive process and to windows a sensitive window owns, so a popup,
+        tooltip or dialog of a password manager on the primary display still holds sharing.
+        Opacity is never consulted: a covered, transparent or layered window counts by extent.
+        """
+        if getattr(self, "_fast_off", False) or os.environ.get("HUD_WINDWALKER_GDI_CAPTURE") == "0":
+            return None
+        try:
+            snap = _window_snapshot()
+            listed = self.visible()
+        except (OSError, ValueError):
+            return None
+        if snap is None:
+            return None
+        primary, rows = snap
+        primary = tuple(int(v) for v in primary)
+        if len(primary) != 2 or min(primary) <= 0 or not rows:
+            return None
+        by_id = {int(r["window_id"]): r for r in rows}
+        if len(by_id) != len(rows):
+            return None
+        held = {wid for wid, r in by_id.items() if self.sensitive(r)}
+        for w in listed:  # the window list the hold decision uses (driver or Win32)
+            if not self.sensitive(w):
+                continue
+            try:
+                wid, pid = int(w["window_id"]), int(w["pid"])
+            except (KeyError, TypeError, ValueError):
+                return None  # unlocatable sensitive window: never exempt
+            row = by_id.get(wid)
+            if row is None or int(row["pid"]) != pid:
+                return None
+            held.add(wid)
+        pids = {int(by_id[wid]["pid"]) for wid in held}
+        held |= {wid for wid, r in by_id.items() if int(r["pid"]) in pids or int(r["root_owner"]) in held}
+        entries = []
+        for wid, r in sorted(by_id.items()):
+            bounds = tuple(int(v) for v in r["bounds"])
+            if wid in held and (not r.get("framed") or not _outside(bounds, primary)):
+                return None
+            entries.append((wid, int(r["pid"]), bounds, wid in held))
+        return primary, tuple(entries)
+
     def private_frame(self):
         self._frame_native = self.native_last = None
+        fast = exempt = None
         if self.sensitive_visible():
-            return None
-        data = self.grab()
+            # Share only a GDI primary-display frame, and only while every sensitive window
+            # is provably off the primary display before and after the pixels are read.
+            exempt = self.off_primary_snapshot()
+            if exempt is None:
+                return None
+            fast = self.fast_pixels()
+            if fast is None or fast[0].size != exempt[0]:
+                return None  # the driver fallback never carries the exemption
+            if self.off_primary_snapshot() != exempt:
+                return None  # anything moved, appeared or changed owner while pixels were read
+        data = self.grab(fast)
         native, self.native_last = self.native_last, None
         try:
             active: Optional[str] = str(self.current()[0])
         except ValueError:
             active = None  # protected/unknown focus: the frame is safe to share, input stays refused
-        if self.sensitive_visible():
+        if exempt is None and self.sensitive_visible():
             return None
         if sys.platform == "win32" and active is not None:
             # Remember where the active window was in this frame; a click from it refuses if it moved.

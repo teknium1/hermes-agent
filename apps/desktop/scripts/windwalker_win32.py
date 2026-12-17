@@ -515,10 +515,42 @@ def point_owner(x, y):
     return _physical(user, probe)
 
 
-def desktop_windows(*, minimized=False):
+def _bounds(user, dwm, h):
+    """Physical-pixel extent ``(left, top, right, bottom, framed)`` of a top-level window.
+
+    The union of GetWindowRect and the DWM extended frame: whichever reaches further wins,
+    so an invisible resize border or a frame that disagrees with the window rect never
+    shrinks the area. ``framed`` is False when DWM gave no frame; such a window's extent
+    is only the window rect and the caller must not rely on it."""
+    rect = wt.RECT()
+    if not user.GetWindowRect(h, c.byref(rect)):
+        raise OSError("Window geometry unavailable")
+    left, top, right, bottom = rect.left, rect.top, rect.right, rect.bottom
+    frame = wt.RECT()
+    framed = dwm.DwmGetWindowAttribute(h, _DWMWA_EXTENDED_FRAME_BOUNDS, c.byref(frame), c.sizeof(frame)) == 0
+    if framed:
+        left, top = min(left, frame.left), min(top, frame.top)
+        right, bottom = max(right, frame.right), max(bottom, frame.bottom)
+    return left, top, right, bottom, framed
+
+
+def desktop_windows(*, minimized=False, geometry=False):
+    """Visible top-level windows, frontmost first.
+
+    ``geometry=True`` reads every window in a Per-Monitor V2 thread context and adds
+    ``bounds`` (physical union of GetWindowRect and the DWM frame, as ``(l, t, r, b)``),
+    ``framed`` and ``root_owner``. A window whose geometry cannot be read fails the walk."""
     if sys.platform != "win32":
         raise OSError("Windows desktop required")
-    user = c.WinDLL("user32", use_last_error=True)
+    if geometry:
+        user = _user32()
+        return _physical(user, lambda: _desktop_windows(user, minimized, True))
+    return _desktop_windows(c.WinDLL("user32", use_last_error=True), minimized, False)
+
+
+def _desktop_windows(user, minimized, geometry):
+    if sys.platform != "win32":
+        raise OSError("Windows desktop required")
     kernel = c.WinDLL("kernel32", use_last_error=True)
     dwm = c.WinDLL("dwmapi", use_last_error=True)
     kernel.OpenProcess.restype = wt.HANDLE
@@ -565,8 +597,14 @@ def desktop_windows(*, minimized=False):
         cls = c.create_unicode_buffer(256)
         user.GetClassNameW(h, cls, len(cls))
         can_focus = not (user.GetWindowLongW(h, -20) & 0x08000000) and cls.value not in {"Progman", "WorkerW"}
-        rows.append(dict(window_id=hwnd, pid=pid.value, title=title.value, app_name=name, can_focus=can_focus,
-                         off_screen=False, z_index=-len(rows)))
+        row = dict(window_id=hwnd, pid=pid.value, title=title.value, app_name=name, can_focus=can_focus,
+                   off_screen=False, z_index=-len(rows))
+        if geometry:
+            *extent, row["framed"] = _bounds(user, dwm, h)
+            row["bounds"] = tuple(extent)
+            owner = user.GetAncestor(h, _GA_ROOTOWNER)
+            row["root_owner"] = int(owner or hwnd)
+        rows.append(row)
 
     @c.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def visit(hwnd, _):
