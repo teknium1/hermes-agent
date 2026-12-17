@@ -219,7 +219,7 @@ def action_evidence(before, after, steps):
 
     regions = [scale(x0, y0) + scale(x1 + 1, y1 + 1) for _, x0, y0, x1, y1 in comps[:3]]
     targets, point = [], None
-    points = [op for op in steps if op.get("action") not in ("label", "clear") and "x" in op and "y" in op]
+    points = [op for op in steps if op.get("action") in ("click", "double_click") and "x" in op and "y" in op]
     for op in points[-4:]:
         x, y = int(number(op["x"])), int(number(op["y"]))
         cx, cy = min(w - 1, x * w // 1000), min(h - 1, y * h // 1000)

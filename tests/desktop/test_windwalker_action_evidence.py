@@ -57,6 +57,16 @@ class Evidence(unittest.TestCase):
         self.assertEqual(ev["input_effect"], "elsewhere")
         self.assertNotIn("secret", json.dumps(ev))
 
+    def test_unused_focus_coordinates_are_not_caret_evidence(self):
+        before = canvas()
+        after = before.copy()
+        ImageDraw.Draw(after).rectangle((136, 104, 328, 112), fill="white")
+        steps = [{"action": "focus", "target": "Notes", "x": 250, "y": 250},
+                 {"action": "key", "key": "ctrl+a"}, {"action": "type", "text": "new"}]
+        ev = WS.action_evidence(before, after, steps)
+        self.assertEqual(ev["input_effect"], "visible")
+        self.assertNotIn("targets", ev)
+
     def test_no_change_is_explicit(self):
         before = canvas()
         ev = WS.action_evidence(before, before.copy(), [{"action": "key", "key": "ctrl+s"}])
