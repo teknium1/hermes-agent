@@ -26,6 +26,17 @@ class FailureStatus(unittest.TestCase):
         _, message = self.fail_step(ValueError("Stopped"), 0)
         self.assertEqual(message, "Stopped")
 
+    def test_quiet_mode_gives_a_spoken_recovery_path(self):
+        for reason, phrase in (("Ambiguous tab", "Which tab?"), ("Tab not found", "title"),
+                               ("Tab not confirmed", "check")):
+            with self.subTest(reason=reason):
+                _, message = self.fail_step(ValueError(reason), 0)
+                self.assertIn(phrase, message)
+                self.assertNotIn("blocked", message.lower())
+        _, message = self.fail_step(ValueError("Ambiguous tab"), 1)
+        self.assertIn("1 step sent", message)
+        self.assertIn("Which tab?", message)
+
     def test_repeat_never_asserts_success(self):
         receipt, message = self.fail_step(ValueError("Replayed batch"), 0)
         self.assertNotIn("already done", str(receipt))

@@ -104,6 +104,11 @@ def failure_status(reason, delivered):
         return "Repeated input skipped"
     if reason not in REFUSAL_HINTS:
         reason = "Input not confirmed"
+    reason = {
+        "Ambiguous tab": "Which tab? Say the full title or position",
+        "Tab not found": "No matching tab · say its visible title",
+        "Tab not confirmed": "Couldn’t verify the switch · check the active tab",
+    }.get(reason, reason)
     if not delivered:
         return reason
     count = "1 step" if delivered == 1 else f"{delivered} steps"
