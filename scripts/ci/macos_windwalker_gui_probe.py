@@ -24,13 +24,22 @@ def out(stage, **kw):
     print("RESULT " + json.dumps({"stage": stage, **kw}, default=str), flush=True)
 
 
-def osa(script):
-    return sp.run(["osascript", "-e", script], capture_output=True, text=True, timeout=30, check=False)
+DOC = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "windwalker-qa.txt")
 
 
 def textedit_text():
-    r = osa('tell application "TextEdit" to get text of document 1')
-    return r.returncode, r.stdout.strip(), r.stderr.strip()[:200]
+    # Independent effect readback: the saved file (AppleEvents to TextEdit block on a TCC prompt).
+    with open(DOC, encoding="utf-8") as f:
+        return f.read().strip()
+
+
+def save():
+    b = _B[0]
+    b.key(__import__("apps.desktop.scripts.windwalker_native", fromlist=["x"]).translate_key("ctrl+s", "darwin"))
+    time.sleep(2.0)
+
+
+_B: list = []
 
 
 def main() -> int:
@@ -39,8 +48,10 @@ def main() -> int:
         machine=__import__("platform").machine())
 
     # Disposable target: new untitled TextEdit document, frontmost.
-    r = osa('tell application "TextEdit"\nactivate\nmake new document\nend tell')
-    time.sleep(2)
+    with open(DOC, "w", encoding="utf-8") as f:
+        f.write("seed-text\n")
+    r = sp.run(["open", "-a", "TextEdit", DOC], capture_output=True, text=True, timeout=30, check=False)
+    time.sleep(4)
     pid = sp.run(["pgrep", "-x", "TextEdit"], capture_output=True, text=True, check=False).stdout.split()
     out("textedit_open", rc=r.returncode, err=r.stderr.strip()[:200], pids=pid)
 
@@ -56,6 +67,7 @@ def main() -> int:
 
     try:
         b = start_driver()
+        _B.append(b)
         out("driver_start", ok=True, cls=type(b).__name__)
     except Exception as e:
         out("driver_start", ok=False, error=repr(e)[:400], tb=traceback.format_exc()[-800:])
@@ -75,7 +87,7 @@ def main() -> int:
     s.b = b
     for name, fn in (
         ("screen_size", s.screen_size),
-        ("focused_app", s.focused),
+        ("focused_app", lambda: {**(s.focused() or {}), "textedit_pids": pid}),
         ("frontmost", lambda: {k: s.frontmost().get(k) for k in ("app_name", "pid", "window_id", "z_index")}),
         ("current", s.current),
         ("visible_count", lambda: len(s.visible())),
@@ -104,24 +116,26 @@ def main() -> int:
         out("type_text", ok=True, result=str(res)[:300])
     except Exception as e:
         out("type_text", ok=False, error=repr(e)[:300])
-    time.sleep(1.5)
+    time.sleep(1.0)
+    save()
     after = textedit_text()
-    out("type_effect", before=before, after=after, verified=SENTINEL in after[1] and SENTINEL not in before[1])
+    out("type_effect", before=before, after=after, verified=SENTINEL in after and SENTINEL not in before)
 
     # Key translation path: Windwalker ctrl+a -> cmd+a, then type replacement; must replace, not append.
     try:
         b.key(wn.translate_key("ctrl+a", "darwin"))
         time.sleep(0.5)
         b.type_text("replaced-ok")
-        time.sleep(1.5)
+        time.sleep(1.0)
+        save()
         final = textedit_text()
         out("select_all_replace", key=wn.translate_key("ctrl+a", "darwin"), text=final,
-            verified=final[1] == "replaced-ok")
+            verified=final == "replaced-ok")
     except Exception as e:
         out("select_all_replace", ok=False, error=repr(e)[:300])
 
-    osa('tell application "TextEdit" to close every document saving no')
-    osa('tell application "TextEdit" to quit')
+    for p_ in pid:
+        sp.run(["kill", p_], check=False)
     print("SUMMARY " + json.dumps({k: v.get("verified", v.get("ok")) for k, v in results.items()}, default=str))
     return 0
 

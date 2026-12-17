@@ -76,14 +76,14 @@ jobs:
           if [ -n "$APP" ]; then
             sudo ditto "$APP" /Applications/CuaDriver.app
             codesign --verify --strict /Applications/CuaDriver.app && echo codesign_ok || echo codesign_fail
-            EXE="$(ls /Applications/CuaDriver.app/Contents/MacOS/* | head -1)"
+            EXE=/Applications/CuaDriver.app/Contents/MacOS/cua-driver; ls -l /Applications/CuaDriver.app/Contents/MacOS/
           else
             EXE="$(cd "$RUNNER_TEMP/cua" && find "$PWD" -maxdepth 4 -type f -name 'cua-driver*' -perm -u+x | head -1)"
           fi
           echo "EXE=$EXE"
           echo "HERMES_CUA_DRIVER_CMD=$EXE" >> "$GITHUB_ENV"
           "$EXE" --version || true
-          "$EXE" permissions status --json || true
+          "$EXE" permissions status --json || "$EXE" doctor || true
 
       - name: Display / TCC facts
         if: always()
@@ -92,6 +92,7 @@ jobs:
           system_profiler SPDisplaysDataType | grep -E 'Resolution|Display Type|Main' || true
           sw_vers
           osascript -e 'tell application "System Events" to get name of every process whose visible is true' || echo "system_events_denied"
+          sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value from access where service in ('kTCCServiceAccessibility','kTCCServiceScreenCapture','kTCCServiceAppleEvents')" 2>&1 | head -40 || true
 
       - name: Windwalker native GUI probe (disposable TextEdit)
         if: always()
