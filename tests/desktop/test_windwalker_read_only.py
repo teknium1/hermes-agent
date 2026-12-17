@@ -28,6 +28,7 @@ class ReadOnly(Base):
         reply = self.responses()[0]
         self.assertTrue(reply["response"]["fresh_frame"])
         self.assertTrue(reply["response"]["read_only"])
+        self.assertEqual(reply["parts"][0]["inlineData"]["data"], s._shared_jpeg[2])
         image = Image.open(io.BytesIO(base64.b64decode(reply["parts"][0]["inlineData"]["data"])))
         self.assertGreater(image.getpixel((0, 0))[0], 240)
         self.assertTrue((await s.execute(look))["duplicate"])

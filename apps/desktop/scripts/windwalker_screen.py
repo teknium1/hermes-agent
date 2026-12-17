@@ -933,6 +933,12 @@ class DesktopScreen:
             if used == DETAIL_PER_TURN - 1 and result["observations_left"]:
                 return None
             form = True
+        if result.get("read_only") and used < DETAIL_PER_TURN:
+            # A follow-up can refer to a footer or sidebar outside the focus crops.
+            self._detail_spent = (self.epoch, used + 1)
+            return [{"inlineData": {"mimeType": "image/jpeg", "data": shared[2]}}], {
+                "images": 1, "of_tiles": 1, "boxes": [[0, 0, 1000, 1000]],
+                "note": "This image supersedes earlier views. Read only what is visible here, not remembered values."}
         if (tab or form) and used < DETAIL_PER_TURN:
             note = ("This is the new tab. For a requested readback, answer from this image only, "
                     "never earlier frames. If unreadable, say so. Do not send keys to read a page."
