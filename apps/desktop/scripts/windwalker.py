@@ -903,6 +903,7 @@ class Session(SpeechSettle, DesktopScreen):
             log("detail_tiles", n=detail[1]["images"], of=detail[1]["of_tiles"], frame=self.frame)
         trace.model("send", result, call_id=cid, epoch=self.epoch, frame=self.frame)
         self.last_result_at = time.monotonic()
+        epoch = self.epoch
         await self.send(
             toolResponse={
                 "functionResponses": [
@@ -916,6 +917,8 @@ class Session(SpeechSettle, DesktopScreen):
                 ]
             }
         )
+        if detail and result.get("read_only"):
+            self.readback_sent_epoch = epoch
 
     async def actions(self):
         # Single consumer: batches run strictly one at a time while receive()
@@ -1227,8 +1230,6 @@ class Session(SpeechSettle, DesktopScreen):
 
     def readback_only(self):
         return readback_only(self.turn_text)
-
-
 
     async def execute(self, call):
         if self.paused or self.stop.is_set():
@@ -1607,7 +1608,7 @@ class Session(SpeechSettle, DesktopScreen):
             await self.enqueue_calls(obj.get("toolCall"))
             if self.paused:
                 continue
-            if self.speculative_reply(sc):
+            if self.speculative_reply(sc) or await live_transport.wait_for_readback(self, sc, SPEAK, emit, log):
                 mt = None
             else:
                 self.record_reply(sc.get("outputTranscription"))

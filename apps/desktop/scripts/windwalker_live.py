@@ -275,6 +275,27 @@ def retire(session):
     session.begin_gap()
 
 
+async def wait_for_readback(session, sc, speak, emit, log):
+    """Do not play a remembered answer to an explicit read-only screen question."""
+    if not speak or not (sc.get("modelTurn") or sc.get("outputTranscription")):
+        return False
+    epoch = session.epoch
+    if getattr(session, "readback_sent_epoch", None) == epoch or not session.readback_only():
+        return False
+    # Never resume partway through a sentence that started without evidence.
+    session.quiet_epoch = epoch
+    if (session.listening() and not session.await_speech and not sc.get("interrupted")
+            and getattr(session, "readback_prompt_epoch", None) != epoch):
+        session.readback_prompt_epoch = epoch
+        log("readback_wait", frame=session.frame)
+        emit("action", "Checking the current screen…")
+        await session.send(realtimeInput={"text": (
+            'Read-only: call desktop with steps [{"action":"observe"}] now. '
+            'Use only the returned image. Say the requested value first. No edits.'
+        )})
+    return True
+
+
 async def prompt_empty_navigation(session, sc, window):
     """Live sometimes closes an explicit switch silently until the next user question."""
     from .windwalker_intent import incomplete_instruction, readback_only

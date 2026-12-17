@@ -71,6 +71,25 @@ class SpeechOrder(Base):
         await self.receive([speech("Which one?"), complete])
         self.assertEqual(self.s.ws.out, [])
 
+    async def test_readback_drops_stale_speech_until_current_image_is_sent(self):
+        s = self.s
+        s.new_turn()
+        self.speak("Read the number on screen without changing anything.")
+        complete = {"serverContent": {"turnComplete": True}}
+        await self.receive([speech("Old number"), speech("123"), complete, speech("123"), complete])
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(len(s.ws.out), 1)
+        self.assertIn("observe", s.ws.out[0]["realtimeInput"]["text"])
+        self.assertNotIn("Old number", s.checkpoint.text())
+        self.assertFalse(s.sent or s.authorized)
+        await s.respond(call("stale", []), {"read_only": True, "fresh_frame": False})
+        await self.receive([speech("still stale"), complete])
+        self.assertEqual(self.kinds(), [])
+        s._shared_jpeg = (s.epoch, s.frame, "jpeg")
+        await s.respond(call("fresh", []), {"read_only": True, "fresh_frame": True, "frame": s.frame})
+        await self.receive([speech("New number"), complete])
+        self.assertEqual(self.kinds(), ["audio-play"])
+
     async def test_speech_then_call_cancels_speculative_audio_only(self):
         await self.receive([
             speech("Done, I saved "),
