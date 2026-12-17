@@ -144,6 +144,16 @@ class SuperKeyRouting(unittest.TestCase):
         self.assertFalse(sk.supported("linux", {}))
         self.assertFalse(sk.supported("freebsd", self.X11))
 
+    def test_unicode_text_keeps_order_and_surrogate_pairs(self):
+        from apps.desktop.scripts import windwalker_superkey as sk
+
+        text = "Total: 40 — café 🏝"
+        events = sk.text_events(text)
+        self.assertEqual([f for _, _, f in events], [4, 6] * (len(text) + 1))
+        self.assertEqual(events[::2], [(0, scan, 4) for _, scan, _ in events[1::2]])
+        self.assertEqual(b"".join(scan.to_bytes(2, "little") for _, scan, _ in events[::2]), text.encode("utf-16-le"))
+        self.assertRaises(ValueError, sk.text_events, "unsafe\ninput")
+
     def test_windows_sendinput_vks(self):
         from apps.desktop.scripts import windwalker_superkey as sk
 

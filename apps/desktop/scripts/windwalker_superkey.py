@@ -102,6 +102,25 @@ def x11_combo(key):
 
 
 def _send_input_win(vks):  # pragma: no cover - needs Windows
+    extended = {0x5B, 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5D}
+    _send_events([(vk, 0, up | int(vk in extended))
+                  for keys, up in ((vks, 0), (reversed(vks), 2)) for vk in keys])
+
+
+def text_events(text):
+    from .windwalker_screen import safe_text
+
+    raw = safe_text(text).encode("utf-16-le")
+    return [(0, raw[i] | (raw[i + 1] << 8), flag)
+            for i in range(0, len(raw), 2) for flag in (4, 6)]
+
+
+def send_text(text):
+    # KEYEVENTF_UNICODE avoids menu accelerators, layout conversion and clipboard races.
+    _send_events(text_events(text))
+
+
+def _send_events(events):  # pragma: no cover - needs Windows
     import ctypes
     from ctypes import wintypes
 
@@ -115,13 +134,10 @@ def _send_input_win(vks):  # pragma: no cover - needs Windows
     class INPUT(ctypes.Structure):
         _fields_ = [("type", wintypes.DWORD), ("u", _U)]
 
-    keyup, extended = 0x0002, 0x0001
-    ext = {0x5B, 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5D}
-    events = [(vk, 0) for vk in vks] + [(vk, keyup) for vk in reversed(vks)]
     arr = (INPUT * len(events))()
-    for i, (vk, flag) in enumerate(events):
+    for i, (vk, scan, flag) in enumerate(events):
         arr[i].type = 1  # INPUT_KEYBOARD
-        arr[i].u.ki = KEYBDINPUT(vk, 0, flag | (extended if vk in ext else 0), 0, 0)
+        arr[i].u.ki = KEYBDINPUT(vk, scan, flag, 0, 0)
     sent = ctypes.windll.user32.SendInput(len(events), arr, ctypes.sizeof(INPUT))
     if sent != len(events):  # UIPI or a secure desktop blocked injection
         raise ValueError("Input unavailable")

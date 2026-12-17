@@ -847,6 +847,14 @@ class DesktopScreen:
         )  # a click that raised a protected surface stops the batch
         return wid
 
+    def type_input(self, text, fg):
+        if sys.platform == "win32" and os.getenv("HUD_OWNER_PID") and callable(getattr(self, "frontmost", None)):
+            from .windwalker_superkey import send_text
+
+            send_text(text)
+            return type("Sent", (), {"ok": True})()
+        return self.b.type_text(text, **fg)
+
     def press(self, key, fg):
         """Win/Super chords go through the guarded native helper; the rest via TryCUA."""
         from . import windwalker_superkey as superkey
@@ -888,7 +896,7 @@ class DesktopScreen:
             fg = {"delivery_mode": "foreground"}
             self.mark()
             if name == "type":
-                r = self.b.type_text(op["text"], **fg)
+                r = self.type_input(op["text"], fg)
             elif name == "key":
                 r = self.press(op["key"], fg)
             else:
