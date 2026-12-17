@@ -44,7 +44,11 @@ import {
   createLinuxLockParser,
   emergencyShortcuts,
   isApprovalId,
+  LIVE_HUD_APPROVAL_MESSAGE,
+  LIVE_HUD_APPROVAL_TITLE,
   LIVE_HUD_CLOSE_DRAIN_MS,
+  LIVE_HUD_CONSENT_MESSAGE,
+  LIVE_HUD_CONSENT_TITLE,
   LIVE_HUD_TERM_MS,
   liveHudEnabled,
   liveHudRuntimeFrom,
@@ -772,4 +776,16 @@ test('packaged runtime: payload python or source python, never a launcher or a p
     null
   ) // public payload: no worker
   assert.match(seen[0]!.replaceAll('\\', '/'), /agent-payload\/repo\/apps\/desktop\/scripts\/live_hud\.py$/)
+})
+
+test('consent and approval dialogs present Hermes Windwalker, never the upstream vendor', () => {
+  const shown = [
+    LIVE_HUD_CONSENT_TITLE,
+    LIVE_HUD_CONSENT_MESSAGE,
+    LIVE_HUD_APPROVAL_TITLE,
+    LIVE_HUD_APPROVAL_MESSAGE,
+    ...(['darwin', 'win32', 'linux'] as const).flatMap(p => [consentDetail(true, undefined, p), consentDetail(false, undefined, p)])
+  ]
+  assert.match(LIVE_HUD_CONSENT_MESSAGE, /Hermes Windwalker/)
+  assert.deepEqual(shown.filter(s => /gemini|google/i.test(s)), [])
 })

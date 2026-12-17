@@ -1,6 +1,6 @@
 # Windwalker internal test guide
 
-Use a dedicated desktop with test documents and notifications off. Windwalker shares your **whole desktop**, not just the active app, and sends microphone audio and screen frames directly to Google Gemini Live. It can click, type, paste and switch apps without asking. Sensitive-window checks and approval prompts are not a guarantee. Keep credentials, real transactions and confidential work off the test desktop.
+Use a dedicated desktop with test documents and notifications off. Windwalker shares your **whole desktop**, not just the active app, and sends microphone audio and screen frames directly to a third-party cloud service for live processing. It can click, type, paste and switch apps without asking. Sensitive-window checks and approval prompts are not a guarantee. Keep credentials, real transactions and confidential work off the test desktop.
 
 **Before sharing:** Use the default local profile. Mute other audio and use headphones: speech from a video or someone nearby can be mistaken for a command. Close terminals, including ones embedded in editors, password managers, system settings, and private browser tabs. Minimize the terminal that launched Desktop. A privacy hold is not a guarantee that sensitive content has been hidden. Use one display for initial tests.
 
