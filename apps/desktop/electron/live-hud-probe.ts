@@ -276,6 +276,13 @@ export const LIVE_HUD_CONSENT_DETAIL =
   'Billing: $0.023 per minute from your Nous credits, 1 minute minimum per billing window, including early renewals. The session auto-renews for up to ' +
   '2 hours. Pause keeps billing but does not auto-renew while paused. Stop ends the session.'
 export const LIVE_HUD_CONSENT_BUTTONS = ['Cancel', 'Share and start'] as const
+// Per-session opt-in, read only from the native consent checkbox; unchecked by default.
+export const LIVE_HUD_DIRECT_CHECKBOX = 'Direct control for this session'
+export const LIVE_HUD_DIRECT_DETAIL =
+  'Direct control (optional, this session only, off unless you tick the box below): Windwalker skips ' +
+  'individual action approvals and can operate terminals and other Hermes windows, which are then shared ' +
+  'and controlled like any other app. Credential and password prompts stay protected, and Stop is always ' +
+  'available. Leave it unticked for standard mode.'
 export const LIVE_HUD_APPROVAL_TITLE = 'Windwalker wants to act'
 export const LIVE_HUD_APPROVAL_MESSAGE = 'Allow this Windwalker operation?'
 export const LIVE_HUD_APPROVAL_BUTTONS = ['Deny', 'Allow'] as const
@@ -289,8 +296,12 @@ export const consentDetail = (
   const stopLine = shortcut?.fallback
     ? `${primary} is in use by another app. Stop at any time with ${shortcut.label} instead.`
     : `Stop at any time with ${shortcut?.label ?? primary}.`
-  return `${LIVE_HUD_CONSENT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n${stopLine}`
+  return `${LIVE_HUD_CONSENT_DETAIL}\n\n${LIVE_HUD_DIRECT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n${stopLine}`
 }
+
+/** Direct control only when the user confirmed AND ticked the native checkbox. Cancel never grants. */
+export const consentGrantsDirect = (result: { response?: unknown; checkboxChecked?: unknown } | undefined) =>
+  result?.response === 1 && result.checkboxChecked === true
 
 const RENDERER_EXITS = ['destroyed', 'render-process-gone'] as const
 const WINDOW_EXITS = ['closed', 'hide'] as const
@@ -413,6 +424,8 @@ export function registerLiveHud(
     billable?: boolean
     confirmed?: boolean
     approving: boolean
+    // Set only from the native consent checkbox for this run; never from renderer input.
+    direct: boolean
     releaseAudioHold?: () => void
     stopLockWatch?: () => void
     detach: () => void
@@ -702,6 +715,8 @@ export function registerLiveHud(
   }
 
   function spawnWorker(current: Run, runtime: LiveHudRuntime, wantSpeak: boolean, onLock: () => void) {
+    // Always explicit so an inherited HUD_WINDWALKER_DIRECT can never select direct mode.
+    const direct = current.direct === true && run === current
     let child: ChildProcessWithoutNullStreams
     try {
       child = spawn(runtime.python, ['-u', '-m', 'apps.desktop.scripts.live_hud', '--desktop'], {
@@ -712,6 +727,7 @@ export function registerLiveHud(
           ...(packaged ? { HUD_WINDWALKER: '1' } : {}),
           HERMES_HOME: process.env.HUD_QA ? process.env.HUD_AUTH_HOME || home : home,
           HUD_SPEAK: wantSpeak ? '1' : '0',
+          HUD_WINDWALKER_DIRECT: direct ? '1' : '0',
           HUD_OWNER_PID: String(process.pid)
         },
         stdio: 'pipe',
@@ -785,22 +801,27 @@ export function registerLiveHud(
   ) {
     // Keep authoritative native consent above the always-on-top HUD.
     let consent = 0
+    let direct = false
+    current.direct = false
     try {
-      consent = (
-        await promptAboveHud(overlay, {
-          type: 'question',
-          title: LIVE_HUD_CONSENT_TITLE,
-          message: LIVE_HUD_CONSENT_MESSAGE,
-          detail: consentDetail(wantSpeak, current.shortcut),
-          buttons: [...LIVE_HUD_CONSENT_BUTTONS],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-          signal: current.abort?.signal
-        })
-      ).response
+      const result = await promptAboveHud(overlay, {
+        type: 'question',
+        title: LIVE_HUD_CONSENT_TITLE,
+        message: LIVE_HUD_CONSENT_MESSAGE,
+        detail: consentDetail(wantSpeak, current.shortcut),
+        buttons: [...LIVE_HUD_CONSENT_BUTTONS],
+        defaultId: 0,
+        cancelId: 0,
+        checkboxLabel: LIVE_HUD_DIRECT_CHECKBOX,
+        checkboxChecked: false,
+        noLink: true,
+        signal: current.abort?.signal
+      })
+      consent = result.response
+      direct = consentGrantsDirect(result)
     } catch {
       consent = 0
+      direct = false
     } finally {
       // GTK must not receive a second close for an already dismissed prompt.
       current.abort = undefined
@@ -815,6 +836,7 @@ export function registerLiveHud(
       finish(current)
       throw new Error('Windwalker was not started.')
     }
+    current.direct = direct
     const micError = await ensureMacMicrophoneAccess(() => {
       if (run === current) {
         set({ status: 'Waiting for microphone permission' })
@@ -863,6 +885,7 @@ export function registerLiveHud(
       abort: new AbortController(),
       timers: [],
       approving: false,
+      direct: false,
       detach: () => {},
       settle: error => {
         settle(error)

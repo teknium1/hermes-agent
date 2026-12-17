@@ -41,6 +41,7 @@ vi.mock('node:child_process', () => ({ spawn: h.spawn }))
 
 import {
   consentDetail,
+  consentGrantsDirect,
   createLinuxLockParser,
   emergencyShortcuts,
   isApprovalId,
@@ -49,6 +50,7 @@ import {
   LIVE_HUD_CLOSE_DRAIN_MS,
   LIVE_HUD_CONSENT_MESSAGE,
   LIVE_HUD_CONSENT_TITLE,
+  LIVE_HUD_DIRECT_CHECKBOX,
   LIVE_HUD_TERM_MS,
   liveHudEnabled,
   liveHudRuntimeFrom,
@@ -788,4 +790,152 @@ test('consent and approval dialogs present Hermes Windwalker, never the upstream
   ]
   assert.match(LIVE_HUD_CONSENT_MESSAGE, /Hermes Windwalker/)
   assert.deepEqual(shown.filter(s => /gemini|google/i.test(s)), [])
+})
+
+// --- Direct control: per-session opt-in from the native consent checkbox only ---
+
+const workerEnv = (s: ReturnType<typeof setup>, i = -1) => s.workerSpawns().at(i)![2].env as NodeJS.ProcessEnv
+
+async function liveRun(s: ReturnType<typeof setup>, consent: object, ...args: unknown[]) {
+  h.dialog.showMessageBox.mockResolvedValueOnce(consent)
+  const p = h.handlers.get('hermes:live-hud:start')!(s.ev, ...args)
+  await flush()
+  await flush()
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p
+}
+
+async function endRun(s: ReturnType<typeof setup>) {
+  s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
+  await flush()
+  s.child.emit('close', 0, null)
+  await flush()
+}
+
+test('consent offers an unchecked Direct control checkbox with a full disclosure', async () => {
+  const s = setup()
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+  await assert.rejects(h.handlers.get('hermes:live-hud:start')!(s.ev, false))
+  const options = h.dialog.showMessageBox.mock.calls[0]![0]
+  assert.equal(options.checkboxLabel, LIVE_HUD_DIRECT_CHECKBOX)
+  assert.equal(options.checkboxChecked, false)
+  assert.equal(options.cancelId, 0)
+  assert.equal(options.defaultId, 0)
+  assert.match(options.detail, /skips individual action approvals/)
+  assert.match(options.detail, /terminals and other Hermes windows/)
+  assert.match(options.detail, /shared/)
+  assert.match(options.detail, /Credential and password prompts stay protected/)
+  assert.match(options.detail, /Stop is always available/)
+  assert.match(options.detail, /this session only/)
+  assert.match(options.detail, /Stop at any time with Ctrl\+Alt\+Esc/)
+})
+
+test('consentGrantsDirect requires Share and start plus a ticked checkbox', () => {
+  assert.equal(consentGrantsDirect({ response: 1, checkboxChecked: true }), true)
+  assert.equal(consentGrantsDirect({ response: 1, checkboxChecked: false }), false)
+  assert.equal(consentGrantsDirect({ response: 1 }), false)
+  assert.equal(consentGrantsDirect({ response: 1, checkboxChecked: 'true' }), false)
+  assert.equal(consentGrantsDirect({ response: 0, checkboxChecked: true }), false)
+  assert.equal(consentGrantsDirect(undefined), false)
+})
+
+test('cancel with the box ticked never grants or spawns', async () => {
+  const s = setup()
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 0, checkboxChecked: true })
+  await assert.rejects(h.handlers.get('hermes:live-hud:start')!(s.ev, true), /not started/)
+  assert.equal(s.workerSpawns().length, 0)
+  assert.equal(s.snaps().at(-1).phase, 'idle')
+})
+
+test('Stop while consent is open with the box ticked never grants or spawns', async () => {
+  const s = setup()
+  h.dialog.showMessageBox.mockImplementation(
+    (o: any) => new Promise((_r, rej) => o.signal.addEventListener('abort', () => rej(new Error('aborted'))))
+  )
+  const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  await flush()
+  h.shortcuts.get('Control+Alt+Escape')!()
+  await assert.rejects(p)
+  assert.equal(s.workerSpawns().length, 0)
+})
+
+test('ticked checkbox spawns HUD_WINDWALKER_DIRECT=1 and keeps the speak setting', async () => {
+  const s = setup()
+  await liveRun(s, { response: 1, checkboxChecked: true }, true)
+  assert.equal(workerEnv(s).HUD_WINDWALKER_DIRECT, '1')
+  assert.equal(workerEnv(s).HUD_SPEAK, '1')
+  assert.equal(s.snaps().at(-1).speak, true)
+  await endRun(s)
+})
+
+test('unticked checkbox spawns HUD_WINDWALKER_DIRECT=0 even if the parent env says 1', async () => {
+  const saved = process.env.HUD_WINDWALKER_DIRECT
+  process.env.HUD_WINDWALKER_DIRECT = '1'
+  try {
+    const s = setup()
+    await liveRun(s, { response: 1, checkboxChecked: false }, false)
+    assert.equal(workerEnv(s).HUD_WINDWALKER_DIRECT, '0')
+    assert.equal(workerEnv(s).HUD_SPEAK, '0')
+    assert.equal(s.snaps().at(-1).speak, false)
+    await endRun(s)
+  } finally {
+    if (saved === undefined) {
+      delete process.env.HUD_WINDWALKER_DIRECT
+    } else {
+      process.env.HUD_WINDWALKER_DIRECT = saved
+    }
+  }
+})
+
+test('the renderer cannot request direct mode through IPC arguments', async () => {
+  const s = setup()
+  await liveRun(s, { response: 1 }, { direct: true }, { direct: true, HUD_WINDWALKER_DIRECT: '1' })
+  assert.equal(workerEnv(s).HUD_WINDWALKER_DIRECT, '0')
+  assert.equal(workerEnv(s).HUD_SPEAK, '0') // a non-boolean speak argument stays off too
+  await endRun(s)
+  await liveRun(s, { response: 1, checkboxChecked: false }, true, true)
+  assert.equal(workerEnv(s).HUD_WINDWALKER_DIRECT, '0')
+  assert.equal(workerEnv(s).HUD_SPEAK, '1')
+  await endRun(s)
+})
+
+test('direct control does not carry over a restart; each session asks again', async () => {
+  const s = setup()
+  await liveRun(s, { response: 1, checkboxChecked: true }, false)
+  assert.equal(workerEnv(s).HUD_WINDWALKER_DIRECT, '1')
+  await endRun(s)
+  assert.equal(s.snaps().at(-1).phase, 'idle')
+  await liveRun(s, { response: 1, checkboxChecked: false }, true)
+  assert.equal(workerEnv(s).HUD_WINDWALKER_DIRECT, '0')
+  assert.equal(workerEnv(s).HUD_SPEAK, '1')
+  // Each start showed its own fresh, unchecked checkbox.
+  const consents = h.dialog.showMessageBox.mock.calls.filter((c: any) => c[0].checkboxLabel)
+  assert.equal(consents.length, 2)
+  assert.ok(consents.every((c: any) => c[0].checkboxChecked === false))
+  await endRun(s)
+  // A cancelled restart after a direct run spawns nothing.
+  await liveRun(s, { response: 1, checkboxChecked: true }, false)
+  await endRun(s)
+  const spawned = s.workerSpawns().length
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 0, checkboxChecked: true })
+  await assert.rejects(h.handlers.get('hermes:live-hud:start')!(s.ev, false))
+  assert.equal(s.workerSpawns().length, spawned)
+})
+
+test('standard mode still shows the per-action approval dialog', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const s = setup()
+  await liveRun(s, { response: 1, checkboxChecked: false }, false)
+  h.dialog.showMessageBox.mockImplementationOnce(async () => {
+    vi.setSystemTime(Date.now() + 2000)
+    return { response: 1 }
+  })
+  s.child.stdout.write(JSON.stringify({ kind: 'approve', text: 'Click Save', id: UUID }) + '\n')
+  await flush()
+  await flush()
+  const approval = h.dialog.showMessageBox.mock.calls.at(-1)![0]
+  assert.equal(approval.title, LIVE_HUD_APPROVAL_TITLE)
+  assert.equal(approval.checkboxLabel, undefined)
+  assert.ok(s.written.includes(`approve ${UUID}`))
+  await endRun(s)
 })
