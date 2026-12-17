@@ -735,13 +735,13 @@ class NativeScreen(DesktopScreen):
 
         return tab_request(str(op.get("target", "")))
 
-    def visual_tab_click(self, op, epoch, wid, pid, elements, geometry, request):
+    def visual_tab_click(self, op, epoch, wid, pid, geometry, request):
         """A click that names a tab selects that tab by name across the whole strip, not by the
         model's point. Chrome tabs win over page tabs; duplicates refuse; selection is verified."""
         from . import windwalker_tabs as tabs
 
         title, ordinal = request
-        som = SomTabReader(self, {(wid, pid): elements}, element_click=False)
+        som = SomTabReader(self, element_click=False)
         reader = self.tab_reader() or som
         try:
             found = reader.tabs(wid, pid, documents=False)
@@ -1063,6 +1063,9 @@ class NativeScreen(DesktopScreen):
         self.recent_grab()
         wid, pid = self.current()
         self.accept_active(wid)
+        if request:
+            # UIA resolves and verifies the tab. Only capture a SOM snapshot on fallback.
+            return self.visual_tab_click(op, epoch, wid, pid, seen_geometry, request)
         x, y = self.native_point(op)
         try:
             elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements or []
@@ -1072,8 +1075,6 @@ class NativeScreen(DesktopScreen):
             element = self.hit(elements, x, y) if elements else None
         except ValueError:
             element = None  # overlapping or no element under the point: not a reason to refuse
-        if request:
-            return self.visual_tab_click(op, epoch, wid, pid, elements, seen_geometry, request)
         if element is not None and (
             (element.window_id and element.window_id != wid)
             or (element.pid and element.pid != pid)

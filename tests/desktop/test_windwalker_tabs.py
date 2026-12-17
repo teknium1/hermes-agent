@@ -326,7 +326,9 @@ class VisualTabClick(unittest.TestCase):
         reader = Reader({10: ([tab("Docs", selected=True), tab("Twitter"),
                                tab("Twitter", strip="page", doc=True)], [])})
         s = self.seeded(strip_elements("Docs", "Twitter"), reader=reader)
-        s.act(self.click("Twitter tab"), 0)
+        with mock.patch.object(s.b, "capture", wraps=s.b.capture) as captures:
+            s.act(self.click("Twitter tab"), 0)
+        self.assertFalse(any(call.kwargs.get("mode") == "som" for call in captures.call_args_list))
         self.assertFalse(s.points())
         self.assertEqual([c for c in reader.calls if c[0] == "select"], [("select", "strip/Twitter")])
 
