@@ -81,6 +81,98 @@ def replace_selection(wid, pid, text, guard, user=None, last_error=None):
     return True
 
 
+_KEYUP, _UNICODE = 0x0002, 0x0004
+
+
+def _foreground_is(user, wid, pid):
+    """The exact foreground HWND is wid and belongs to pid."""
+    hwnd = user.GetForegroundWindow()
+    if not hwnd or int(hwnd) != int(wid):
+        return False
+    owner = wt.DWORD()
+    user.GetWindowThreadProcessId(wt.HWND(int(hwnd)), c.byref(owner))
+    return owner.value == int(pid)
+
+
+def unicode_events(text):
+    """(vk, scan, flags) down/up pairs, one per UTF-16 code unit (surrogates stay paired)."""
+    units = text.encode("utf-16-le")
+    events = []
+    for i in range(0, len(units), 2):
+        unit = int.from_bytes(units[i:i + 2], "little")
+        events += [(0, unit, _UNICODE), (0, unit, _UNICODE | _KEYUP)]
+    return events
+
+
+def _inject(events):  # pragma: no cover - needs Windows
+    class KEYBDINPUT(c.Structure):
+        _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
+                    ("time", wt.DWORD), ("dwExtraInfo", c.c_size_t)]
+
+    class _U(c.Union):
+        _fields_ = [("ki", KEYBDINPUT), ("pad", c.c_byte * 32)]
+
+    class INPUT(c.Structure):
+        _fields_ = [("type", wt.DWORD), ("u", _U)]
+
+    arr = (INPUT * len(events))()
+    for i, (vk, scan, flags) in enumerate(events):
+        arr[i].type = 1  # INPUT_KEYBOARD
+        arr[i].u.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
+    return c.windll.user32.SendInput(len(events), arr, c.sizeof(INPUT))
+
+
+def _foreground_user():  # pragma: no cover - needs Windows
+    user = c.WinDLL("user32", use_last_error=True)
+    user.GetForegroundWindow.restype = wt.HWND
+    user.GetWindowThreadProcessId.argtypes = [wt.HWND, c.POINTER(wt.DWORD)]
+    return user
+
+
+def _deliver(wid, pid, events, guard, user, inject, uncertain):
+    """One SendInput batch into the verified foreground window. Never resent.
+
+    The desktop driver addresses windows through its own UIA cache and can answer "no window
+    with window_id" for a live, focused HWND. Foreground input does not need that lookup: the
+    OS routes it to the foreground window, which is checked here immediately before sending.
+    """
+    user = user or _foreground_user()
+    inject = inject or _inject
+    if not _foreground_is(user, wid, pid):
+        raise ValueError("Focus changed")  # nothing sent
+    guard()  # last stop gate, immediately before input
+    sent = inject(events)
+    if sent == len(events):
+        return True
+    if sent == 0:
+        raise ValueError("Input unavailable")  # blocked before any event was queued
+    raise ValueError(uncertain)  # part of the batch may have landed: never retry
+
+
+def send_chord(wid, pid, vks, guard, user=None, inject=None):
+    """Press a virtual-key chord (press in order, release in reverse) into the verified window."""
+    from .windwalker_superkey import win_events
+
+    events = [(vk, 0, flags) for vk, flags in win_events(vks)]
+
+    def held_safe(batch):
+        sent = (inject or _inject)(batch)
+        if 0 < sent < len(batch):  # never leave Ctrl/Shift held for the user's next keystrokes
+            held = min(sent, len(batch) - sent)  # pressed minus already released (reverse order)
+            (inject or _inject)([(vk, 0, f) for vk, f in win_events(vks[:held], release_only=True)])
+        return sent
+
+    return _deliver(wid, pid, events, guard, user, held_safe, "Input unavailable")
+
+
+def type_unicode(wid, pid, text, guard, user=None, inject=None):
+    """Type literal text into the verified foreground window as Unicode key events."""
+    from .windwalker_screen import safe_text
+
+    return _deliver(wid, pid, unicode_events(safe_text(text)), guard, user, inject,
+                    "Typing not confirmed")
+
+
 class InstalledApp(NamedTuple):
     name: str
     identity: str

@@ -55,6 +55,7 @@ def typing_timeout(text):
 
 TYPE_DRAIN_RESERVE_S = 5.0  # focus verification and worker scheduling
 TYPE_QUIET_S = 0.1  # a ping answered this fast means the target is no longer backlogged
+AX_MISS_TTL_S = 10.0  # do not re-ask the driver for a window it just could not resolve
 
 
 def x11_ping(wid, timeout, check):
@@ -617,7 +618,7 @@ class DesktopScreen:
         if self.blocked(row):
             raise ValueError("Protected window")
         try:
-            elements = self.b.capture(mode="ax", pid=pid, window_id=wid).elements
+            elements = self.ax_capture(pid, wid).elements
         except (RuntimeError, OSError, ValueError, TimeoutError):
             elements = []  # canvas applications can lack accessibility data
         align_tab = getattr(self, "align_tab", None)
@@ -1035,7 +1036,7 @@ class DesktopScreen:
     def embedded_terminal(self, wid, pid):
         """Refuse keyboard input while a terminal-like control may hold focus inside this window."""
         try:
-            cap = self.b.capture(mode="ax", pid=pid, window_id=wid)
+            cap = self.ax_capture(pid, wid)
         except (RuntimeError, OSError, ValueError, TimeoutError):
             return  # canvas apps expose no tree; the window itself already passed blocked()
         elements = list(getattr(cap, "elements", None) or [])
@@ -1259,14 +1260,16 @@ class DesktopScreen:
                 )
 
     def type_input(self, text, fg, wid, pid, epoch):
-        if sys.platform == "win32" and callable(getattr(self, "frontmost", None)):
-            from .windwalker_win32 import replace_selection
+        if self.win32_native():
+            from .windwalker_win32 import replace_selection, type_unicode
 
             if replace_selection(wid, pid, text, lambda: self.guard(epoch)):
                 return type("Sent", (), {"ok": True})()
             if self.current() != (wid, pid):
                 raise ValueError("Focus changed")
-            self.guard(epoch)  # after the slow re-check, immediately before input
+            # Unicode key events to the verified foreground window: no driver window lookup.
+            type_unicode(wid, pid, text, lambda: self.guard(epoch))
+            return type("Sent", (), {"ok": True})()
         started = time.monotonic()
         r = self.b.type_text(text, **fg)
         if (
@@ -1305,14 +1308,62 @@ class DesktopScreen:
             if took < TYPE_QUIET_S:
                 return True
 
-    def press(self, key, fg):
-        """Win/Super chords go through the guarded native helper; the rest via TryCUA."""
+    def press(self, key, fg, wid=None, pid=None, epoch=None):
+        """Win/Super chords go through the guarded native helper; the rest via TryCUA.
+
+        Windows (native backend): every chord the fixed VK tables express goes straight to the
+        verified foreground window, as the driver's foreground mode would, minus its UIA window
+        lookup, which can miss a live HWND (``No window with window_id``) after ~1.7 s.
+        """
         from . import windwalker_superkey as superkey
 
+        if wid is not None and self.win32_native():
+            from .windwalker_win32 import send_chord
+
+            try:
+                vks = superkey.win_vks(key)
+            except (ValueError, KeyError):
+                vks = None  # outside the fixed tables: the driver route below
+            if vks:
+                send_chord(wid, pid, vks, lambda: self.guard(epoch))
+                return type("Sent", (), {"ok": True})()
         if superkey.needs_native(key):
             superkey.send(key)
             return type("Sent", (), {"ok": True})()
         return self.b.key(key, **fg)
+
+    def win32_native(self):
+        return sys.platform == "win32" and callable(getattr(self, "frontmost", None))
+
+    def arm_target(self, wid, pid):
+        """Point the driver's sticky target at the verified window for keyboard/scroll input.
+
+        An exact pid+window capture only records that pair (no lookup, no check), so a
+        screenshot per step bought latency and a failure mode: Windows batches were refused
+        after earlier steps had landed when the driver could not screenshot a live HWND.
+        Verification stays with current()/accept_active() around dispatch.
+        """
+        arm = getattr(self.b, "_set_active_target", None)
+        if callable(arm):
+            arm({"pid": int(pid), "window_id": int(wid), "app_name": "", "title": "",
+                 "z_index": 0, "off_screen": False})
+        else:
+            self.b.capture(mode="vision", pid=pid, window_id=wid)
+
+    def ax_capture(self, pid, wid):
+        """AX capture for optional probes; a window the driver just said it cannot resolve is
+        not re-asked for AX_MISS_TTL_S (each miss costs ~1.7 s). Raises RuntimeError on a miss,
+        which every caller already treats as "no accessibility data"."""
+        misses = self.__dict__.setdefault("_ax_miss", {})
+        key = (int(pid), int(wid))
+        if time.monotonic() - misses.get(key, float("-inf")) < AX_MISS_TTL_S:
+            raise RuntimeError("cua-driver window unknown")
+        try:
+            return self.b.capture(mode="ax", pid=pid, window_id=wid)
+        except RuntimeError as e:
+            if "no window with window_id" in str(e).casefold():
+                misses[key] = time.monotonic()
+            raise
 
     def act(self, op, epoch):
         rt = self.rt()
@@ -1339,7 +1390,7 @@ class DesktopScreen:
                 self.expected_parent, self.expected = int(self.expected), str(wid)
             if name in ("type", "key") and not direct_mode():
                 self.embedded_terminal(wid, pid)
-            self.b.capture(mode="vision", pid=pid, window_id=wid)
+            self.arm_target(wid, pid)
             self.guard(epoch)
             if self.current() != (wid, pid):
                 raise ValueError("Focus changed")
@@ -1348,7 +1399,7 @@ class DesktopScreen:
             if name == "type":
                 r = self.type_input(op["text"], fg, wid, pid, epoch)
             elif name == "key":
-                r = self.press(op["key"], fg)
+                r = self.press(op["key"], fg, wid, pid, epoch)
             else:
                 r = self.b.scroll(direction=op["direction"], amount=3, **fg)
             if not getattr(r, "ok", False) and not (
