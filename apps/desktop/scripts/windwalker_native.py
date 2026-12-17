@@ -594,7 +594,7 @@ class NativeScreen(DesktopScreen):
                 return size
         return self.screen_size()
 
-    def grab(self, fast=None) -> str:
+    def grab(self, fast=None, *, encode=True) -> str:
         """Capture and encode a frame; ``fast`` is an already-read ``fast_pixels()`` result."""
         from PIL import Image
 
@@ -623,6 +623,8 @@ class NativeScreen(DesktopScreen):
         im.thumbnail(FRAME_BOX)
         self.last = im.copy()
         self._grabbed_at = time.monotonic()
+        if not encode:
+            return ""
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=90)
         return base64.b64encode(buf.getvalue()).decode()
@@ -691,7 +693,11 @@ class NativeScreen(DesktopScreen):
             entries.append((wid, int(r["pid"]), bounds, wid in held))
         return primary, tuple(entries)
 
-    def private_frame(self):
+    def target_frame(self):
+        # The local pre-click comparison consumes pixels, never the wire payload.
+        return self.private_frame(encode=False)
+
+    def private_frame(self, *, encode=True):
         self._frame_native = self.native_last = None
         fast = exempt = None
         if self.sensitive_visible():
@@ -705,7 +711,7 @@ class NativeScreen(DesktopScreen):
                 return None  # the driver fallback never carries the exemption
             if self.off_primary_snapshot() != exempt:
                 return None  # anything moved, appeared or changed owner while pixels were read
-        data = self.grab(fast)
+        data = self.grab(fast, encode=encode)
         native, self.native_last = self.native_last, None
         try:
             active: Optional[str] = str(self.current()[0])

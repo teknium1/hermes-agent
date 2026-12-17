@@ -967,7 +967,7 @@ class Session(SpeechSettle, DesktopScreen):
         self._requested_geometry = geometry() if geometry else None
         if self._requested_geometry and str(self._requested_geometry[0]) != str(self.expected):
             self._requested_geometry = None  # focus moved to the verified point owner
-        shot = await a.to_thread(self.private_frame)
+        shot = await a.to_thread(getattr(self, "target_frame", self.private_frame))
         self.guard(epoch)
         if not shot or self.changed(op):
             raise ValueError("Target changed; wait for a new instruction")

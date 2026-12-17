@@ -61,6 +61,15 @@ class FastCapture(unittest.TestCase):
         self.assertEqual(im.getpixel((0, 0)), (3, 2, 1))
         self.assertEqual(im.getpixel((1, 1)), (6, 5, 4))
 
+    def test_target_frame_skips_encoding_but_not_privacy_or_focus_checks(self):
+        s = FastFake(self.apps)
+        with self.patched(s), mock.patch.object(Image.Image, "save", side_effect=AssertionError("encoded")):
+            data, image, active = s.target_frame()
+            self.assertEqual((data, active), ("", "10"))
+            self.assertEqual(image.getpixel((0, 0)), (0, 0, 128))
+            with mock.patch.object(s, "sensitive_visible", side_effect=[False, True]):
+                self.assertIsNone(s.target_frame())
+
     def test_fast_path_skips_driver_png_and_keeps_native_detail(self):
         s = FastFake(self.apps)
         with self.patched(s):
