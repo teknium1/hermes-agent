@@ -118,29 +118,56 @@ EVIDENCE_GRID = (200, 120)  # cells; coordinates reported in the model's 0..1000
 
 def _components(mask, w, h):
     """Change cells grouped with 2-cell reach so a typed word forms one region."""
-    seen = bytearray(w * h)
-    out = []
-    for start, hit in enumerate(mask):
-        if not hit or seen[start]:
-            continue
-        seen[start] = 1
-        stack, cells = [start], []
-        while stack:
-            i = stack.pop()
-            cells.append(i)
-            cx, cy = i % w, i // w
-            for ny in range(max(0, cy - 2), min(h, cy + 3)):
-                row = ny * w
-                for nx in range(max(0, cx - 2), min(w, cx + 3)):
-                    j = row + nx
-                    if mask[j] and not seen[j]:
-                        seen[j] = 1
-                        stack.append(j)
-        if len(cells) >= 2:
-            xs = [i % w for i in cells]
-            ys = [i // w for i in cells]
-            out.append((len(cells), min(xs), min(ys), max(xs), max(ys)))
-    return sorted(out, reverse=True)
+    # Runs: hits in one row at most 2 columns apart. Two runs within 2 rows
+    # link iff their column spans come within 2 (span ends are hit cells and
+    # every column inside a span is within 1 of a hit), so union-find over
+    # runs equals the cell flood fill without touching 25 neighbours per cell.
+    runs, rows = [], []  # run = [y, x0, x1, cells]
+    for y in range(h):
+        xs = [x for x, v in enumerate(mask[y * w : (y + 1) * w]) if v]
+        here = []
+        for x in xs:
+            if here and x - runs[here[-1]][2] <= 2:
+                r = runs[here[-1]]
+                r[2], r[3] = x, r[3] + 1
+            else:
+                here.append(len(runs))
+                runs.append([y, x, x, 1])
+        rows.append(here)
+    parent = list(range(len(runs)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for y in range(h):
+        for dy in (1, 2):
+            if y + dy >= h:
+                break
+            top, low = rows[y], rows[y + dy]
+            i = j = 0
+            while i < len(top) and j < len(low):
+                a, b = runs[top[i]], runs[low[j]]
+                if b[1] <= a[2] + 2 and a[1] <= b[2] + 2:
+                    ra, rb = find(top[i]), find(low[j])
+                    if ra != rb:
+                        parent[rb] = ra
+                if a[2] < b[2]:
+                    i += 1
+                else:
+                    j += 1
+    groups = {}
+    for k, (y, x0, x1, n) in enumerate(runs):
+        g = groups.get(find(k))
+        if g is None:
+            groups[find(k)] = [n, x0, y, x1, y]
+        else:
+            g[0] += n
+            g[1], g[2] = min(g[1], x0), min(g[2], y)
+            g[3], g[4] = max(g[3], x1), max(g[4], y)
+    return sorted((tuple(g) for g in groups.values() if g[0] >= 2), reverse=True)
 
 
 def _moved(old, new, cx, cy, w, h):
@@ -158,8 +185,8 @@ def _moved(old, new, cx, cy, w, h):
         b = (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)
         if b[0] < 0 or b[1] < 0 or b[2] > w or b[3] > h:
             return None
-        hist = ImageChops.difference(patch, new.crop(b)).histogram()
-        return sum(v * n for v, n in enumerate(hist))
+        # Sum of absolute differences; summing the bytes is C-speed.
+        return sum(ImageChops.difference(patch, new.crop(b)).tobytes())
 
     still = err(0, 0) or 0
     best = min(
