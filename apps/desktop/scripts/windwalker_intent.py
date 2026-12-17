@@ -129,7 +129,9 @@ _DANGLING = re.compile(
 
 
 def incomplete_instruction(transcript):
-    text = transcript.strip()
+    text = transcript.strip().rstrip(".!?")
+    if re.search(r"\b(?:ctrl|control|command|cmd|alt|shift|letter|press|type)[ +]+a$", text, re.IGNORECASE):
+        return False
     return bool(
         re.fullmatch(
             r"(?:please )?(?:select|click|open|type|press|click the|select the)[.!?]*",

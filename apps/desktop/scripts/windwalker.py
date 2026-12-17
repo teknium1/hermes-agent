@@ -521,7 +521,10 @@ FOLLOWUP_HINTS = {
     "Earlier request": "That text was typed for an earlier request. Do only what the latest speech asks; if unclear, end your turn.",
 }
 # Speech that deliberately asks for an earlier edit again.
-_REPEAT = re.compile(r"\b(?:again|repeat\w*|same|once more)\b", re.IGNORECASE)
+_REPEAT = re.compile(
+    r"\b(?:repeat|(?:do|type|write|insert|enter|add) the same(?: text| thing)?|again$|once more$)\b",
+    re.IGNORECASE,
+)
 
 
 def _words(text):
@@ -666,7 +669,7 @@ class Session(DesktopScreen):
 
     def stale_edit(self, steps):
         spoken = _words(self.turn_text)
-        if _REPEAT.search(spoken):
+        if _REPEAT.search(spoken.rstrip(".!?")) and not re.search(r"\b(?:not|never|don[’']t)\b", spoken):
             return False
         return any(
             op.get("action") == "type"

@@ -235,6 +235,16 @@ class CrossTurn(Base):
         self.assertEqual(self.s.requested_steps(call("x", steps)), [])
         self.assertEqual(self.s.batch_refusal, "Earlier request")
 
+    def test_reusing_window_is_not_a_request_to_retype(self):
+        self.finish_turn()
+        self.speak("In the same window make a new folder")
+        self.assertTrue(self.s.stale_edit([self.TYPE]))
+
+    def test_shortcut_and_literal_are_complete(self):
+        for words in ("press control A", "Ctrl+A", "type the letter a", "type A"):
+            self.assertFalse(W.incomplete_instruction(words), words)
+        self.assertTrue(W.incomplete_instruction("Create a."))
+
     def test_deliberate_repetition_still_types(self):
         for words in ("type apples and oranges again", "Do that again", "add Apples and  Oranges here too"):
             with self.subTest(words=words):
