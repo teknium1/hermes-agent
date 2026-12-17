@@ -905,9 +905,10 @@ class NativeScreen(DesktopScreen):
         # plural title. Prefer an explicit spoken switch only on a real tab strip.
         # Only the initial navigation can borrow a title from a compound
         # instruction. A later click must never be redirected to its first tab.
-        if getattr(self, "sent", ()):
+        if any(step.get("action") not in ("label", "clear") for step in getattr(self, "sent", ())):
             return model
-        spoken = re.split(r"(?<=\btab)[.!?]\s+(?=(?:set|fill|type|enter|click|select)\b)",
+        spoken = re.split(r"(?<=\btab)(?:[.!?]\s+|[,;]\s*|\s+(?:and|then)\s+)|"
+                          r"[.!?,;]\s+(?=(?:(?:and|then)\s+)*(?:set|fill|type|enter|click|select|change|put|update|save)\b)",
                           spoken, maxsplit=1)[0]
         # A request to read the destination isn't part of its name. Don't split
         # arbitrary conjunctions: they may be part of a title or a second action.

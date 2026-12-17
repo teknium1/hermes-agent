@@ -544,6 +544,18 @@ class VisualTabClick(unittest.TestCase):
             self.assertIsInstance(result, tabs.SelectedTabWindow)
             self.assertTrue(200 <= s.points()[0][1] < 258)
 
+    def test_spoken_compounds_keep_the_title_after_annotations(self):
+        s = self.seeded(strip_elements("Docs", "Maple Street Budget", "Maple Street Budgets"))
+        for tail in (" tab and set", " tab, set", " tab. Then update", ". Change", " tab. Put", " tab and then save"):
+            with self.subTest(tail=tail):
+                s.turn_text = "Go to Maple Street Budget" + tail + " the project name."
+                s.sent = [{"action": "label"}, {"action": "clear"}]
+                self.assertEqual(s.tab_target(self.click("Maple Street Budgets tab", x=320)),
+                                 ("maple street budget", 0))
+        s = self.seeded(strip_elements("Docs", "Design", "Design and Build"))
+        s.turn_text = "Go to Design and Build tab and set the project name."
+        self.assertEqual(s.tab_target(self.click("Design tab", x=320)), ("design and build", 0))
+
     def test_followup_field_does_not_rescan_or_reuse_first_tab(self):
         s = self.seeded(strip_elements("Docs", "Maple Street Budget"))
         s.turn_text = "Switch to the Maple Street Budget tab. Set the project name."
