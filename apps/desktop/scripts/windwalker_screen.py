@@ -113,6 +113,120 @@ def parse_xprop(out):
     return props
 
 
+EVIDENCE_GRID = (200, 120)  # cells; coordinates reported in the model's 0..1000 space
+
+
+def _components(mask, w, h):
+    """Change cells grouped with 2-cell reach so a typed word forms one region."""
+    seen = bytearray(w * h)
+    out = []
+    for start, hit in enumerate(mask):
+        if not hit or seen[start]:
+            continue
+        seen[start] = 1
+        stack, cells = [start], []
+        while stack:
+            i = stack.pop()
+            cells.append(i)
+            cx, cy = i % w, i // w
+            for ny in range(max(0, cy - 2), min(h, cy + 3)):
+                row = ny * w
+                for nx in range(max(0, cx - 2), min(w, cx + 3)):
+                    j = row + nx
+                    if mask[j] and not seen[j]:
+                        seen[j] = 1
+                        stack.append(j)
+        if len(cells) >= 2:
+            xs = [i % w for i in cells]
+            ys = [i // w for i in cells]
+            out.append((len(cells), min(xs), min(ys), max(xs), max(ys)))
+    return sorted(out, reverse=True)
+
+
+def _moved(old, new, cx, cy, w, h):
+    """Shift of the textured patch under a target, in grid cells, or None."""
+    p, s = 5, 10
+    box = (cx - p, cy - p, cx + p + 1, cy + p + 1)
+    if box[0] < 0 or box[1] < 0 or box[2] > w or box[3] > h:
+        return None
+    patch = old.crop(box)
+    lo, hi = patch.getextrema()
+    if hi - lo < 30:
+        return None
+
+    def err(dx, dy):
+        b = (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)
+        if b[0] < 0 or b[1] < 0 or b[2] > w or b[3] > h:
+            return None
+        hist = ImageChops.difference(patch, new.crop(b)).histogram()
+        return sum(v * n for v, n in enumerate(hist))
+
+    still = err(0, 0) or 0
+    best = min(
+        (e, dx, dy)
+        for dy in range(-s, s + 1)
+        for dx in range(-s, s + 1)
+        if (dx or dy) and (e := err(dx, dy)) is not None
+    )
+    area = (2 * p + 1) ** 2
+    if best[0] < 0.5 * still and best[0] < 12 * area:
+        return best[1], best[2]
+    return None
+
+
+def action_evidence(before, after, steps):
+    """Compact before/after evidence for the batch's own targets.
+
+    Only coarse geometry: no pixels, OCR or step text leave this function.
+    ``targets`` describe each coordinate step; ``input_effect`` says where
+    keys/typing changed the screen relative to the last targeted point.
+    """
+    w, h = EVIDENCE_GRID
+    old = before.convert("L").resize((w, h), Image.Resampling.BOX)
+    new = after.convert("L").resize((w, h), Image.Resampling.BOX)
+    mask = [v > 18 for v in ImageChops.difference(old, new).tobytes()]
+    comps = _components(mask, w, h)
+
+    def scale(cx, cy):
+        return [cx * 1000 // w, cy * 1000 // h]
+
+    regions = [scale(x0, y0) + scale(x1 + 1, y1 + 1) for _, x0, y0, x1, y1 in comps[:3]]
+    targets, point = [], None
+    for op in steps:
+        if op.get("action") in ("label", "clear") or "x" not in op or "y" not in op:
+            continue
+        x, y = int(number(op["x"])), int(number(op["y"]))
+        cx, cy = min(w - 1, x * w // 1000), min(h - 1, y * h // 1000)
+        r = 4
+        near = sum(
+            mask[j * w + i]
+            for j in range(max(0, cy - r), min(h, cy + r + 1))
+            for i in range(max(0, cx - r), min(w, cx + r + 1))
+        )
+        target = {"at": [x, y], "near": "changed" if near >= 2 else "unchanged"}
+        if near >= 2 and (shift := _moved(old, new, cx, cy, w, h)):
+            target["moved"] = [shift[0] * 1000 // w, shift[1] * 1000 // h]
+        targets.append(target)
+        point = (x, y)
+    ev = {"changed_pct": round(100 * sum(mask) / len(mask)), "regions": regions}
+    if targets:
+        ev["targets"] = targets[-4:]
+    if any(op.get("action") in ("type", "key") for op in steps):
+        if not comps:
+            effect = "none"
+        elif point is None:
+            effect = "visible"
+        else:
+            m = 120  # same area: typing lands at the caret, not the click
+            effect = "elsewhere"
+            for r in regions:
+                if r[0] - m <= point[0] <= r[2] + m and r[1] - m <= point[1] <= r[3] + m:
+                    effect = "near_target"
+                    break
+        ev["input_effect"] = effect
+    return ev
+
+
 class DesktopScreen:
     if TYPE_CHECKING:
 
@@ -529,6 +643,16 @@ class DesktopScreen:
         new = after.resize(size, Image.Resampling.BOX).convert("L")
         changed = sum(ImageChops.difference(old, new).histogram()[20:])
         return "large_change" if changed > 800 else "little_change"
+
+    def change_evidence(self, before, steps):
+        """Text-free before/after evidence local to the batch's own targets."""
+        after = self.recent[-1] if self.recent else None
+        if not steps or not isinstance(before, Image.Image) or not isinstance(after, Image.Image):
+            return None
+        try:
+            return action_evidence(before, after, steps)
+        except (ValueError, TypeError, KeyError, OSError):
+            return None
 
     async def observe_after_action(self, epoch: int) -> bool:
         """Wait for the video pump to send an observation captured after input."""

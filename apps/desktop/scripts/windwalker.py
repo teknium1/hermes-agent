@@ -1017,6 +1017,13 @@ class Session(DesktopScreen):
             chain["waiting_frame"] = -1 if observed_frame else self.frame
             change = self.screen_change(*before) if observed_frame else "unavailable"
             screen = {"fresh_frame": observed_frame, "screen": change, "frame": self.frame}
+            evidence = getattr(self, "change_evidence", None)
+            if observed_frame and n and callable(evidence):
+                # Coarse geometry only (no pixels or text): where this batch's
+                # own input changed the screen, so the model can verify it.
+                found = evidence(before[0], steps)
+                if found:
+                    screen["evidence"] = found
             log("observation", **screen, elapsed_ms=round(1000 * (time.monotonic() - started)))
         if n:
             chain["at"] = time.monotonic()
