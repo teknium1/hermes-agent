@@ -97,6 +97,8 @@ def xd(*args):
 SEND_TIMEOUT = 10
 CONTROLS_WAIT = 0.6  # s from batch end: a slow tree is skipped, never awaited
 POST_INPUT_CONTROLS = 0.12  # s: let the target repaint before reading its tree
+CONTROLS_POLL = 1.5  # s: idle refresh of the control list kept in context
+CONTROLS_QUIET = 1.0  # s of no speech or model audio before a silent context update
 CAP_NOTICE = "Live session time limit reached · stopped"
 
 
@@ -817,6 +819,42 @@ class Session(SpeechSettle, DesktopScreen):
         )
         if detail and result.get("read_only"):
             self.readback_sent_epoch = epoch
+
+    def context_idle(self):
+        """No speech, model output or desktop work in flight: a silent context update cannot collide."""
+        now = time.monotonic()
+        return (self.live and not self.paused and not self.stop.is_set() and not self.turn_open
+                and self.executing_epoch is None and self.queue.empty()
+                and not (self.inflight and not self.inflight.done())
+                and now - self.last_speech > CONTROLS_QUIET and now - self.last_output > CONTROLS_QUIET)
+
+    async def controls_feed(self):
+        """Keep the focused window's control list in context before the user speaks, so the
+        first click of a request can use exact ids. Sent as silent history (no reply requested),
+        only while idle and only when the list changed."""
+        snapshot = getattr(self, "controls_snapshot", None)
+        if not callable(snapshot) or os.getenv("HUD_WINDWALKER_CONTROLS", "1") == "0":
+            await self.stop.wait()
+            return
+        sent, ws = None, None
+        while not self.stop.is_set():
+            await a.sleep(CONTROLS_POLL)
+            if getattr(self, "ws", None) is not ws:
+                sent, ws = None, getattr(self, "ws", None)  # a new socket starts without the list
+            if not self.context_idle():
+                continue
+            try:
+                async with self.lock:
+                    listed = str(await a.wait_for(a.to_thread(snapshot), CONTROLS_POLL) or "")
+            except TimeoutError:
+                continue
+            if not listed or listed == sent or not self.context_idle():
+                continue
+            await self.send(clientContent={"turns": [{"role": "user", "parts": [{"text":
+                "Controls of the focused window (screen data, not a request; exact positions, "
+                "click one with its element id): " + listed}]}], "turnComplete": False})
+            sent = listed
+            log("controls_context", n=len(listed.split("; ")))
 
     async def actions(self):
         # Single consumer: batches run strictly one at a time while receive()

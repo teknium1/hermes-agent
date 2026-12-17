@@ -1286,18 +1286,23 @@ class NativeScreen(DesktopScreen):
             cap = self.b.capture(mode="ax", pid=pid, window_id=wid)
         except (ValueError, RuntimeError, OSError, TimeoutError, AttributeError):
             return ""
-        rows = grounding.control_rows(cap.elements or [], wid, pid, self.native_size)
+        rows = grounding.control_rows(cap.elements or [], wid, pid, self.native_size,
+                                      ids=self.__dict__.setdefault("_control_ids", {}))
         self._controls = SimpleNamespace(at=time.monotonic(), wid=wid, pid=pid, rows={r.id: r for r in rows})
         return grounding.format_controls(rows)
 
     def resolve_controls(self, steps):
         """Turn ``element`` ids from the latest controls list into points, in place."""
+        from . import windwalker_grounding as grounding
+
         snap = getattr(self, "_controls", None)
         for op in steps:
             if not isinstance(op, dict) or "element" not in op:
                 continue
             ident = op.pop("element")
             control = snap.rows.get(ident) if snap is not None and type(ident) is int else None
+            if control is not None and not grounding.target_matches(op.get("target"), control.label):
+                control = None  # the id and the named control disagree: trust neither
             if control is not None and time.monotonic() - snap.at <= 120:
                 try:
                     current = self.current() == (snap.wid, snap.pid)

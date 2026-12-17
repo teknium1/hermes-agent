@@ -93,3 +93,53 @@ def test_media_resolution_is_requested_and_a_refusal_falls_back(monkeypatch):
 def test_schema_offers_element_ids():
     step = worker.session_spec()["tools"][0]["parameters"]["properties"]["steps"]["items"]["properties"]
     assert step["element"]["type"] == "INTEGER"
+
+def test_ids_stay_stable_across_reads_and_must_agree_with_the_target():
+    ids = {}
+    first = {r.label: r.id for r in g.control_rows(TREE, 7, 70, SIZE, ids=ids)}
+    again = {r.label: r.id for r in g.control_rows([el("Button", "New", (2000, 1500, 80, 40)), *TREE], 7, 70, SIZE, ids=ids)}
+    assert {k: again[k] for k in first} == first and again["New"] not in first.values()
+    s = seat()
+    s.controls_snapshot()
+    submit = next(r.id for r in s._controls.rows.values() if r.label == "Submit")
+    with pytest.raises(ValueError, match="Target changed"):
+        s.resolve_controls([{"action": "click", "element": submit, "target": "Cancel button"}])
+
+
+def test_control_list_is_kept_in_context_only_while_idle(monkeypatch):
+    import asyncio
+    import time
+
+    from tests.desktop.test_windwalker_live import Bench
+    from tests.waiting import async_wait_until
+
+    monkeypatch.setattr(worker, "CONTROLS_POLL", 0.01)
+    monkeypatch.setattr(worker, "CONTROLS_QUIET", 0.0)
+
+    async def run():
+        s = Bench()
+        s.lock, s.live, s.ws, sent = asyncio.Lock(), True, object(), []
+        s.controls_snapshot = lambda: '1 button "Save Draft" @281,520'
+
+        async def send(**obj):
+            sent.append(obj)
+        s.send = send
+        checks = []
+        idle = s.context_idle
+        s.context_idle = lambda: checks.append(1) or idle()
+        s.turn_open = True  # the user is mid-request: nothing may be injected
+        task = asyncio.create_task(s.controls_feed())
+        await async_wait_until(lambda: len(checks) >= 3, timeout=2)
+        assert sent == []
+        s.turn_open = False
+        s.last_output = s.duplex.last_speech = time.monotonic() - 5
+        await async_wait_until(lambda: sent, timeout=2)
+        seen = len(checks)
+        await async_wait_until(lambda: len(checks) >= seen + 3, timeout=2)
+        s.stop.set()
+        await asyncio.wait_for(task, 1)
+        assert len(sent) == 1  # unchanged lists are not resent
+        update = sent[0]["clientContent"]
+        assert update["turnComplete"] is False and "Save Draft" in update["turns"][0]["parts"][0]["text"]
+
+    asyncio.run(run())

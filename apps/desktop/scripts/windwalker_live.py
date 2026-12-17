@@ -138,6 +138,9 @@ async def pump(session, window, deadline, log):
     tasks = [
         a.create_task(fn()) for fn in (session.video, session.audio, session.actions)
     ]
+    feed = getattr(session, "controls_feed", None)
+    if callable(feed):
+        tasks.append(a.create_task(feed()))
     tasks.append(receiver)
     rotate = a.create_task(until_rotation(session, window, deadline))
     try:

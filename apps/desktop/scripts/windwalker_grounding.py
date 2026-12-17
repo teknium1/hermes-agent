@@ -56,8 +56,11 @@ def bare_target(target):
     return " ".join(ROLE_WORDS.sub(" ", norm(target)).split())
 
 
-def control_rows(elements, wid, pid, size, limit=CONTROLS_LIMIT):
-    """Labelled interactive controls of one window, visible in the shared frame, top to bottom."""
+def control_rows(elements, wid, pid, size, limit=CONTROLS_LIMIT, ids=None):
+    """Labelled interactive controls of one window, visible in the shared frame, top to bottom.
+
+    *ids* (a dict kept across reads) gives the same control the same id in every list, so an
+    id from an older list never names a different control."""
     if not size or not size[0] or not size[1]:
         return []
     W, H = size
@@ -80,7 +83,21 @@ def control_rows(elements, wid, pid, size, limit=CONTROLS_LIMIT):
         rows.append((cy, cx, SHORT_ROLES.get(role, role), label[:LABEL_CHARS], (x, y, w, h),
                      (round(cx * 1000 / W), round(cy * 1000 / H))))
     rows.sort(key=lambda r: (r[0] // max(1, H // 100), r[1]))
-    return [Control(i + 1, r[2], r[3], r[4], r[5]) for i, r in enumerate(rows[:limit])]
+    out = []
+    for i, r in enumerate(rows[:limit]):
+        if ids is None:
+            ident = i + 1
+        else:
+            key = (wid, r[2], r[3], r[1] // 40, r[0] // 40)
+            ident = ids.setdefault(key, len(ids) + 1)
+        out.append(Control(ident, r[2], r[3], r[4], r[5]))
+    return out
+
+
+def target_matches(target, label):
+    """A click's own target text, when given, must name the listed control."""
+    want, have = bare_target(target), bare_target(label) or norm(label)
+    return not want or want in have or have in want
 
 
 def format_controls(rows):
@@ -108,16 +125,20 @@ def same_control(control, elements, size):
     return best[1]
 
 
-def named_control(target, elements, x, y, size, reach=0.16):
+def named_control(target, elements, x, y, size, reach=0.5):
     """The one control whose label is exactly the model's target, near its point; else None."""
     want = bare_target(target)
     if len(want) < 2 or not size:
         return None
-    named = []
+    named, other = [], False
     for e in elements or ():
         role = str(getattr(e, "role", "")).casefold()
-        if role not in CONTROL_ROLES:
-            continue
+        if role not in CONTROL_ROLES or SHORT_ROLES.get(role) == "tab":
+            continue  # tabs are resolved by the tab-strip rules
+        ex, ey, ew, eh = e.bounds
+        if ew > 0 and eh > 0 and ex <= x < ex + ew and ey <= y < ey + eh and not (
+                norm(getattr(e, "label", "")) in (want,) or bare_target(getattr(e, "label", "")) == want):
+            other = True
         label = norm(getattr(e, "label", ""))
         if label != want and bare_target(label) != want:
             continue
@@ -127,6 +148,8 @@ def named_control(target, elements, x, y, size, reach=0.16):
         gap = max(ex - x, x - ex - ew, ey - y, y - ey - eh, 0)
         named.append((gap, e))
     inside = [e for gap, e in named if gap == 0]
+    if other and not inside:
+        return None  # the point is on a different control: never move it onto another
     if len(inside) == 1:
         return inside[0]
     if inside:
