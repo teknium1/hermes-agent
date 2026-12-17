@@ -542,7 +542,7 @@ def _words(text):
 
 def _tokens(text):
     """Space-delimited word sequence, so containment respects word edges."""
-    return " " + " ".join(re.findall(r"\w+", text)) + " "
+    return " " + (" ".join(re.findall(r"\w+", text)) or text) + " "
 
 
 class Session(DesktopScreen):
@@ -698,10 +698,11 @@ class Session(DesktopScreen):
         # Speech names text word for word: punctuation is not spoken, and a
         # longer word that contains the earlier text does not ask for it.
         heard = _tokens(spoken)
+        previous = {_tokens(value) for value in self.prior_typed}
         return any(
             op.get("action") == "type"
-            and (text := _words(op.get("text", ""))) in self.prior_typed
-            and _tokens(text) not in heard
+            and (text := _tokens(_words(op.get("text", "")))) in previous
+            and text not in heard
             for op in steps
         )
 

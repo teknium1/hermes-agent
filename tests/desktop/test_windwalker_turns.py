@@ -251,7 +251,8 @@ class CrossTurn(Base):
     def test_shortcut_and_literal_are_complete(self):
         for words in ("press control A", "Ctrl+A", "type the letter a", "type A"):
             self.assertFalse(W.incomplete_instruction(words), words)
-        self.assertTrue(W.incomplete_instruction("Create a."))
+        for fragment in ("Create a.", "Create an", "Open an", "Move notes to", "Rename archive to"):
+            self.assertTrue(W.incomplete_instruction(fragment), fragment)
 
     def test_deliberate_repetition_still_types(self):
         for words in ("type apples and oranges again", "Do that again", "add Apples and  Oranges here too"):
@@ -272,6 +273,7 @@ class CrossTurn(Base):
         self.s.new_turn()
         self.speak("concatenate the two files and save")
         self.assertTrue(self.s.stale_edit([{"action": "type", "text": "cat"}]))
+        self.assertTrue(self.s.stale_edit([{"action": "type", "text": "hello world"}]))
 
     def test_remember_turn_edits_only_carries_typed_text_forward(self):
         self.s.sent = [{"action": "key", "key": "end"}, {"action": "type", "text": "  Apples\tand oranges "}]

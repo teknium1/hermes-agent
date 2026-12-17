@@ -129,7 +129,10 @@ _DANGLING = re.compile(
 # A preposition is also a whole word elsewhere (German "an", Polish "to") and
 # English strands it after a relative clause ("the file I was working with").
 _PREPOSITIONS = frozenset({"an", "to", "into", "onto", "of", "for", "with", "from"})
-_ENGLISH = frozenset({"a", "the", "it", "this", "that", "and", "my", "your", "me", "please", "in", "on"})
+_ENGLISH = frozenset({
+    "a", "the", "it", "this", "that", "and", "my", "your", "me", "please", "in", "on",
+    "open", "create", "move", "rename", "switch", "add", "copy", "save", "search", "look", "send",
+})
 _RELATIVE_CLAUSE = re.compile(r"\w (?<!can )(?<!could )(?<!would )(?<!will )(?<!please )(?:i|we|you|they)\b", re.IGNORECASE)
 
 
