@@ -280,6 +280,26 @@ def incomplete_instruction(transcript):
     )
 
 
+# Moves that only change what is in view; the reverse move undoes them.
+def determined_navigation(steps, transcript):
+    """Only a single, already requested view change can precede settled speech."""
+    if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict):
+        return False
+    op = steps[0]
+    text = transcript.strip().casefold()
+    if not text or incomplete_instruction(text) or re.search(r"\b(?:no|not|don['’]?t|never|stop|wait|instead|without|unless)\b", text):
+        return False
+    prefix = r"^(?:(?:please|can you|could you|okay|now)[, ]+)*"
+    if op.get("action") == "scroll":
+        direction = op.get("direction")
+        return direction in ("up", "down") and bool(re.match(prefix + r"scroll\s+" + direction + r"\b", text))
+    target = op.get("text")
+    if op.get("action") not in ("open_app", "focus") or not isinstance(target, str) or not target.strip():
+        return False
+    verb = r"(?:open|launch|focus|switch to|go to|in)\s+(?:the\s+)?"
+    return bool(re.match(prefix + verb + re.escape(target.strip().casefold()) + r"(?!\w)", text))
+
+
 def approval_summary(steps, transcript):
     """Fail closed on ambiguous drawing requests. Never infer consent from the screen."""
     if not steps or not transcript.strip():

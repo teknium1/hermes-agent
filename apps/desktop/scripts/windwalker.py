@@ -21,6 +21,7 @@ from .windwalker_checkpoint import Checkpoint
 from .windwalker_feedback import (
     NO_EFFECT_NOTE, PRE_DISPATCH_REASONS, REFUSAL_HINTS, batch_outcome, failure_status, refusal, refusal_reason,
 )
+from .windwalker_speech import SPEECH_CONTINUED, SPEECH_HOLD_CAP, SPEECH_QUIET, SpeechSettle
 from .windwalker_intent import (
     _DICTATION, _STOP_WORDS, _VOICE_STOP, readback_only,
     HISTORY_LIMIT, _REPEAT, _literal, _mentioned, _words, action_identity, direct_mode, incomplete_instruction,
@@ -478,17 +479,6 @@ END_SESSION = "end_session"
 # model cannot loop: extra batches per spoken turn, total steps per turn, and
 # the longest pause between a delivered batch and its follow-up.
 FIRST_INPUT_WINDOW = 8.0
-# Speech-complete gate for the first batch of a turn. Live ends server turns
-# at 0.2-0.44 s pauses inside one sentence, so a plan can arrive while the user
-# is still talking. Offline replay of e2e3 traces: intra-sentence silences of
-# up to 288 ms; finished sentences reached the call with >= 0.78 s of silence
-# (or 0.15 s, then none) and 0 voiced frames after it; premature calls were
-# followed by 1.4-3.6 s of voiced frames. Hold until SPEECH_QUIET of local
-# silence (cap SPEECH_HOLD_CAP); more than SPEECH_CONTINUED voiced frames after
-# the call arrived means the plan predates the request.
-SPEECH_QUIET = 0.6
-SPEECH_HOLD_CAP = 6.0
-SPEECH_CONTINUED = 10  # 32 ms frames: ~0.32 s, above a trailing syllable
 # After a silent awaiting-speech receipt, settled microphone silence this long
 # with no new transcript means the rest of the request was lost: ask once.
 REST_ASK = 3.0
@@ -505,7 +495,7 @@ FOLLOWUP_HINTS = {
 }
 
 
-class Session(DesktopScreen):
+class Session(SpeechSettle, DesktopScreen):
     # Bound by live_transport.stream before starting this socket's tasks.
     ws: websockets.ClientConnection
 
@@ -1192,47 +1182,8 @@ class Session(DesktopScreen):
             "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
         }
 
-    async def speech_settled(self, call, epoch):
-        """Hold a first batch until the user's microphone is quiet.
-
-        None: act now (validated afterwards against the latest transcript).
-        A finished sentence costs one comparison. A plan the user kept talking
-        past is refused silently without consuming the turn, so the complete
-        request can still act; nothing queued from that plan may run either.
-        """
-        if self.used:
-            return None
-        if self.waiting_for_rest():
-            # We asked for the rest; nothing new was heard. Never act on the part.
-            log("rest_still_missing")
-            return {"delivered": 0, "awaiting_speech": True,
-                    "error": "Waiting for the rest of the request. Nothing was done.",
-                    "hint": "Do not guess the rest or repeat this call."}
-        duplex = self.duplex
-        voiced = call.get("_voiced", duplex.voiced)
-        quiet = lambda: time.monotonic() - duplex.last_speech >= SPEECH_QUIET
-        if quiet() and duplex.voiced - voiced < SPEECH_CONTINUED:
-            return None
-        start = time.monotonic()
-        while not quiet() and time.monotonic() - start < SPEECH_HOLD_CAP:
-            await a.sleep(0.04)
-            if self.paused or self.stop.is_set():
-                return {"delivered": 0, "error": "Paused. Do not retry."}
-            if self.epoch != epoch:
-                log("stale_call")
-                return {"delivered": 0, "error": "Turn changed before this call ran; nothing was done. Do not retry.",
-                        "hint": "Wait for the user's next instruction."}
-        continued = duplex.voiced - voiced
-        log("speech_hold", held_ms=round(1000 * (time.monotonic() - start)), continued=continued, settled=quiet())
-        if continued < SPEECH_CONTINUED and quiet():
-            return None
-        log("plan_before_speech_end")
-        return {
-            "delivered": 0,
-            "awaiting_speech": True,
-            "error": "The user was still speaking when this was planned. Nothing was done.",
-            "hint": "Plan again from the user's complete request. Do not repeat this call.",
-        }
+    def speech_log(self, kind, **kw):
+        log(kind, **kw)
 
     def readback_only(self):
         return readback_only(self.turn_text)
@@ -1304,6 +1255,7 @@ class Session(DesktopScreen):
             self.used = True
             if chain is None:
                 chain = self.chain = {"epoch": epoch, "batches": 0, "fps": [], "at": 0.0}
+            self.mark_unsettled(call, chain)
             chain["batches"] += 1
             annotations = self.validate_batch(steps)
             if conflicting_history(steps):
@@ -1365,7 +1317,7 @@ class Session(DesktopScreen):
                     self.sent.append(action_identity(requested))
                     emit("action", op.get("key") or op.get("text") or op["action"])
                     await a.sleep(0.12)
-            return await self.batch_result(epoch, annotations, chain, n, delivered_steps, before)
+            return self.speaking_result(call, await self.batch_result(epoch, annotations, chain, n, delivered_steps, before))
         except (
             ValueError,
             AssertionError,
@@ -1475,7 +1427,8 @@ class Session(DesktopScreen):
                 await self.respond(call, {"error": "Paused. Do not retry."})
             else:
                 queued.add(call["id"])
-                self.queue.put_nowait({**call, "_epoch": self.epoch, "_voiced": self.duplex.voiced})
+                self.queue.put_nowait({**call, "_epoch": self.epoch, "_voiced": self.duplex.voiced,
+                                       "_chunk": self.last_chunk})
                 self.cancel_speculative_speech()
 
     def spoken_stop(self):
