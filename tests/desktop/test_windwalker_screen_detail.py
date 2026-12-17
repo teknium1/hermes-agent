@@ -95,6 +95,17 @@ class NativeDetail(unittest.TestCase):
         self.assertIsNone(s.private_frame())
         self.assertIsNone(s._frame_native)
 
+    def test_tab_readback_uses_destination_not_tab_strip_or_previous_page(self):
+        s = big_fake((3200, 2000))
+        asyncio.run(one_frame(s))
+        result = {"frame": s.frame, "fresh_frame": True, "outcome": "tab_selected",
+                  "verified": True, "steps": ["click"], "delivered": 1}
+        parts, meta = s.read_detail(result)
+        self.assertEqual(parts[0]["inlineData"]["data"], s._shared_jpeg[2])
+        self.assertEqual(meta["boxes"], [[0, 0, 1000, 1000]])
+        s.epoch += 1
+        self.assertIsNone(s.read_detail(result))
+
     def test_hidpi_detail_tiles_keep_text_the_thumbnail_lost(self):
         s = big_fake((3200, 2000))
         stripes(s.screen, (0, 0, 3200, 2000))

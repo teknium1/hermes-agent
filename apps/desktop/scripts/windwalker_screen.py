@@ -914,6 +914,16 @@ class DesktopScreen:
         meta = shared[3] if len(shared) > 3 and isinstance(shared[3], dict) else {}
         if meta.get("protected"):
             return None
+        spent = getattr(self, "_detail_spent", (None, 0))
+        used = spent[1] if spent[0] == self.epoch else 0
+        if result.get("outcome") == "tab_selected" and result.get("verified") and used < DETAIL_PER_TURN:
+            # Video can lag the function response. Bind the destination pixels to
+            # the receipt, not just a crop around the tab label the user clicked.
+            self._detail_spent = (self.epoch, used + 1)
+            return [{"inlineData": {"mimeType": "image/jpeg", "data": shared[2]}}], {
+                "images": 1, "of_tiles": 1, "boxes": [[0, 0, 1000, 1000]],
+                "note": "This is the new tab. For a requested readback, answer from this image only, "
+                        "never earlier frames. If unreadable, say so. Do not send keys to read a page."}
         steps = result.get("steps") or ()
         observe = not steps and not result.get("delivered")
         evidence = result.get("evidence") or {}
@@ -928,8 +938,6 @@ class DesktopScreen:
             aim = hits[-1] if hits and isinstance(hits[-1], list) and len(hits[-1]) == 2 else None
             if aim is None:
                 return None
-        spent = getattr(self, "_detail_spent", (None, 0))
-        used = spent[1] if spent[0] == self.epoch else 0
         limit = min(1 if aim else DETAIL_PER_REPLY, DETAIL_PER_TURN - used)
         if limit <= 0:
             return None
