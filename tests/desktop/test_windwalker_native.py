@@ -173,16 +173,16 @@ class Native(unittest.TestCase):
         self.assertFalse(SENSITIVE.search(title))
         for prompt in ("sudo apt update", "sudoedit", "gksudo", "sudo.exe"):
             self.assertTrue(SENSITIVE.search(prompt))
-            self.assertIsNone(Fake([win(10, 100, prompt, z=5)]).private_frame())
+            self.assertIsNotNone(Fake([win(10, 100, prompt, z=5)]).private_frame())
 
-    def test_sensitive_window_holds_frame(self):
+    def test_background_windows_do_not_hold_frame(self):
         for title, app in [
             ("Unlock Keychain", "SecurityAgent"),
             ("User Account Control", "consent.exe"),
             ("Enter password", "Safari"),
         ]:
             s = Fake(self.apps + [win(40, 400, title, app=app, z=1)])
-            self.assertIsNone(s.private_frame())
+            self.assertIsNotNone(s.private_frame())
         hidden = Fake(self.apps + [win(40, 400, "Enter password", z=1, off=True)])
         self.assertIsNotNone(hidden.private_frame())
 
@@ -463,22 +463,17 @@ class Native(unittest.TestCase):
         self.assertIn(("type", "ok2"), s.calls)
         self.assertNotIn(("type", "rm"), s.calls)
 
-    def test_hold_names_app_not_title(self):
-        s = Fake(self.apps + [win(40, 400, "bank pin 1234 - password", app="1Password", z=1)])
-        self.assertIsNone(s.private_frame())
-        self.assertEqual(s.hold_name(), "1Password")
-
-    def test_stale_epoch_and_sensitive_block_input(self):
+    def test_stale_epoch_stops_input_but_background_windows_do_not(self):
         s = Fake(self.apps)
         s.epoch = 1
         with self.assertRaisesRegex(ValueError, "Stopped"):
             s.act({"action": "type", "text": "x"}, 0)
         s = Fake(self.apps + [win(40, 400, "Enter password", z=1)])
-        with self.assertRaisesRegex(ValueError, "Sensitive"):
-            s.act({"action": "type", "text": "x"}, 0)
+        s.act({"action": "type", "text": "x"}, 0)
+        self.assertIn(("type", "x"), s.calls)
 
-    def test_video_shares_then_holds(self):
-        s = Fake(self.apps)
+    def test_video_shares_with_terminal_open(self):
+        s = Fake(self.apps + [win(40, 400, "Terminal", app="WindowsTerminal.exe", z=1)])
         sent = []
 
         async def send(**obj):

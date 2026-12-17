@@ -115,12 +115,11 @@ class NativeDetail(unittest.TestCase):
         s.native_size = None
         s.screen_size = lambda: image.size
         s.current = lambda: (42, 1)
-        s.sensitive_visible = mock.Mock(side_effect=[False, False, False, True])
         self.assertIsNotNone(s.private_frame())
         self.assertEqual(s.last.size, (1600, 900))
         self.assertEqual(contrast(s._frame_native.crop((20, 0, 500, 60))), 255)
-        self.assertIsNone(s.private_frame())
-        self.assertIsNone(s._frame_native)
+        self.assertIsNotNone(s.private_frame())
+        self.assertIsNotNone(s._frame_native)
 
     def test_tab_readback_uses_destination_not_tab_strip_or_previous_page(self):
         s = big_fake((3200, 2000))
@@ -205,7 +204,7 @@ class NativeDetail(unittest.TestCase):
             self.assertLessEqual(t.size, (768, 480))  # same per-image cost as before
             self.assertGreater(contrast(t.crop((100, 100, 300, 300))), 150)
 
-    def test_native_detail_is_privacy_masked_like_the_frame(self):
+    def test_native_detail_includes_terminal_like_the_frame(self):
         term = row(0x20, 200, 0, 0, 1600, 1000, "xterm.XTerm", "bash")
         win = row(0x10, 100, 1600, 0, 1600, 2000, "gedit.Gedit", "Notes.txt - gedit")
         s = big_fake((3200, 2000), rows=[term, win])
@@ -213,8 +212,7 @@ class NativeDetail(unittest.TestCase):
         asyncio.run(one_frame(s))
         native = s._shared_jpeg[4]
         self.assertEqual(native.size, (3200, 2000))
-        # Terminal area is blacked out in native pixels too.
-        self.assertLess(contrast(native.crop((100, 100, 1500, 900))), 10)
+        self.assertGreater(contrast(native.crop((100, 100, 1500, 900))), 150)
         self.assertGreater(contrast(native.crop((2000, 1200, 3000, 1900))), 150)
 
     def test_small_display_keeps_magnified_frame_crops(self):

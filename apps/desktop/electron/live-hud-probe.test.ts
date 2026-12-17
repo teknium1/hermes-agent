@@ -104,9 +104,9 @@ test('consent states the per-minute billing, renewal cap and paused billing', ()
   assert.match(detail, /Pause keeps billing but does not auto-renew while paused/)
 })
 
-test('minimizing Windows Terminal is a separate standard mode choice', () => {
-  assert.match(consentDetail(false, undefined, 'win32'), /Windows Terminal.*restore.*sharing ends/)
-  assert.doesNotMatch(consentDetail(false, undefined, 'linux'), /Windows Terminal/)
+test('sharing never requires minimizing terminal windows', () => {
+  assert.match(consentDetail(false, undefined, 'win32'), /Sharing does not pause automatically/)
+  assert.doesNotMatch(consentDetail(false, undefined, 'win32'), /Minimize Terminal/)
   assert.equal(consentGrantsDirect({ response: 2, checkboxChecked: true }), false)
 })
 
@@ -830,7 +830,7 @@ test('consent offers an unchecked Direct control checkbox with a full disclosure
   assert.match(options.detail, /skips individual action approvals/)
   assert.match(options.detail, /including this and other Hermes windows/)
   assert.match(options.detail, /shared/)
-  assert.match(options.detail, /Credential and password prompts stay protected/)
+  assert.match(options.detail, /Credential prompts still restrict input/)
   assert.match(options.detail, /Stop is always available/)
   assert.match(options.detail, /this session only/)
   assert.match(options.detail, /Stop at any time with Ctrl\+Alt\+Esc/)

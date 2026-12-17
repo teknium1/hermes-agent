@@ -15,8 +15,7 @@ Deliberate limits (reported by ``preflight`` as gaps):
 - TryCUA ``list_windows`` carries no window rectangles, so coordinates cannot be hit-tested against
   windows. Clicks are resolved to exactly one accessibility element of the focused window; a click
   that hits zero or several unrelated elements is refused instead of guessed.
-- Sensitive windows (credential / security prompts, password managers) cannot be redacted without
-  rectangles, so sharing pauses while one is on screen.
+- Full-screen sharing follows the display, not the list of open applications.
 - The HUD and its labels float above every app, so z-order alone never says which window has keyboard
   focus. The OS foreground app (``lsappinfo`` / ``GetForegroundWindow``) decides; a focused Hermes window is
   an ordinary target. Never guess focus from a floating overlay.
@@ -45,7 +44,7 @@ PROTECTED = re.compile(
     r"windows security|system settings|system preferences",
     re.IGNORECASE,
 )
-# Frames are not shared while one of these is visible anywhere on screen.
+# Input checks apply to the target only.
 SENSITIVE = re.compile(
     r"password|passwort|keychain|1password|bitwarden|lastpass|dashlane|keepass|securityagent|"
     r"coreautha|credentialuibroker|consent\.exe|logonui|user account control|windows security|"
@@ -139,10 +138,6 @@ def focused_app(platform: Optional[str] = None) -> Optional[dict[str, int]]:
         return None
 
 
-def is_sensitive(w: dict[str, Any]) -> bool:
-    return not w.get("off_screen") and bool(SENSITIVE.search(_text(w)))
-
-
 def _size_from(out: dict[str, Any]) -> Optional[tuple[int, int]]:
     for src in (out.get("structuredContent"), out.get("data"), out):
         if isinstance(src, dict):
@@ -197,12 +192,12 @@ def preflight(
         "foreground_key": fg("press_key") or fg("hotkey") or fg("key"),
         "foreground_scroll": fg("scroll"),
         "screen_size": has("get_screen_size"),
-        "privacy_redaction": False,  # pauses instead
+        "privacy_redaction": False,
     }
     gaps = [
         "No window rectangles from TryCUA: clicks resolve to one accessibility element in the focused window; "
         "raw coordinate clicks and clicks into unfocused windows are refused.",
-        "Sensitive windows cannot be redacted; desktop sharing pauses while one is visible.",
+        "All visible pixels on the shared display are included.",
         "Element bounds are assumed to be in get_screen_size coordinates; needs per-OS host QA (HiDPI, multi-monitor).",
         "Only the primary display is captured.",
     ]
@@ -366,24 +361,6 @@ def _fast_size() -> Optional[tuple[int, int]]:
     return primary_size()
 
 
-def _window_snapshot():
-    """``(primary_size, rows)`` with physical window extents (Windows), else None.
-
-    Rows are every visible, non-minimized top-level window with ``bounds``/``framed``/
-    ``root_owner`` from ``desktop_windows(geometry=True)``. Raises OSError on a partial walk."""
-    if sys.platform != "win32":
-        return None
-    from .windwalker_win32 import desktop_windows, primary_size
-
-    return primary_size(), desktop_windows(geometry=True)
-
-
-def _outside(bounds, primary) -> bool:
-    """True when ``(l, t, r, b)`` shares no pixel with the primary display ``(0, 0, w, h)``."""
-    left, top, right, bottom = bounds
-    return right <= 0 or bottom <= 0 or left >= primary[0] or top >= primary[1]
-
-
 class NativeScreen(DesktopScreen):
     """macOS/Windows (and opted-in native Wayland) overrides of DesktopScreen's X11 primitives."""
 
@@ -412,16 +389,6 @@ class NativeScreen(DesktopScreen):
             or (not direct_mode() and (not str(w.get("title", "")).strip() or PROTECTED.search(_text(w))))
             or SENSITIVE.search(_text(w))
         )
-
-    def sensitive(self, w: dict[str, Any]) -> bool:
-        return bool(SENSITIVE.search(_text(w)) or (not direct_mode() and PROTECTED.search(_text(w))))
-
-    def sensitive_name(self) -> str:
-        """App name (never the title, which can carry secrets) of the first window holding sharing."""
-        for w in self.visible():
-            if self.sensitive(w):
-                return str(w.get("app_name") or "").strip()[:40] or "A sensitive window"
-        return ""
 
     def target(self, x, y):
         raise ValueError(
@@ -596,82 +563,17 @@ class NativeScreen(DesktopScreen):
         if self.display_size() != self.native_size:
             raise ValueError("Display changed")
 
-    def off_primary_snapshot(self):
-        """Proof that every sensitive window lies wholly outside the primary display, or None.
-
-        Only meaningful for a GDI primary-display frame: the driver's whole-screen capture is
-        not known to stop at the primary display, so it never earns this exemption. Returns a
-        comparable value (primary size plus every visible HWND, its pid, its physical extent
-        and whether it holds sharing); the caller takes one before and one after the capture
-        and shares the frame only when both are equal. Sensitivity spreads to every visible
-        window of a sensitive process and to windows a sensitive window owns, so a popup,
-        tooltip or dialog of a password manager on the primary display still holds sharing.
-        Opacity is never consulted: a covered, transparent or layered window counts by extent.
-        """
-        if getattr(self, "_fast_off", False) or os.environ.get("HUD_WINDWALKER_GDI_CAPTURE") == "0":
-            return None
-        try:
-            snap = _window_snapshot()
-            listed = self.visible()
-        except (OSError, ValueError):
-            return None
-        if snap is None:
-            return None
-        primary, rows = snap
-        primary = tuple(int(v) for v in primary)
-        if len(primary) != 2 or min(primary) <= 0 or not rows:
-            return None
-        by_id = {int(r["window_id"]): r for r in rows}
-        if len(by_id) != len(rows):
-            return None
-        held = {wid for wid, r in by_id.items() if self.sensitive(r)}
-        for w in listed:  # the window list the hold decision uses (driver or Win32)
-            if not self.sensitive(w):
-                continue
-            try:
-                wid, pid = int(w["window_id"]), int(w["pid"])
-            except (KeyError, TypeError, ValueError):
-                return None  # unlocatable sensitive window: never exempt
-            row = by_id.get(wid)
-            if row is None or int(row["pid"]) != pid:
-                return None
-            held.add(wid)
-        pids = {int(by_id[wid]["pid"]) for wid in held}
-        held |= {wid for wid, r in by_id.items() if int(r["pid"]) in pids or int(r["root_owner"]) in held}
-        entries = []
-        for wid, r in sorted(by_id.items()):
-            bounds = tuple(int(v) for v in r["bounds"])
-            if wid in held and (not r.get("framed") or not _outside(bounds, primary)):
-                return None
-            entries.append((wid, int(r["pid"]), bounds, wid in held))
-        return primary, tuple(entries)
-
     def target_frame(self):
-        # The local pre-click comparison consumes pixels, never the wire payload.
         return self.private_frame(encode=False)
 
     def private_frame(self, *, encode=True):
         self._frame_native = self.native_last = None
-        fast = exempt = None
-        if self.sensitive_visible():
-            # Share only a GDI primary-display frame, and only while every sensitive window
-            # is provably off the primary display before and after the pixels are read.
-            exempt = self.off_primary_snapshot()
-            if exempt is None:
-                return None
-            fast = self.fast_pixels()
-            if fast is None or fast[0].size != exempt[0]:
-                return None  # the driver fallback never carries the exemption
-            if self.off_primary_snapshot() != exempt:
-                return None  # anything moved, appeared or changed owner while pixels were read
-        data = self.grab(fast, encode=encode)
+        data = self.grab(encode=encode)
         native, self.native_last = self.native_last, None
         try:
             active: Optional[str] = str(self.current()[0])
         except ValueError:
             active = None  # protected/unknown focus: the frame is safe to share, input stays refused
-        if exempt is None and self.sensitive_visible():
-            return None
         if sys.platform == "win32" and active is not None:
             # Remember where the active window was in this frame; a click from it refuses if it moved.
             # Stored on the frame object itself: a dict keyed by id() hands a freed frame's
@@ -805,8 +707,7 @@ class NativeScreen(DesktopScreen):
         return WindowTitles(self.tab_window_title)
 
     def tab_windows(self, rows):
-        return [r for r in rows if r.get("can_focus", True) and r.get("title") and not self.blocked(r)
-                and not self.sensitive(r)]
+        return [r for r in rows if r.get("can_focus", True) and r.get("title") and not self.blocked(r)]
 
     def select_tab(self, title, epoch, ordinal=0, scope="auto", rows=None):
         """Parent API: select the one tab named ``title`` among visible app windows and verify it.
@@ -1468,4 +1369,3 @@ class SomTabReader:
         if not getattr(r, "ok", False):
             raise ValueError("Input unavailable")
         return True
-

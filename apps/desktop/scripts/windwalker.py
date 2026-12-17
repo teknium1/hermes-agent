@@ -1783,12 +1783,7 @@ class Session(SpeechSettle, DesktopScreen):
             fail(capture_failure())
             return False
         if shot is None:
-            name = await a.to_thread(self.hold_name)
-            fail(
-                f"Hide or minimize {name} before sharing your desktop."
-                if name
-                else "Hide sensitive windows before sharing your desktop."
-            )
+            fail(capture_failure())
             return False
         try:
             data, image, _ = shot
@@ -1964,10 +1959,7 @@ def run(start_driver):
         if logfile:
             logfile.close()
         return 1
-    from .windwalker_win32 import minimize_background_terminals
-    restore = None
     try:
-        restore = minimize_background_terminals()
         a.run(session.run())
         return 0
     except (
@@ -1993,8 +1985,6 @@ def run(start_driver):
         try:
             session.b.stop()
         finally:
-            if restore:
-                restore()
             trace.close()
             if logfile:
                 logfile.close()

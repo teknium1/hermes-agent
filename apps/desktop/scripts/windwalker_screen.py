@@ -522,10 +522,6 @@ class DesktopScreen:
             or (not direct_mode() and PROTECTED.search(title + " " + cls))
         )
 
-    def sensitive(self, w):
-        """Must never be streamed: credential and authorisation surfaces."""
-        return bool(SENSITIVE.search(w[9] + " " + w[7]))
-
     def desktop(self):
         m = re.search(
             r"=\s*(\d+)", self.run_cmd("xprop", "-root", "_NET_CURRENT_DESKTOP")
@@ -549,7 +545,7 @@ class DesktopScreen:
             if "_NET_WM_STATE_HIDDEN" in props.get("_NET_WM_STATE", ""):
                 continue
             # wmctrl adds the frame offset twice for reparented clients. Include
-            # the whole decorated window in hit tests and privacy masks.
+            # the whole decorated window in hit tests.
             frame = re.findall(r"\d+", props.get("_NET_FRAME_EXTENTS", ""))
             if len(frame) == 4:
                 left, right, top, bottom = map(int, frame)
@@ -565,9 +561,6 @@ class DesktopScreen:
                 )
             result.append(w)
         return result
-
-    def sensitive_visible(self):
-        return any(self.sensitive(w) for w in self.visible())
 
     def target(self, x, y):
         """Topmost visible window containing screen pixel (x, y), or None for bare desktop."""
@@ -808,25 +801,8 @@ class DesktopScreen:
         ]
         return tuple(self.labels)
 
-    def privacy_regions(self):
-        regions = []
-        rows = self.visible()
-        self._privacy_rows = rows  # same snapshot names the focused window's bounds
-        for row in rows:
-            if self.sensitive(row):
-                return None
-            if PROTECTED.search(row[7]):
-                x, y, w, h = map(int, row[3:7])
-                if w <= 0 or h <= 0:
-                    return None
-                regions.append((x - 8, y - 8, x + w + 8, y + h + 8))
-        return regions
-
     def private_frame(self):
-        """Hold for credentials. Black out terminals, even if another window covers them."""
-        before = self.privacy_regions()
-        if before is None:
-            return None
+        """Capture the display as shown, including overlapping windows."""
         data = self.grab()
         image = self.last
         native = getattr(self, "native_last", None)
@@ -835,26 +811,7 @@ class DesktopScreen:
             active = self.rt().xd("getactivewindow")
         except sp.CalledProcessError:
             active = None
-        after = self.privacy_regions()
-        if before != after:
-            return None
-        if before:
-            sx, sy = image.width / self.size[0], image.height / self.size[1]
-            for left, top, right, bottom in before:
-                if native is not None:
-                    native.paste((20, 24, 30), (int(left), int(top), int(right) + 1, int(bottom) + 1))
-                image.paste(
-                    (20, 24, 30),
-                    (
-                        int(left * sx),
-                        int(top * sy),
-                        int(right * sx) + 1,
-                        int(bottom * sy) + 1,
-                    ),
-                )
-            buf = io.BytesIO()
-            image.save(buf, "JPEG", quality=90)
-            data = base64.b64encode(buf.getvalue()).decode()
+        self._focus_rows = self.visible()  # focus bounds only; never mask the desktop
         self._frame_native = native  # read by the pump under the same lock
         return data, image, active
 
@@ -875,7 +832,7 @@ class DesktopScreen:
 
     def frame_focus(self, active):
         """Focused-window box (0-1000) for the frame just captured, from the
-        same window list the privacy mask used. Unknown or protected focus is
+        window list captured with this frame. Unknown or protected focus is
         reported as protected: no detail crops are taken from such a frame."""
         if active is None:
             return {"focus": None, "protected": True}
@@ -884,7 +841,7 @@ class DesktopScreen:
         except ValueError:
             return {"focus": None, "protected": True}
         size = getattr(self, "size", None)
-        for row in getattr(self, "_privacy_rows", None) or ():
+        for row in getattr(self, "_focus_rows", None) or ():
             try:
                 if int(row[0], 16) != wid:
                     continue
@@ -1122,31 +1079,8 @@ class DesktopScreen:
             ):
                 continue
             if shot is None:
-                name = self.hold_name()
-                if not self.live:
-                    rt.emit(
-                        "error",
-                        f"Hide or minimize {name} before sharing your desktop."
-                        if name
-                        else "Hide sensitive windows before sharing your desktop.",
-                    )
-                    return
-                # Hold sharing (not pause): drop frames the model could act on.
-                self.shots, self.recent, self.active = [], [], None
-                self._shared_jpeg = None
-                if not getattr(self, "held", False):
-                    self.held = True
-                    self.interrupt()
-                    rt.emit(
-                        "status",
-                        f"{name} open · sharing held" if name else "Sensitive window open · sharing held",
-                    )
-                    rt.log("held")
-                await a.sleep(0.5)
+                await a.sleep(0.15)
                 continue
-            if getattr(self, "held", False):
-                self.held = False
-                rt.emit("status", "Listening")
             data, image, self.active = shot
             native = native if isinstance(native, Image.Image) else None
             self.shots = (getattr(self, "shots", []) + [(at, image, labels)])[-3:]
@@ -1196,14 +1130,6 @@ class DesktopScreen:
             if left <= 0:
                 return
             await a.sleep(min(0.03, left))
-
-    def hold_name(self):
-        """App name to show the user for a held frame; never a title (titles can carry secrets)."""
-        name = getattr(self, "sensitive_name", None)
-        try:
-            return name() if callable(name) else ""
-        except (ValueError, sp.SubprocessError, OSError):
-            return ""
 
     def embedded_terminal(self, wid, pid):
         """Refuse keyboard input while a terminal-like control may hold focus inside this window."""
@@ -1794,8 +1720,6 @@ class DesktopScreen:
             raise ValueError("Annotations are not input")
         if getattr(self, "approval_pending", False):
             raise ValueError("Approval pending")
-        if name != "focus" and self.sensitive_visible():
-            raise ValueError("Sensitive window open")
         selected = None
         if name in ("focus", "open_app"):
             self.expected_parent = None

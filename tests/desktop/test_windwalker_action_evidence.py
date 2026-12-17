@@ -222,7 +222,7 @@ class BatchResult(Base):
 
     def test_focus_box_from_x11_rows(self):
         self.s.size = (2000, 1000)
-        self.s._privacy_rows = [["0x0a", "0", "77", "200", "100", "800", "500", "x", "Editor.Editor", "notes.txt"]]
+        self.s._focus_rows = [["0x0a", "0", "77", "200", "100", "800", "500", "x", "Editor.Editor", "notes.txt"]]
         self.s.owner = lambda: "1"
         self.assertEqual(self.s.frame_focus("10"), {"focus": [100, 100, 500, 600], "protected": False})
         self.s.owner = lambda: "77"  # the HUD itself has focus

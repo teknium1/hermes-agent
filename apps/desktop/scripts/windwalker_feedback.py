@@ -13,7 +13,6 @@ REFUSAL_HINTS = {
     "No target": "No accessible control found at that spot.",
     "Ambiguous target": "Overlapping controls; ask which tab or button.",
     "Frame too old": "The screen preview was stale.",
-    "Sensitive window open": "Hide sensitive windows before continuing.",
     "Timed out": "The input may still have reached the app. Inspect the screen before reporting; do not repeat it.",
     "Input unavailable": "Desktop input failed; the cause is unknown.",
     "HUD not ready": "The overlay did not clear in time. No approval was requested.",

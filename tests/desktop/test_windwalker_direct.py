@@ -24,9 +24,8 @@ class Direct(unittest.IsolatedAsyncioTestCase):
         seat = Fake([])
         doc = win(10, 100, "Terminal setup - Editor")
         self.assertFalse(seat.blocked(doc))
-        self.assertFalse(seat.sensitive(doc))
         self.assertFalse(seat.blocked(win(11, 999, "Hermes HUD")))
-        self.assertTrue(seat.sensitive(win(12, 120, "Password")))
+        self.assertTrue(seat.blocked(win(12, 120, "Password")))
         with patch.dict(os.environ, HUD_WINDWALKER_DIRECT="0"):
             self.assertTrue(seat.blocked(doc))
 

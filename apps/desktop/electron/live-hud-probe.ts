@@ -272,7 +272,7 @@ export const LIVE_HUD_CONSENT_TITLE = 'Start Windwalker?'
 export const LIVE_HUD_CONSENT_MESSAGE = 'Share your full screen and microphone with Hermes Windwalker?'
 export const LIVE_HUD_CONSENT_DETAIL =
   'Your screen and microphone audio stream to a third-party cloud service for live processing. ' +
-  'Visible notifications are shared too. Windwalker can click and type across apps, including this and other Hermes windows.\n\n' +
+  'All visible content is shared, including terminals, notifications and sign-in screens. Sharing does not pause automatically. Windwalker can click and type across apps, including this and other Hermes windows.\n\n' +
   'Billing: $0.023 per minute from your Nous credits, 1 minute minimum per billing window, including early renewals. The session auto-renews for up to ' +
   '2 hours. Pause keeps billing but does not auto-renew while paused. Stop ends the session.'
 export const LIVE_HUD_CONSENT_BUTTONS = ['Cancel', 'Share and start'] as const
@@ -280,8 +280,7 @@ export const LIVE_HUD_CONSENT_BUTTONS = ['Cancel', 'Share and start'] as const
 export const LIVE_HUD_DIRECT_CHECKBOX = 'Direct control for this session'
 export const LIVE_HUD_DIRECT_DETAIL =
   'Direct control (optional, this session only, off unless you tick the box below): Windwalker skips ' +
-  'individual action approvals and can operate terminals, which are then shared ' +
-  'and controlled like any other app. Credential and password prompts stay protected, and Stop is always ' +
+  'individual action approvals and can operate terminals. Credential prompts still restrict input. Stop is always ' +
   'available. Leave it unticked for standard mode.'
 export const LIVE_HUD_APPROVAL_TITLE = 'Windwalker wants to act'
 export const LIVE_HUD_APPROVAL_MESSAGE = 'Allow this Windwalker operation?'
@@ -296,10 +295,7 @@ export const consentDetail = (
   const stopLine = shortcut?.fallback
     ? `${primary} is in use by another app. Stop at any time with ${shortcut.label} instead.`
     : `Stop at any time with ${shortcut?.label ?? primary}.`
-  const terminal = platform === 'win32'
-    ? '\n\nMinimize Terminal and share: Windwalker minimizes background Windows Terminal windows and tries to restore them when sharing ends. Reopening one pauses sharing. This button uses standard controls even if Direct control is checked.'
-    : ''
-  return `${LIVE_HUD_CONSENT_DETAIL}${terminal}\n\n${LIVE_HUD_DIRECT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n${stopLine}`
+  return `${LIVE_HUD_CONSENT_DETAIL}\n\n${LIVE_HUD_DIRECT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n${stopLine}`
 }
 
 /** Direct control only when the user confirmed AND ticked the native checkbox. Cancel never grants. */
@@ -429,7 +425,6 @@ export function registerLiveHud(
     approving: boolean
     // Set only from the native consent checkbox for this run; never from renderer input.
     direct: boolean
-    minimizeTerminal?: boolean
     releaseAudioHold?: () => void
     stopLockWatch?: () => void
     detach: () => void
@@ -732,7 +727,7 @@ export function registerLiveHud(
           HERMES_HOME: process.env.HUD_QA ? process.env.HUD_AUTH_HOME || home : home,
           HUD_SPEAK: wantSpeak ? '1' : '0',
           HUD_WINDWALKER_DIRECT: direct ? '1' : '0',
-          HUD_WINDWALKER_MINIMIZE_TERMINAL: current.minimizeTerminal && !direct && run === current ? '1' : '0',
+
           HUD_OWNER_PID: String(process.pid)
         },
         stdio: 'pipe',
@@ -814,9 +809,7 @@ export function registerLiveHud(
         title: LIVE_HUD_CONSENT_TITLE,
         message: LIVE_HUD_CONSENT_MESSAGE,
         detail: consentDetail(wantSpeak, current.shortcut),
-        buttons: process.platform === 'win32'
-          ? [...LIVE_HUD_CONSENT_BUTTONS, 'Minimize Terminal and share']
-          : [...LIVE_HUD_CONSENT_BUTTONS],
+        buttons: [...LIVE_HUD_CONSENT_BUTTONS],
         defaultId: 0,
         cancelId: 0,
         checkboxLabel: LIVE_HUD_DIRECT_CHECKBOX,
@@ -839,8 +832,7 @@ export function registerLiveHud(
       const late = guard(hud()!.webContents, [hud()!], gone, end)
       current.detach = () => (detach(), late())
     }
-    current.minimizeTerminal = process.platform === 'win32' && consent === 2
-    if (run !== current || (consent !== 1 && !current.minimizeTerminal) || !trusted(e)) {
+    if (run !== current || consent !== 1 || !trusted(e)) {
       finish(current)
       throw new Error('Windwalker was not started.')
     }

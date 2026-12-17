@@ -158,12 +158,12 @@ class Screen(unittest.TestCase):
         )
         s.act({"action": "click", "x": 750, "y": 500}, 0)
 
-    def test_terminal_redacted_without_stopping_other_windows(self):
+    def test_terminal_does_not_black_out_overlapping_windows(self):
         s = Fake([EDITOR, TERM], [0x10, 0x20])
         s.screen.paste((250, 250, 250), (0, 0, W, H))
         encoded, _, _ = s.private_frame()
         frame = Image.open(io.BytesIO(base64.b64decode(encoded)))
-        self.assertLess(max(frame.getpixel((100, 100))), 40)
+        self.assertEqual(frame.getpixel((100, 100)), frame.getpixel((800, 100)))
         self.assertGreater(min(frame.getpixel((800, 100))), 230)
 
     def test_near_miss_requires_named_button_in_same_window(self):
@@ -409,15 +409,13 @@ class Screen(unittest.TestCase):
             ValueError, "Protected", s.act, {"action": "key", "key": "return"}, 0
         )
 
-    def test_sensitive_window_blocks_input_and_stream(self):
+    def test_background_prompt_does_not_block_editor_or_stream(self):
         prompt = row(
             0x40, 400, 300, 100, 300, 200, "polkit.Polkit", "Authentication Required"
         )
         s = Fake([EDITOR, prompt], [0x10, 0x40])
-        self.assertIsNone(s.private_frame())
-        self.assertRaisesRegex(
-            ValueError, "Sensitive", s.act, {"action": "key", "key": "return"}, 0
-        )
+        self.assertIsNotNone(s.private_frame())
+        s.act({"action": "key", "key": "return"}, 0)
         s = Fake([EDITOR, prompt], [0x10, 0x40], hidden={0x40})
         self.assertIsNotNone(
             s.private_frame()

@@ -57,10 +57,11 @@ class DirectBlocked(unittest.TestCase):
             s.see()
             self.assertRaisesRegex(ValueError, "Protected", s.act, {"action": "click", "x": 100, "y": 100}, 0)
 
-    def test_direct_mode_click_on_hud_or_prompt_refused(self):
+    def test_direct_mode_click_on_credential_prompt_refused(self):
         with mock.patch.dict(os.environ, {"HUD_WINDWALKER_DIRECT": "1"}):
             s = Fake([EDITOR, PROMPT], [0x10, 0x40])
-            self.assertRaisesRegex(ValueError, "Sensitive", s.act, {"action": "click", "x": 450, "y": 150}, 0)
+            s.see()
+            self.assertRaisesRegex(ValueError, "Protected", s.act, {"action": "click", "x": 450, "y": 300}, 0)
 
 
 if __name__ == "__main__":
