@@ -33,7 +33,7 @@ import sys
 import time
 from typing import Any, Optional
 
-from .windwalker_intent import direct_mode
+from .windwalker_intent import EntryClick, direct_mode
 from .windwalker_screen import DesktopScreen, terminal_control
 
 # Interaction is refused on these (terminals, shells, the HUD itself, OS security surfaces).
@@ -1185,6 +1185,35 @@ class NativeScreen(DesktopScreen):
                     except tabs.TabError as exc:
                         raise ValueError("Ambiguous target") from exc
 
+    def entry_point(self, op, elements, x, y):
+        # A field followed by typing is navigation, unlike a toggle at the same
+        # coordinates. Never infer this from the model's free-form target label.
+        if not isinstance(op, EntryClick) or not self.native_size:
+            return x, y
+        candidates = []
+        for e in elements:
+            left, top, width, height = e.bounds
+            if width <= 0 or height <= 0 or not left <= x < left + width:
+                continue
+            field = e.role.casefold() in {"edit", "searchbox", "textbox"}
+            if top <= y < top + height:
+                if field:
+                    op.edit_hit = True
+                return x, y
+            if field and min(abs(y - top), abs(y - top - height)) <= self.native_size[1] * 0.16:
+                candidates.append((left + width // 2, top + height // 2))
+        if len(candidates) != 1:
+            return x, y
+        point = candidates[0]
+        try:
+            hit = self.hit(elements, *point)
+        except ValueError:
+            return x, y
+        if hit is None or hit.role.casefold() not in {"edit", "searchbox", "textbox"}:
+            return x, y
+        op.edit_hit = True
+        return point
+
     def visual_click(self, op, epoch, name):
         """Physical point click from the frame the model saw. AX is optional: canvases, games, empty
         or lazy UIA trees all work. Protection comes from focus/geometry, not from an element match."""
@@ -1204,6 +1233,7 @@ class NativeScreen(DesktopScreen):
             elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements or []
         except (RuntimeError, OSError, ValueError, TimeoutError, AttributeError):
             elements = []  # canvas / custom-drawn / hung provider: the point route still works
+        x, y = self.entry_point(op, elements, x, y)
         try:
             element = self.hit(elements, x, y) if elements else None
         except ValueError:

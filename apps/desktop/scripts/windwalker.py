@@ -25,6 +25,7 @@ from .windwalker_feedback import (
 )
 from .windwalker_speech import SPEECH_CONTINUED, SPEECH_HOLD_CAP, SPEECH_QUIET, SpeechSettle
 from .windwalker_intent import (
+    dispatch_copy,
     _DICTATION, _STOP_WORDS, _VOICE_STOP, readback_only,
     HISTORY_LIMIT, _REPEAT, _literal, _mentioned, _words, action_identity, direct_mode, incomplete_instruction,
     refers_to_last, refused_identity, SentInput, CORRECTABLE_REASONS,
@@ -1326,9 +1327,7 @@ class Session(SpeechSettle, DesktopScreen):
                 before = (self.recent[-1], self.active)
                 delivered_steps = []
                 for requested in steps:
-                    op = (
-                        requested.copy()
-                    )  # target alignment must not change replay identity
+                    op = dispatch_copy(steps, n)  # keep original replay identity
                     self.guard(epoch)
                     if op["action"] == "label":
                         self.show_label(op)
@@ -1352,7 +1351,7 @@ class Session(SpeechSettle, DesktopScreen):
                     self.checkpoint.actions([requested], 1)
                     if not annotations:
                         self.acted_at = time.monotonic()
-                        self.sent_input.add(requested, epoch, verified_tab=n in tab_steps)
+                        self.sent_input.add(requested, epoch, navigation=n in tab_steps or getattr(op, "edit_hit", False))
                     self.guard(epoch)
                     self.sent.append(action_identity(requested))
                     emit("action", self.action_status(op, n in tab_steps))

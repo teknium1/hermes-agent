@@ -565,6 +565,22 @@ def _typed_text(identity):
     return t if isinstance(t, str) and t.strip() else None
 
 
+class EntryClick(dict):
+    # Internal dispatch metadata, never accepted from model JSON.
+    edit_hit = False
+
+
+def dispatch_copy(steps, index):
+    op = steps[index]
+    if op.get("action") == "click":
+        for following in steps[index + 1:index + 4]:
+            if following.get("action") == "type":
+                return EntryClick(op)
+            if following.get("action") != "key" or following.get("key") not in {"ctrl+a", "backspace", "delete"}:
+                break
+    return op.copy()
+
+
 class SentInput:
     """Input that may have reached the desktop, kept for REPLAY_WINDOW seconds.
 
@@ -581,8 +597,8 @@ class SentInput:
     def __init__(self):
         self.items = []
 
-    def add(self, op, epoch, *, verified_tab=False):
-        if verified_tab:
+    def add(self, op, epoch, *, navigation=False):
+        if navigation:
             return
         self.items = self.items[-63:] + [(json.dumps(action_identity(op), sort_keys=True), time.monotonic(), epoch)]
 

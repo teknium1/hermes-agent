@@ -87,6 +87,19 @@ class VisualClick(unittest.TestCase):
         s.seed()
         return s
 
+    def test_entry_click_recovers_a_missed_field_not_a_button(self):
+        from apps.desktop.scripts.windwalker_intent import dispatch_copy
+        box = el(1, 360, 230, 200, 32)
+        box.role = "Edit"
+        s = self.seeded([box, el(2, 560, 230, 100, 32)])
+        click = {"action": "click", "x": 460, "y": 332}
+        op = dispatch_copy([click, {"action": "key", "key": "ctrl+a"},
+                            {"action": "type", "text": "test"}], 0)
+        s.act(op, 0)
+        self.assertEqual(s.points()[0][1:3], (460, 246))
+        self.assertTrue(op.edit_hit)
+        self.assertEqual(click["y"], 332)
+
     def test_empty_accessibility_tree_still_clicks_the_physical_point(self):
         s = self.seeded([])
         s.act({"action": "click", "x": 500, "y": 500}, 0)
