@@ -165,8 +165,8 @@ class Duplex {
     const playing = this.ctx.currentTime < this.until
     // Silence queued speech locally, without waiting for a round trip. The
     // original audio (including the first syllable) already went to Live.
-    // A frame that matched the reply is sent (minus the bleed) but never counts
-    // toward a local barge, exactly like the old zeroed frame.
+    // A frame the reply fully explains is pure bleed and never counts toward a
+    // local barge; voice left over after subtracting the bleed counts.
     if (this.barge.frame(playing, echoed ? 0 : level, Math.sqrt(localPower / samples.length))) {
       this.flush()
       this.send(this.id, 'barge')

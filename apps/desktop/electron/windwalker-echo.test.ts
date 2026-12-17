@@ -62,7 +62,28 @@ test('late echo of either polarity is removed without muting overlapping quiet s
     expect(rms(mic)).toBe(0)
     const voice = frames(1, 0.04, 0.18)[0]!
     const mix = reply.map((x, i) => x * gain + voice[i]!)
-    expect(ref.cancel(mix)).toBe(true)
-    expect(rms(mix.map((x, i) => x - voice[i]!))).toBeLessThan(0.005)
+    // The leftover is the user's voice, not bleed: it must count as speech.
+    expect(ref.cancel(mix)).toBe(false)
+    // The multi-tap fit may take a sliver of the voice with the bleed.
+    expect(rms(mix.map((x, i) => x - voice[i]!))).toBeLessThan(0.006)
   }
+})
+
+test('smeared bleed is still echo, a quiet voice talking over it is not', () => {
+  const ref = new PlaybackReference()
+  const reply = Float32Array.from({ length: 1024 }, (_, i) => Math.sin(i * i * 0.0004) * 0.31)
+  ref.append(reply.subarray(0, 512))
+  ref.append(reply.subarray(512))
+  for (let i = 0; i < 12; i++) {
+    ref.append(new Float32Array(512))
+  }
+  // Resamplers and the room spread bleed over neighbouring samples.
+  const bleed = () => Float32Array.from({ length: 512 }, (_, i) => 0.5 * reply[i + 300]! + 0.3 * reply[i + 299]! - 0.1 * reply[i + 301]!)
+  const echo = bleed()
+  expect(ref.cancel(echo)).toBe(true)
+  expect(rms(echo)).toBe(0)
+  const voice = frames(1, 0.03, 0.21)[0]!
+  const talk = bleed().map((x, i) => x + voice[i]!)
+  expect(ref.cancel(talk)).toBe(false)
+  expect(rms(talk.map((x, i) => x - voice[i]!))).toBeLessThan(0.004)
 })

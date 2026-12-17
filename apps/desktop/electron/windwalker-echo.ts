@@ -41,6 +41,8 @@ export class BargeDetector {
 const RESIDUAL_FLOOR = 0.004
 // Leftover power below this share of the removed bleed is subtraction error.
 const RESIDUAL_SHARE = 0.01
+// Reference taps fitted on each side of the matched delay.
+const TAP_SPREAD = 2
 
 export class PlaybackReference {
   // 1.02 s of rendered reply: Bluetooth/output latency plus room delay can
@@ -58,38 +60,78 @@ export class PlaybackReference {
     return this.match(mic, stream) >= 0
   }
   // Removes the matched reply from the AEC mic in place. Zeroing the whole
-  // frame on a match erased a quiet user talking over loud bleed (60-74% of
-  // their frames in the Chromium rig), so subtract the best-fit reference at
-  // the matched delay and keep whatever independent voice is left. Returns
-  // true when the frame matched the reply, so callers never treat it as a
-  // local barge (subtraction across resamplers leaves a few % of the bleed).
+  // frame on a match erased a quiet user talking over loud bleed, so subtract
+  // a least-squares fit of the reference around the matched delay (a few taps
+  // absorb resampler and room smear) and keep whatever independent voice is
+  // left. Returns true only when the fit explains the frame (the leftover is
+  // subtraction error): a quiet user over bleed still matched the reply in
+  // ~27% of their frames in the Chromium rig, and those frames never counted
+  // toward a barge. Leftover voice is sent and counts like any other speech.
   cancel(mic: Float32Array) {
     const offset = this.match(mic, 0)
     if (offset < 0) {
       return false
     }
     const h = this.history
-    let cross = 0,
-      energy = 0
+    const first = Math.max(0, offset - TAP_SPREAD)
+    const taps = Math.min(h.length - mic.length, offset + TAP_SPREAD) - first + 1
+    // Normal equations [R | c] for the tap gains, rows of `taps + 1`.
+    const m = this.normal.fill(0)
+    const w = taps + 1
+    let before = 0
     for (let i = 0; i < mic.length; i++) {
-      cross += h[offset + i]! * mic[i]!
-      energy += h[offset + i]! ** 2
+      const y = mic[i]!
+      before += y * y
+      for (let p = 0; p < taps; p++) {
+        const x = h[first + p + i]!
+        m[p * w + taps] += x * y
+        for (let q = p; q < taps; q++) {
+          m[p * w + q] += x * h[first + q + i]!
+        }
+      }
     }
-    // Squared correlation accepts inverted playback, so the fitted gain must keep its sign.
-    const gain = energy > 0 ? cross / energy : 0
-    const removed = gain * gain * energy
+    for (let p = 0; p < taps; p++) {
+      // Light ridge keeps near-silent or narrowband references solvable.
+      m[p * w + p] += 1e-6
+      for (let q = 0; q < p; q++) {
+        m[p * w + q] = m[q * w + p]!
+      }
+    }
+    for (let c = 0; c < taps; c++) {
+      for (let r = 0; r < taps; r++) {
+        if (r !== c) {
+          const f = m[r * w + c]! / m[c * w + c]!
+          for (let k = c; k < w; k++) {
+            m[r * w + k] -= f * m[c * w + k]!
+          }
+        }
+      }
+    }
+    // Gains keep their sign: squared correlation accepts inverted playback.
+    const gain = this.gain
+    for (let p = 0; p < taps; p++) {
+      gain[p] = m[p * w + taps]! / m[p * w + p]!
+    }
     let left = 0
     for (let i = 0; i < mic.length; i++) {
-      mic[i] = mic[i]! - gain * h[offset + i]!
-      left += mic[i]! ** 2
+      let y = mic[i]!
+      for (let p = 0; p < taps; p++) {
+        y -= gain[p]! * h[first + p + i]!
+      }
+      mic[i] = y
+      left += y * y
     }
+    const removed = Math.max(0, before - left)
     // Leftover below a voice floor, or small next to the bleed removed, is
     // uncancelled echo texture rather than words.
     if (Math.sqrt(left / mic.length) < RESIDUAL_FLOOR || left < RESIDUAL_SHARE * removed) {
       mic.fill(0)
+      return true
     }
-    return true
+    return false
   }
+  private normal = new Float64Array((2 * TAP_SPREAD + 1) * (2 * TAP_SPREAD + 2))
+  private gain = new Float64Array(2 * TAP_SPREAD + 1)
   // History offset of the echoed reply, or -1 when the frame is not echo.
   private match(mic: Float32Array, stream: 0 | 1) {
     if (this.remaining <= 0) {
