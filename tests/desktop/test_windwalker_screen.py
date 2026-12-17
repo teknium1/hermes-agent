@@ -464,6 +464,41 @@ class Screen(unittest.TestCase):
 
         asyncio.run(go())
 
+    def test_frame_after_queued_input_waits_for_latest_settle(self):
+        """A pump that woke for an earlier step and queued behind the batch lock
+        must not capture the instant a later step (often a failing one) releases it."""
+        from apps.desktop.scripts.windwalker_screen import POST_INPUT_SETTLE
+
+        async def go():
+            s = Fake([EDITOR], [0x10])
+            s.lock, s.frame, s.live = asyncio.Lock(), 0, True
+            captured, sent = [], asyncio.Event()
+            real = s.private_frame
+
+            def grab():
+                captured.append(time.monotonic())
+                return real()
+
+            async def send(**msg):
+                sent.set()
+
+            s.private_frame, s.send = grab, send
+            await s.lock.acquire()  # the batch holds the lock across its steps
+            s.mark(s.epoch)  # first step (click) goes out
+            video = asyncio.create_task(s.video())
+            try:
+                await asyncio.sleep(POST_INPUT_SETTLE + 0.05)  # pump now waits on the lock
+                self.assertEqual(captured, [])
+                s.mark(s.epoch)  # second step (type) goes out, then the batch fails
+                s.lock.release()
+                await asyncio.wait_for(sent.wait(), 3)
+                self.assertGreaterEqual(captured[0] - s.acted_at, POST_INPUT_SETTLE - 0.005)
+            finally:
+                video.cancel()
+                await asyncio.gather(video, return_exceptions=True)
+
+        asyncio.run(go())
+
     def test_video_skips_pending_and_drops_inflight(self):
         s = Fake([EDITOR], [0x10])
         s.lock, s.frame, s.live, sent = asyncio.Lock(), 0, False, []

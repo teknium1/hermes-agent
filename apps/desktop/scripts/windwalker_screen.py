@@ -1012,13 +1012,21 @@ class DesktopScreen:
             try:
                 async with self.lock:
                     started = time.monotonic()
-                    self._frame_native = None
-                    shot = await a.to_thread(self.private_frame)
-                    native = getattr(self, "_frame_native", None)
-                    self._frame_native = None
-                    at = time.monotonic()
-                    if shot is not None:
-                        labels = self.live_labels(at)
+                    # A later step may have gone out while this waited on the batch lock
+                    # (a partial batch fails right after it): capture its repaint, not the
+                    # gap before it. Sleep outside the lock so input is never delayed.
+                    settle = getattr(self, "acted_at", 0.0) + POST_INPUT_SETTLE - started
+                    if settle <= 0:
+                        self._frame_native = None
+                        shot = await a.to_thread(self.private_frame)
+                        native = getattr(self, "_frame_native", None)
+                        self._frame_native = None
+                        at = time.monotonic()
+                        if shot is not None:
+                            labels = self.live_labels(at)
+                if settle > 0:
+                    await a.sleep(settle)
+                    continue
             except (ValueError, sp.SubprocessError, OSError):
                 # A window disappearing between enumeration and capture is normal.
                 self.recent.clear()
