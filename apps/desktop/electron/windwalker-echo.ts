@@ -75,7 +75,8 @@ export class PlaybackReference {
       cross += h[offset + i]! * mic[i]!
       energy += h[offset + i]! ** 2
     }
-    const gain = energy > 0 ? Math.max(0, cross / energy) : 0
+    // Squared correlation accepts inverted playback, so the fitted gain must keep its sign.
+    const gain = energy > 0 ? cross / energy : 0
     const removed = gain * gain * energy
     let left = 0
     for (let i = 0; i < mic.length; i++) {

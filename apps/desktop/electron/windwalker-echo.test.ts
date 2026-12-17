@@ -49,3 +49,20 @@ test('only an explicit silent open drops speech; legacy opens keep it', () => {
   expect(audioOpenMode('private')).toEqual({ privateSeat: true, speak: true })
   expect(audioOpenMode(undefined)).toEqual({ privateSeat: false, speak: true })
 })
+test('late echo of either polarity is removed without muting overlapping quiet speech', () => {
+  const ref = new PlaybackReference()
+  const reply = Float32Array.from({ length: 512 }, (_, i) => Math.sin(i * i * 0.0008) * 0.31)
+  ref.append(reply)
+  for (let i = 0; i < 22; i++) {
+    ref.append(new Float32Array(512))
+  }
+  for (const gain of [0.6, -0.6]) {
+    const mic = reply.map(x => gain * x)
+    expect(ref.cancel(mic)).toBe(true)
+    expect(rms(mic)).toBe(0)
+    const voice = frames(1, 0.04, 0.18)[0]!
+    const mix = reply.map((x, i) => x * gain + voice[i]!)
+    expect(ref.cancel(mix)).toBe(true)
+    expect(rms(mix.map((x, i) => x - voice[i]!))).toBeLessThan(0.005)
+  }
+})
