@@ -2,6 +2,10 @@
 
 import asyncio as a
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .windwalker_audio import DuplexAudio
 
 from .windwalker_intent import determined_navigation
 
@@ -28,6 +32,18 @@ SPEAKING_NOTE = ("The user is still talking. Do not type, click or edit until th
 
 class SpeechSettle:
     """Mixin for windwalker.Session (duplex, chain, epoch, turn_text, last_chunk)."""
+
+    if TYPE_CHECKING:
+        duplex: DuplexAudio
+        used: bool
+        last_chunk: float
+        turn_text: str
+        paused: bool
+        stop: a.Event
+        epoch: int
+
+        def waiting_for_rest(self) -> bool: ...
+        def speech_log(self, kind, **kw) -> None: ...
 
     async def speech_settled(self, call, epoch):
         """Hold a first batch until the user's microphone is quiet.

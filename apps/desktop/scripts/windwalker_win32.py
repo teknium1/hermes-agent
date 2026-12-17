@@ -402,6 +402,8 @@ def bgrx_image(raw, width, height, stride=None):
 
 
 def _gdi():
+    if sys.platform != "win32":
+        raise OSError("GDI requires Windows")
     gdi = c.WinDLL("gdi32", use_last_error=True)
     gdi.CreateCompatibleDC.argtypes = [wt.HDC]
     gdi.CreateCompatibleDC.restype = wt.HDC
