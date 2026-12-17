@@ -12,6 +12,46 @@ import sys
 from typing import NamedTuple
 
 
+class _ThreadInfo(c.Structure):
+    _fields_ = [("size", wt.DWORD), ("flags", wt.DWORD), ("active", wt.HWND),
+                ("focus", wt.HWND), ("rest", wt.HWND * 4), ("caret", wt.RECT)]
+
+
+def editable_class(name, style):
+    return name.casefold() in {"edit", "richeditd2dpt", "richedit50w", "richedit20w"} and not (
+        style & (0x20 | 0x800 | 0x08000000)  # password, read-only, disabled
+    )
+
+
+def replace_selection(wid, pid, text, guard):
+    """Insert literal text into a focused native editor. Never retry a sent message."""
+    user = c.WinDLL("user32", use_last_error=True)
+    info = _ThreadInfo()
+    info.size = c.sizeof(info)
+    if not user.GetGUIThreadInfo(0, c.byref(info)) or info.active != wid:
+        raise ValueError("Focus changed")
+    target = wt.HWND(info.focus)
+    name = c.create_unicode_buffer(128)
+    if not target.value or not user.GetClassNameW(target, name, len(name)):
+        return False
+    style = user.GetWindowLongW(target, -16)
+    if not editable_class(name.value, 0):
+        return False
+    owner = wt.DWORD()
+    user.GetWindowThreadProcessId(target, c.byref(owner))
+    if (not editable_class(name.value, style) or owner.value != pid
+            or not user.IsChild(wt.HWND(wid), target) or not user.IsWindowVisible(target)):
+        raise ValueError("Protected window")
+    guard()
+    if not user.GetGUIThreadInfo(0, c.byref(info)) or info.active != wid or info.focus != target.value:
+        raise ValueError("Focus changed")
+    # EM_REPLACESEL with undo enabled. Avoid VK_PACKET coalescing in busy editors.
+    result = c.c_size_t()
+    if not user.SendMessageTimeoutW(target, 0xC2, 1, c.c_wchar_p(text), 2, 1500, c.byref(result)):
+        raise ValueError("Input unavailable")
+    return True
+
+
 class InstalledApp(NamedTuple):
     name: str
     identity: str

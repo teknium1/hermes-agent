@@ -847,12 +847,15 @@ class DesktopScreen:
         )  # a click that raised a protected surface stops the batch
         return wid
 
-    def type_input(self, text, fg):
-        if sys.platform == "win32" and os.getenv("HUD_OWNER_PID") and callable(getattr(self, "frontmost", None)):
-            from .windwalker_superkey import send_text
+    def type_input(self, text, fg, wid, pid, epoch):
+        if sys.platform == "win32" and callable(getattr(self, "frontmost", None)):
+            from .windwalker_win32 import replace_selection
 
-            send_text(text)
-            return type("Sent", (), {"ok": True})()
+            if replace_selection(wid, pid, text, lambda: self.guard(epoch)):
+                return type("Sent", (), {"ok": True})()
+            self.guard(epoch)
+            if self.current() != (wid, pid):
+                raise ValueError("Focus changed")
         return self.b.type_text(text, **fg)
 
     def press(self, key, fg):
@@ -896,7 +899,7 @@ class DesktopScreen:
             fg = {"delivery_mode": "foreground"}
             self.mark()
             if name == "type":
-                r = self.type_input(op["text"], fg)
+                r = self.type_input(op["text"], fg, wid, pid, epoch)
             elif name == "key":
                 r = self.press(op["key"], fg)
             else:

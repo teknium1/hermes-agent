@@ -144,15 +144,14 @@ class SuperKeyRouting(unittest.TestCase):
         self.assertFalse(sk.supported("linux", {}))
         self.assertFalse(sk.supported("freebsd", self.X11))
 
-    def test_unicode_text_keeps_order_and_surrogate_pairs(self):
-        from apps.desktop.scripts import windwalker_superkey as sk
+    def test_direct_edit_requires_an_ordinary_writable_text_control(self):
+        from apps.desktop.scripts.windwalker_win32 import editable_class
 
-        text = "Total: 40 — café 🏝"
-        events = sk.text_events(text)
-        self.assertEqual([f for _, _, f in events], [4, 6] * (len(text) + 1))
-        self.assertEqual(events[::2], [(0, scan, 4) for _, scan, _ in events[1::2]])
-        self.assertEqual(b"".join(scan.to_bytes(2, "little") for _, scan, _ in events[::2]), text.encode("utf-16-le"))
-        self.assertRaises(ValueError, sk.text_events, "unsafe\ninput")
+        for name in ("Edit", "RichEditD2DPT", "RICHEDIT50W"):
+            self.assertTrue(editable_class(name, 0x10000000))
+            for style in (0x20, 0x800, 0x08000000):
+                self.assertFalse(editable_class(name, style))
+        self.assertFalse(editable_class("EditorPane", 0))
 
     def test_windows_sendinput_vks(self):
         from apps.desktop.scripts import windwalker_superkey as sk
