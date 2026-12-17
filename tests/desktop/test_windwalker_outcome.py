@@ -1,0 +1,155 @@
+"""Receipts separate attempted input from a verified outcome.
+
+Dispatching a click, save or typing proves only that input was attempted.
+No receipt may read as success; the outcome stays unverified until a fresh
+post-input frame is observed, and evidence of a batch survives a late frame.
+"""
+
+import asyncio as a
+import json
+import unittest
+
+from PIL import ImageDraw
+
+from apps.desktop.scripts import windwalker as W
+from tests.desktop.test_windwalker_action_evidence import canvas, click
+from tests.desktop.test_windwalker_turns import Base, call
+
+SUCCESS_WORDS = ("success", "succeeded", "already done", "were done", "completed", "worked")
+
+
+def lit(image):
+    after = image.copy()
+    ImageDraw.Draw(after).rectangle((780, 430, 820, 470), fill=(240, 240, 240))
+    return after
+
+
+class Outcome(Base):
+    def setUp(self):
+        super().setUp()
+        self.before = canvas()
+        self.s.recent = [self.before]
+        self.s.active = "1"
+        self.sent = []
+
+        async def step(op, epoch):
+            self.sent.append(op)
+
+        async def noop(op, epoch):
+            return None
+
+        self.s.step = step
+        self.s.refresh_target = noop
+
+    def frames(self, *shots):
+        """observe_after_action returning each shot: an image is a fresh frame, None is stale."""
+        shots = list(shots)
+
+        async def observe(epoch):
+            shot = shots.pop(0)
+            if shot is None:
+                return False
+            self.s.frame += 1
+            self.s.recent = [shot]
+            return True
+
+        self.s.observe_after_action = observe
+
+    def assert_no_success_claim(self, receipt):
+        # Warnings against assuming success are fine; asserting it is not.
+        text = json.dumps(receipt).lower().replace("assume success", "")
+        for word in SUCCESS_WORDS:
+            self.assertNotIn(word, text, receipt)
+
+    async def test_dispatched_click_is_attempted_not_verified(self):
+        self.speak("Click the save button")
+        self.frames(lit(self.before))
+        r = await self.s.execute(call("a", [click(500, 500)]))
+        self.assertEqual((r["delivered"], r["attempted"], r["verified"]), (1, 1, False), r)
+        self.assertEqual(r["outcome"], "unverified")
+        self.assert_no_success_claim(r)
+
+    async def test_no_fresh_frame_leaves_outcome_unknown(self):
+        self.speak("Save the file")
+        self.frames(None)
+        r = await self.s.execute(call("a", [{"action": "key", "key": "ctrl+s"}]))
+        self.assertEqual((r["attempted"], r["verified"], r["outcome"]), (1, False, "unknown"), r)
+        self.assert_no_success_claim(r)
+
+    async def test_fresh_frame_without_any_change_flags_no_visible_effect(self):
+        self.speak("Click the save button")
+        self.frames(self.before.copy())
+        r = await self.s.execute(call("a", [click(500, 500)]))
+        self.assertEqual(r["outcome"], "no_visible_effect", r)
+        self.assertFalse(r["verified"])
+        self.assertIn("not take effect", r["note"])
+
+    async def test_late_frame_keeps_evidence_for_the_unobserved_batch(self):
+        self.speak("Click the save button")
+        self.frames(None, lit(self.before))
+        first = await self.s.execute(call("a", [click(500, 500)]))
+        self.assertEqual(first["outcome"], "unknown")
+        look = await self.s.execute(call("b", [{"action": "observe"}]))
+        self.assertEqual((look["delivered"], look["attempted"]), (0, 0), look)
+        self.assertEqual(look["evidence"]["targets"][0]["near"], "changed", look)
+        self.assertEqual(look["outcome"], "unverified")
+        self.assertEqual(self.sent, [click(500, 500)])
+
+    async def test_queued_note_keeps_the_verification_instruction(self):
+        self.speak("Click the save button")
+        self.frames(lit(self.before))
+        r = await self.s.execute(call("a", [click(500, 500)]))
+        self.s.queue.put_nowait(call("z", [click(1, 1)]))
+        await self.s.respond(call("a", [click(500, 500)]), r)
+        sent = self.responses()[-1]["response"]
+        self.assertEqual((sent["outcome"], sent["verified"]), ("unverified", False))
+        self.assertIn("Verify", sent["note"])
+
+    async def test_replay_receipts_do_not_say_the_work_was_done(self):
+        self.assert_no_success_claim(W.refusal("Replayed batch"))
+        self.s.batch_refusal = "Already done"
+        r = self.s.rejected_steps(True)
+        self.assertEqual((r["delivered"], r["verified"], r["outcome"]), (0, False, "unknown"), r)
+        self.assert_no_success_claim(r)
+
+    async def test_timed_out_step_is_uncertain_not_failed(self):
+        self.speak("Type hello world")
+        async def step(op, epoch):
+            fut = a.ensure_future(a.sleep(0))
+            await fut
+            self.s.inflight = fut
+            raise ValueError("Timed out")
+
+        self.s.step = step
+        r = await self.s.execute(call("a", [{"action": "type", "text": "hello world"}]))
+        self.assertEqual((r["delivered"], r["attempted"], r["verified"]), (0, 1, False), r)
+        self.assertEqual(r["outcome"], "uncertain")
+        self.assertNotIn("Input failed", json.dumps(r))
+
+    async def test_partial_batch_reports_attempted_steps_unverified(self):
+        self.speak("Click save then type hello")
+        calls = []
+
+        async def step(op, epoch):
+            calls.append(op)
+            if len(calls) == 2:
+                raise ValueError("Protected window")
+
+        self.s.step = step
+        self.frames(lit(self.before))
+        r = await self.s.execute(call("a", [click(500, 500), {"action": "type", "text": "hello"}]))
+        self.assertEqual(r["delivered"], 1, r)
+        self.assertGreaterEqual(r["attempted"], 1)
+        self.assertEqual((r["verified"], r["outcome"]), (False, "partial"))
+        self.assert_no_success_claim(r)
+
+    async def test_refusal_before_input_attempts_nothing(self):
+        self.speak("Click the save button")
+        self.s.deny = True
+        r = await self.s.execute(call("a", [click(500, 500)]))
+        self.assertEqual((r["delivered"], r["attempted"], r["outcome"]), (0, 0, "not_attempted"), r)
+        self.assertEqual(self.sent, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

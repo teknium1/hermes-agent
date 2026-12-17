@@ -11,7 +11,7 @@ REFUSAL_HINTS = {
     "Ambiguous target": "Overlapping controls; ask which tab or button.",
     "Frame too old": "The screen preview was stale.",
     "Sensitive window open": "Hide sensitive windows before continuing.",
-    "Timed out": "Desktop response timed out; check whether the action landed.",
+    "Timed out": "The input may still have reached the app. Inspect the screen before reporting; do not repeat it.",
     "Input unavailable": "Desktop input failed; the cause is unknown.",
     "HUD not ready": "The overlay did not clear in time. No approval was requested.",
     "App unavailable": "The app could not be opened.",
@@ -31,7 +31,7 @@ REFUSAL_HINTS = {
     "Select all exceeds edit scope": "Select only the requested portion. If you cannot locate it, ask.",
     "Key not allowed": "That shortcut cannot be sent on this system; use another.",
     "Invalid key": "Use a key name like ctrl+s, alt+f4, f5 or left.",
-    "Replayed batch": "Repeated input skipped; the outcome is unknown. Check the latest screen before claiming success.",
+    "Replayed batch": "Repeated input skipped; the outcome is unknown. Check the latest screen before reporting.",
     "Cancelled instruction": "The user cancelled.",
     "Incomplete spoken instruction": "Ask what to open or click.",
     "Do not edit applications when labeling the screen": "Use label only for that request.",
@@ -58,13 +58,42 @@ def refusal_reason(exc):
 PRE_DISPATCH_REASONS = frozenset({"No window", "Ambiguous window"})
 
 
-def refusal(reason, delivered=0):
-    if not delivered and reason in {"Frame too old", "No current frame"}:
-        return {"delivered": 0, "error": reason, "hint": "Check the next screen, then retry once if still needed."}
-    hint = REFUSAL_HINTS.get(reason, "Input failed; tell the user briefly.")
-    head = f"Stopped after {delivered} steps: {reason}." if delivered else f"{reason}."
-    return {"delivered": delivered, "error": f"{head} Do not retry.", "hint": hint}
+def refusal(reason, delivered=0, attempted=None):
+    # Delivered counts steps that finished dispatch; attempted also counts a
+    # step whose input may have reached the desktop. Neither is verified.
+    attempted = delivered if attempted is None else attempted
+    outcome = {"attempted": attempted, "verified": False,
+               "outcome": "not_attempted" if not attempted else "partial" if delivered else "uncertain"}
+    if not attempted and reason in {"Frame too old", "No current frame"}:
+        return {"delivered": 0, "error": reason, "hint": "Check the next screen, then retry once if still needed.", **outcome}
+    if attempted > delivered:
+        hint = UNCERTAIN_HINT
+    else:
+        hint = REFUSAL_HINTS.get(reason, "Input failed; tell the user briefly.")
+    if delivered:
+        head = f"Stopped after {delivered} steps: {reason}. Earlier steps were sent but not verified."
+    else:
+        head = f"{reason}."
+    return {"delivered": delivered, "error": f"{head} Do not retry.", "hint": hint, **outcome}
 
+
+UNCERTAIN_HINT = "Outcome unknown: this input may have reached the app. Inspect the screen before reporting; do not repeat it."
+NO_EFFECT_NOTE = ("Input sent but no visible change: it may not take effect or may be invisible. "
+                  "Check the specific result before reporting; correct it only if the screen shows it is still needed.")
+
+
+def batch_outcome(attempted, fresh, evidence):
+    """Attempted input is never success. With a fresh post-input frame the
+    model must still verify the specific effect; without one it is unknown."""
+    if fresh is None:
+        return "unknown"
+    if not fresh:
+        return "unknown"
+    if isinstance(evidence, dict) and not evidence.get("changed_pct") and not evidence.get("regions"):
+        targets = evidence.get("targets") or ()
+        if all(t.get("near") == "unchanged" for t in targets) and evidence.get("input_effect") in (None, "none"):
+            return "no_visible_effect"
+    return "unverified"
 
 def failure_status(reason, delivered):
     """Describe the failure without leaking driver exceptions or claiming the task succeeded."""

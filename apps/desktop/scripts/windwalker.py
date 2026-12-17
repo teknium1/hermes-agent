@@ -18,7 +18,9 @@ from urllib3.exceptions import NewConnectionError
 from .windwalker_screen import DesktopScreen, typing_timeout
 from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
-from .windwalker_feedback import PRE_DISPATCH_REASONS, REFUSAL_HINTS, failure_status, refusal, refusal_reason
+from .windwalker_feedback import (
+    NO_EFFECT_NOTE, PRE_DISPATCH_REASONS, REFUSAL_HINTS, batch_outcome, failure_status, refusal, refusal_reason,
+)
 from .windwalker_intent import (
     _DICTATION, _STOP_WORDS, _VOICE_STOP, readback_only,
     HISTORY_LIMIT, _REPEAT, _literal, _mentioned, _words, action_identity, direct_mode, incomplete_instruction,
@@ -203,6 +205,8 @@ NATIVE_CLICKS = " Click only visible controls in the focused window."
 # copy batch gets a one-off note instead of always-on prompt text.
 COPY_KEYS = frozenset({"ctrl+c", "ctrl+x", "ctrl+insert"})
 CLIPBOARD_NOTE = " You cannot see the clipboard. Read only the newest screen; if unclear, say so."
+
+
 def trace_input_error(call, e):
     if trace.enabled():
         import traceback
@@ -875,7 +879,7 @@ class Session(DesktopScreen):
         self.answered.add(cid)
         if self.queue.qsize() and not result.get("error"):
             result = {**result, "pending": self.queue.qsize(),
-                      "note": "Wait for remaining tool results. Do not speak or repeat queued work."}
+                      "note": "Wait for remaining tool results. Do not speak or repeat queued work. Verify outcomes after the last result."}
         # In fast Live mode a reply normally invites another model turn. Do
         # not start one for intermediate receipts or a suppressed duplicate.
         # A partial sentence needs more microphone input, not another model turn.
@@ -1065,6 +1069,13 @@ class Session(DesktopScreen):
     async def batch_result(self, epoch, annotations, chain, n, steps, before):
         started = time.monotonic() if not n else getattr(self, "acted_at", time.monotonic())
         observed_frame = None
+        evidence_steps, evidence_before = steps, before[0]
+        # New input supersedes an older unobserved batch's comparison.
+        pending = None if n else chain.get("unobserved")
+        chain.pop("unobserved", None)
+        if pending:
+            # A late frame still answers the batch nothing observed yet.
+            evidence_before, evidence_steps = pending
         observe = getattr(self, "observe_after_action", None)
         if not annotations and callable(observe):
             # Outside self.lock: the frame scheduler may need it. The model
@@ -1077,27 +1088,38 @@ class Session(DesktopScreen):
             change = self.screen_change(*before) if observed_frame else "unavailable"
             screen = {"fresh_frame": observed_frame, "screen": change, "frame": self.frame}
             evidence = getattr(self, "change_evidence", None)
-            if observed_frame and n and callable(evidence):
+            if observed_frame and evidence_steps and callable(evidence):
                 # Coarse geometry only (no pixels or text): where this batch's
                 # own input changed the screen, so the model can verify it.
-                found = evidence(before[0], steps)
+                found = evidence(evidence_before, evidence_steps)
                 if found:
                     screen["evidence"] = found
+            if not observed_frame and evidence_steps:
+                chain["unobserved"] = (evidence_before, list(evidence_steps))
             log("observation", **screen, elapsed_ms=round(1000 * (time.monotonic() - started)))
         if n:
             chain["at"] = time.monotonic()
         followups = max(0, FOLLOWUP_BATCHES + 1 - chain["batches"])
         steps_left = max(0, TURN_STEPS - len(self.sent))
         more = followups > 0 and steps_left > 0
+        outcome = "overlay" if annotations else batch_outcome(n, observed_frame, screen.get("evidence"))
+        if not n and observed_frame and not pending and outcome == "no_visible_effect":
+            outcome = "unverified"  # nothing new to compare against
+        note = self.result_note(more, observed_frame, n)
+        if outcome == "no_visible_effect" and more:
+            note = NO_EFFECT_NOTE
         return {
             "delivered": n,
+            "attempted": n,
+            "verified": False,
+            "outcome": outcome,
             "steps": [str(op.get("action")) for op in steps],
             "batch": chain["batches"],
             "followups_left": followups if steps_left else 0,
             "steps_left": steps_left if followups else 0,
             **screen,
             "observations_left": max(0, 2 - chain.get("looks", 0)) if more else 0,
-            "note": self.result_note(more, observed_frame, n)
+            "note": note
             + (CLIPBOARD_NOTE if any(op.get("key") in COPY_KEYS for op in steps) else ""),
         }
 
@@ -1157,9 +1179,14 @@ class Session(DesktopScreen):
             return refusal(reason)
         # A schema correction after delivery invites an endless retry:
         # acknowledge the no-op without claiming delivery.
+        repeat = reason in ("Already done", "Replay blocked")
         return {
             "delivered": 0,
-            **({"duplicate": True} if reason in ("Already done", "Replay blocked") else {}),
+            "attempted": 0,
+            "verified": False,
+            # A repeat was refused, but the earlier input's outcome is still open.
+            "outcome": "unknown" if repeat else "not_attempted",
+            **({"duplicate": True} if repeat else {}),
             "error": ("Repeated input skipped." if reason == "Already done" else f"{reason}. Nothing was done. Do not retry."),
             "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
         }
@@ -1259,6 +1286,7 @@ class Session(DesktopScreen):
             followup=followup,
         )
         n = 0
+        self.uncertain_input = False
         try:
             # Speech authorizes the first batch only while fresh; a follow-up
             # is authorized by the live chain checked in requested_steps().
@@ -1363,6 +1391,7 @@ class Session(DesktopScreen):
                     # Not provably unsent: it may have reached the desktop.
                     self.attempted.append(op["text"])
                 if self.inflight is not None:
+                    self.uncertain_input = True
                     self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
             raise
         finally:
@@ -1380,12 +1409,15 @@ class Session(DesktopScreen):
             chain.update(correctable=True, corrected=True, at=time.monotonic())
             return {
                 "delivered": 0,
+                "attempted": 0,
+                "verified": False,
+                "outcome": "not_attempted",
                 "error": f"{reason}. Nothing was sent.",
                 "hint": f"{REFUSAL_HINTS.get(reason, '')} You may send one corrected batch; do not repeat this one.".strip(),
             }
         # A refused batch ends the chain: no follow-up may build on it.
         self.chain = None
-        return refusal(reason, n)
+        return refusal(reason, n, n + int(bool(getattr(self, "uncertain_input", False))))
 
     def connection_update(self, obj):
         update = obj.get("sessionResumptionUpdate")
