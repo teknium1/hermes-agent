@@ -410,11 +410,10 @@ If the user's speech asks to stop, end or quit sharing or the session, call end_
 Use only explicitly requested consequential actions. Never enter secrets or operate security prompts."""
             + ("" if direct_mode() else " Do not operate terminals, Hermes or payments.")
         )
-        + (
-            " Work silently. No preambles, progress narration or routine confirmations. Speak only to answer a question, give a requested report or resolve a blocker. Never claim an unverified result."
-            if SPEAK
-            else " Be silent; never speak."
-        ),
+        # Live native audio only answers in AUDIO and runs tools NON_BLOCKING: an unneeded spoken turn is billed time before the next call.
+        + " For action requests, use the desktop tool instead of coaching. For guidance, point with labels without operating the app. Never claim an unverified result."
+        + (" Work silently. No preambles, progress narration or routine confirmations. Speak only to answer a question, give a requested report or resolve a blocker."
+           if SPEAK else " The user cannot hear you: your audio is never played. Answer speech and tool results only with tool calls; when done, blocked or unsure, end the turn without words."),
         "tools": [
             {
                 "name": "desktop",
