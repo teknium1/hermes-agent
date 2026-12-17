@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import select
 import subprocess as sp
 import sys
@@ -29,6 +30,21 @@ READ_TIMEOUT_S = 0.6
 START_TIMEOUT_S = 3.0
 MAX_TABS = 200
 MAX_NODES = 4000  # browser chrome only; web documents are never entered
+# Chromium appends tab-group membership to a grouped tab's accessible name and to its frame's name,
+# never to the X window title: "Inbox - Part of group Work", "Inbox - Part of unnamed group".
+GROUP_SUFFIX = re.compile(r"\s+[-–—]\s+part of (?:unnamed group|group\b.*)$", re.IGNORECASE | re.DOTALL)
+
+
+def frame_named(name: str, title: str) -> bool:
+    """A frame's accessible name names the X window ``title``: equal, or equal once the active
+    tab's group membership is removed from the tab part (``Inbox - Part of group Work - App``)."""
+    if name == title:
+        return True
+    head, sep, app = title.rpartition(" - ")
+    if not sep or not name.endswith(sep + app):
+        return False
+    inner = name[: -len(sep + app)]
+    return inner != head and GROUP_SUFFIX.sub("", inner) == head
 
 
 # ----- helper side (host Python with gi + Atspi) ---------------------------------------------
@@ -54,7 +70,7 @@ def _serve() -> None:  # pragma: no cover - runs in the host interpreter
         for app in apps:
             for i in range(app.get_child_count()):
                 f = app.get_child_at_index(i)
-                if f is not None and f.get_role() == R.FRAME and (f.get_name() or "") == title:
+                if f is not None and f.get_role() == R.FRAME and frame_named(f.get_name() or "", title):
                     frames.append(f)
         if len(frames) != 1:
             return {"frames": len(frames)}
@@ -219,8 +235,15 @@ def strip_tabs(reply: Optional[dict], hwnd: int, pid: int, geometry: Sequence[in
     out = []
     for i, t in enumerate(reply["tabs"]):
         x, y, w, h = (int(v) for v in t["rect"])
-        if w <= 0 or h <= 0 or not t.get("showing", True):
-            return None  # dropping even one tab changes ambiguity and ordinal positions
+        if not t.get("showing", True):
+            # In a collapsed group (or scrolled off the strip): it still counts for ambiguity and
+            # ordinal positions (dropping it changes both), but it is disabled, so never aimed at.
+            out.append(Tab(name=str(t.get("name", "")), key=f"atspi/{i}", strip="atspi", in_document=False,
+                           selected=None, hwnd=hwnd, pid=pid, rect=(x, y, x + max(w, 0), y + max(h, 0)),
+                           enabled=False, index=i))
+            continue
+        if w <= 0 or h <= 0:
+            return None  # a showing tab without a box: the read is not trustworthy
         if not (gx - slack <= x and x + w <= gx + gw + slack and gy - slack <= y and y + h <= gy + gh + slack):
             return None  # coordinates do not belong to this window: never aim with them
         blockers = tuple((bx, by, bx + bw, by + bh) for bx, by, bw, bh in (tuple(int(v) for v in b) for b in t.get("buttons", ()))
@@ -228,6 +251,8 @@ def strip_tabs(reply: Optional[dict], hwnd: int, pid: int, geometry: Sequence[in
         out.append(Tab(name=str(t.get("name", "")), key=f"atspi/{i}", strip="atspi", in_document=False,
                        selected=None, hwnd=hwnd, pid=pid, rect=(x, y, x + w, y + h),
                        blockers=blockers, index=i))
+    if out and not any(t.enabled for t in out):
+        return None  # nothing on this strip can be aimed at
     return out
 
 

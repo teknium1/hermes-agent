@@ -52,7 +52,31 @@ def test_partial_strip_and_cross_reader_identity():
     assert not A.after_raise([fresh._replace(pid=43)], first, [first, second])
     assert not A.after_raise([fresh], first, [first, second._replace(name="Inbox")])
     raw["tabs"][0]["showing"] = False
-    assert A.strip_tabs(raw, 7, 42, GEO) is None
+    hidden = A.strip_tabs(raw, 7, 42, GEO)
+    assert hidden and [t.enabled for t in hidden] == [False, True]  # kept, never aimed
+
+
+def test_tab_groups_keep_titles_twins_and_hidden_tabs():
+    # Labels and boxes as real Chromium exposes a strip with groups Acme, Billing and collapsed Archive.
+    raw = reply(("Invoice 2026-03 Acme", [238, 0, 224, 41], []),
+                ("Invoice 2026-03 Acme copy - Part of group Acme", [507, 0, 224, 41], []),
+                ("Invoice 2026-03 Acme - Part of group Billing", [713, 0, 224, 41], []),
+                ("Gamma Quarry - Part of group Archive", [994, 0, 18, 41], []),
+                ("Report - Q3 - Part of unnamed group", [994, 0, 224, 41], []))
+    raw["tabs"][3]["showing"] = False  # inside the collapsed group
+    got = A.strip_tabs(raw, 7, 42, GEO)
+    assert got and len(got) == 5
+    with pytest.raises(T.TabError):
+        T.resolve(got, "Invoice 2026-03 Acme", 0, scope="strip")  # a grouped twin is still a twin
+    assert T.resolve(got, "Invoice 2026-03 Acme", 2, scope="strip") is got[2]
+    assert T.title_tabs("Invoice 2026-03 Acme copy - Chromium", got) == [got[1]]
+    assert T.title_tabs("Report - Q3 - Chromium", got) == [got[4]]
+    with pytest.raises(T.TabError):
+        T.resolve(got, "Gamma Quarry", 0, scope="strip")  # collapsed: nothing to click
+    assert T.clear_point(got[4], got)[0] >= 1012  # aimed clear of the hidden tab's box
+    assert A.frame_named("Invoice 2026-03 Acme copy - Part of group Acme - Chromium", "Invoice 2026-03 Acme copy - Chromium")
+    assert A.frame_named("Report - Q3 - Part of unnamed group - Chromium", "Report - Q3 - Chromium")
+    assert not A.frame_named("Inbox - Mail - Chromium", "Inbox - Chromium")
 
 
 class FakeProc:

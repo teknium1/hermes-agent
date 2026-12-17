@@ -30,6 +30,8 @@ import threading
 import time
 from typing import Any, Callable, Iterable, NamedTuple, Optional, Sequence
 
+from .windwalker_atspi import GROUP_SUFFIX
+
 
 class Tab(NamedTuple):
     name: str
@@ -93,7 +95,7 @@ _FILLER = re.compile(r"\b(?:switch|go|change|move|jump|back)\s+to\b|\b(?:click|o
 
 def norm(label: str) -> str:
     text = re.sub(r"\s+", " ", str(label or "")).strip().casefold()
-    return _STATUS.sub("", text).strip()
+    return GROUP_SUFFIX.sub("", _STATUS.sub("", text).strip()).strip()
 
 
 def tab_request(target: str) -> Optional[tuple[str, int]]:
@@ -130,12 +132,13 @@ def _tier(name: str, want: str) -> Optional[int]:
 
 
 def candidates(tabs: Iterable[Tab], title: str) -> list[Tab]:
-    """All tabs in the best matching tier (chrome tabs before document tabs), left to right."""
+    """All tabs in the best matching tier (chrome tabs before document tabs), left to right.
+    Disabled tabs (hidden in a collapsed group) count, so a hidden twin keeps a name ambiguous."""
     want = norm(title)
     if not want:
         return []
-    usable = [t for t in tabs if t.enabled]
-    for group in ([t for t in usable if not t.in_document], [t for t in usable if t.in_document]):
+    tabs = list(tabs)
+    for group in ([t for t in tabs if not t.in_document], [t for t in tabs if t.in_document]):
         tiers = [(_tier(norm(t.name), want), t) for t in group]
         best = min((k for k, _ in tiers if k is not None), default=None)
         if best is not None:
@@ -158,9 +161,11 @@ def resolve(tabs: Iterable[Tab], title: str, ordinal: int = 0, scope: str = "aut
             raise TabError("Ambiguous window", "ambiguous_tab", len(found))  # ordinals are per window
         if not -len(found) <= (ordinal if ordinal < 0 else ordinal - 1) < len(found):
             raise TabError("No window", "no_tab")
-        return found[ordinal if ordinal < 0 else ordinal - 1]
+        found = [found[ordinal if ordinal < 0 else ordinal - 1]]
     if len(found) != 1:
         raise TabError("Ambiguous window", "ambiguous_tab", len(found))
+    if not found[0].enabled:
+        raise TabError("No window", "no_tab")  # disabled or hidden: nothing to select or click
     return found[0]
 
 
