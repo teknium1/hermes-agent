@@ -72,7 +72,20 @@ def owns_window(app, row):
     if _matches_process(row["pid"], app):
         return True
     if row["app_name"].casefold() != "applicationframehost.exe":
-        return False
+        # Some desktop apps delegate their UI to a bundled helper. Require
+        # both the registered parent executable and a child in its install tree.
+        if not app.executable or not row.get("can_focus"):
+            return False
+        import psutil
+
+        try:
+            child = psutil.Process(row["pid"])
+            parent = child.parent()
+            root = ntpath.normcase(ntpath.dirname(app.executable))
+            return bool(parent and _matches_process(parent.pid, app)
+                        and ntpath.commonpath([root, ntpath.normcase(child.exe())]) == root)
+        except (psutil.Error, ValueError, OSError):
+            return False
     # Suspended packaged apps detach their CoreWindow when minimized. The
     # system frame keeps its registered identity even without a child PID.
     import pythoncom
@@ -94,15 +107,27 @@ def owns_window(app, row):
 
 
 def launch(app):
-    import os
-
-    # Activate a catalog entry by its registered ID, never a model-supplied path or arguments.
-    if sys.platform != "win32" or any(ch in app.identity for ch in ("/", "\\", ":")):
+    # Win32 IDs may contain known-folder GUIDs and backslashes. Invoke the
+    # registered Shell item itself, never a path built from model input.
+    if sys.platform != "win32":
         raise ValueError("App unavailable")
+    import pythoncom
+    import win32com.client
+
+    pythoncom.CoInitialize()
     try:
-        os.startfile("shell:AppsFolder\\" + app.identity)
-    except OSError as exc:
+        folder = win32com.client.Dispatch("Shell.Application").NameSpace("shell:AppsFolder")
+        for item in folder.Items():
+            if item.Path == app.identity and item.Name == app.name and (
+                item.ExtendedProperty("System.Link.TargetParsingPath") or ""
+            ) == app.executable:
+                item.InvokeVerb()
+                return
+        raise ValueError("App unavailable")
+    except (pythoncom.com_error, AttributeError) as exc:
         raise ValueError("App unavailable") from exc
+    finally:
+        pythoncom.CoUninitialize()
 
 
 def restore_app(app, guard):
