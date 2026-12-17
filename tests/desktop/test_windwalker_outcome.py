@@ -180,6 +180,22 @@ class Outcome(Base):
         self.assertEqual((r["verified"], r["outcome"]), (False, "partial"))
         self.assert_no_success_claim(r)
 
+    async def test_partial_error_observes_without_reopening_input(self):
+        self.speak("Scroll down and click the button")
+        async def step(op, epoch):
+            self.sent.append(op)
+            if len(self.sent) == 2:
+                raise RuntimeError("driver lost its window")
+        self.s.step = step
+        self.frames(lit(self.before))
+        r = await self.s.execute(call("a", [{"action": "scroll", "direction": "down"}, click(500, 500)]))
+        self.assertTrue(r.get("fresh_frame"), r)
+        self.assertEqual((r["frame"], r["outcome"], r["verified"]), (self.s.frame, "partial", False))
+        self.assertIsNone(self.s.chain)
+        again = await self.s.execute(call("b", [click(123, 456)]))
+        self.assertEqual(again["delivered"], 0)
+        self.assertEqual(len(self.sent), 2)
+
     async def test_refusal_before_input_attempts_nothing(self):
         self.speak("Click the save button")
         self.s.deny = True

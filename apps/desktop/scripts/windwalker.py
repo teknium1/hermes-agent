@@ -1242,6 +1242,7 @@ class Session(SpeechSettle, DesktopScreen):
             followup=followup,
         )
         n = 0
+        annotations = False
         self.uncertain_input = False
         self.input_started = False
         try:
@@ -1333,7 +1334,18 @@ class Session(SpeechSettle, DesktopScreen):
                 receipt["note"] = "Named tab selected at listed steps (1-based); no other effect confirmed. " + receipt["note"]
             return self.speaking_result(call, receipt)
         except INPUT_ERRORS as e:
-            return self.failed_batch(call, steps, n, chain, e)
+            receipt = self.failed_batch(call, steps, n, chain, e)
+            # Wait outside the input lock. A partial result needs a current view,
+            # not permission to resend the batch or finish it on another surface.
+            observe = getattr(self, "observe_after_action", None)
+            if (receipt.get("attempted") and epoch == self.epoch and callable(observe)
+                    and not self.paused and not self.stop.is_set() and not annotations):
+                fresh = await observe(epoch)
+                receipt["fresh_frame"] = bool(fresh and epoch == self.epoch and not self.paused and not self.stop.is_set())
+                if receipt["fresh_frame"]:
+                    receipt["frame"] = self.frame
+                    receipt["hint"] += " Check the new view before reporting. Do not send more input."
+            return receipt
 
     async def dispatch_step(self, call, op, epoch, n, chain):
         marked = getattr(self, "acted_at", 0.0)
