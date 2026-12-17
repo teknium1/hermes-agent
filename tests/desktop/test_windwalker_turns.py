@@ -260,6 +260,39 @@ class CrossTurn(Base):
                 self.speak(words)
                 self.assertEqual(self.s.requested_steps(call("x", [dict(self.TYPE)])), [self.TYPE])
 
+    def test_stale_edit_compares_words_not_characters(self):
+        # Dictating the earlier text again is explicit even without its punctuation.
+        self.s.heard("x")
+        self.s.sent = [{"action": "type", "text": "Hello, world!"}]
+        self.s.new_turn()
+        self.speak("type hello world in the subject line")
+        self.assertFalse(self.s.stale_edit([{"action": "type", "text": "Hello, world!"}]))
+        # A word that merely contains the earlier text does not ask for it.
+        self.s.sent = [{"action": "type", "text": "cat"}]
+        self.s.new_turn()
+        self.speak("concatenate the two files and save")
+        self.assertTrue(self.s.stale_edit([{"action": "type", "text": "cat"}]))
+
+    def test_remember_turn_edits_only_carries_typed_text_forward(self):
+        self.s.sent = [{"action": "key", "key": "end"}, {"action": "type", "text": "  Apples\tand oranges "}]
+        self.s.remember_turn_edits()
+        self.s.sent = []
+        self.s.remember_turn_edits()
+        self.assertEqual(self.s.prior_typed, ["apples and oranges"])
+
+    def test_incomplete_ignores_stranded_prepositions_and_other_languages(self):
+        for words in (
+            "Open the file I was working with",
+            "Switch to the window I copied that from",
+            "Open the folder I moved it to",
+            "Zamknij to",
+            "Mach das Licht an",
+            "Åpne fane to",
+        ):
+            self.assertFalse(W.incomplete_instruction(words), words)
+        for words in ("rename it to", "Can you move it to", "I want to rename it to", "Create a.", "add a line that says"):
+            self.assertTrue(W.incomplete_instruction(words), words)
+
     async def test_incomplete_request_waits_without_consuming_turn(self):
         self.speak("In the file manager, create a")
         r = await self.s.execute(call("a", [LABEL]))

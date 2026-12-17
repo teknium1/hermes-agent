@@ -540,6 +540,11 @@ def _words(text):
     return " ".join(str(text).casefold().split())
 
 
+def _tokens(text):
+    """Space-delimited word sequence, so containment respects word edges."""
+    return " " + " ".join(re.findall(r"\w+", text)) + " "
+
+
 class Session(DesktopScreen):
     # Bound by live_transport.stream before starting this socket's tasks.
     ws: websockets.ClientConnection
@@ -690,10 +695,13 @@ class Session(DesktopScreen):
         spoken = _words(self.turn_text)
         if _REPEAT.search(spoken.rstrip(".!?")) and not re.search(r"\b(?:not|never|don[’']t)\b", spoken):
             return False
+        # Speech names text word for word: punctuation is not spoken, and a
+        # longer word that contains the earlier text does not ask for it.
+        heard = _tokens(spoken)
         return any(
             op.get("action") == "type"
             and (text := _words(op.get("text", ""))) in self.prior_typed
-            and text not in spoken
+            and _tokens(text) not in heard
             for op in steps
         )
 

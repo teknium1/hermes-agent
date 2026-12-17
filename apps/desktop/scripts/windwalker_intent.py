@@ -126,11 +126,21 @@ _DANGLING = re.compile(
     r"(?:^|\W)(?:a|an|the|to|into|onto|of|for|with|from|named|called|titled|saying|says|and|or|then|my|your)[,:]?$",
     re.IGNORECASE,
 )
+# A preposition is also a whole word elsewhere (German "an", Polish "to") and
+# English strands it after a relative clause ("the file I was working with").
+_PREPOSITIONS = frozenset({"an", "to", "into", "onto", "of", "for", "with", "from"})
+_ENGLISH = frozenset({"a", "the", "it", "this", "that", "and", "my", "your", "me", "please", "in", "on"})
+_RELATIVE_CLAUSE = re.compile(r"\w (?<!can )(?<!could )(?<!would )(?<!will )(?<!please )(?:i|we|you|they)\b", re.IGNORECASE)
 
 
 def incomplete_instruction(transcript):
     text = transcript.strip().rstrip(".!?")
     if re.search(r"\b(?:ctrl|control|command|cmd|alt|shift|letter|press|type)[ +]+a$", text, re.IGNORECASE):
+        return False
+    words = re.findall(r"\w+", text.casefold())
+    if words and words[-1] in _PREPOSITIONS and (
+        _ENGLISH.isdisjoint(words[:-1]) or _RELATIVE_CLAUSE.search(text)
+    ):
         return False
     return bool(
         re.fullmatch(
