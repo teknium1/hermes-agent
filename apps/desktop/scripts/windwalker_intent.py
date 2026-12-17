@@ -197,9 +197,12 @@ def approval_summary(steps, transcript):
     # labels and proposed actions still undergo the ordinary consequence check.
     spoken = re.sub(r"\b(?:do not|don't|don’t|never) (?:buy|purchase|pay for) anything\b", "", transcript, flags=re.IGNORECASE)
     # Reject the selection itself: a later tool call can replace it with one keystroke.
-    whole = re.match(r"(?:please )?(?:select all\b|replace (?:the )?(?:entire|whole) (?:document|file|text)\b)", command)
+    whole = re.match(
+        r"(?:in [^,;.!?]+?[, ]+)?(?:please )?(?:replace|rewrite) (?:the )?(?:entire|whole) (?:document|file|text)\b"
+        r"|select all(?: words)?(?: and .*)?$", command,
+    )
     if not whole and any(op["action"] == "key" and op.get("key") == "ctrl+a" for op in steps) and re.search(
-        r"\b(?:lines?|paragraphs?|sentences?|words?|characters?|rows?|cells?|selection)\b", spoken, re.IGNORECASE
+        r"\b(?:lines?|paragraphs?|sentences?|words?|characters?|rows?|cells?|selection|title|heading)\b", spoken, re.IGNORECASE
     ):
         raise ValueError("Select all exceeds edit scope")
     reason = risk_reason(spoken)

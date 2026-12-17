@@ -24,6 +24,16 @@ class CanonicalKey(unittest.TestCase):
         self.assertIsNone(approval_summary(steps, "Replace the entire document with one line of text"))
         self.assertIsNone(approval_summary([key("ctrl+a"), key("ctrl+c")], "Select all words and copy them"))
 
+    def test_select_all_distinguishes_source_scope_from_output_length(self):
+        select = [{"action": "key", "key": "ctrl+a"}]
+        for request in ("In the text editor replace the whole document with exactly one line",
+                        "Rewrite the entire document in three paragraphs"):
+            self.assertIsNone(approval_summary(select, request))
+        for request in ("Select all words in the first paragraph only", "Replace the title only",
+                        "Change one line, don't replace the whole document"):
+            with self.assertRaisesRegex(ValueError, "Select all exceeds edit scope"):
+                approval_summary(select, request)
+
     def test_ordinary_keys_and_chords(self):
         cases = {
             "a": "a", "Z": "z", "7": "7", "F1": "f1", "f12": "f12", "F24": "f24",
