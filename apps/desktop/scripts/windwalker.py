@@ -619,6 +619,7 @@ class Session(DesktopScreen):
 
     async def audio(self):
         samples = []
+        sent = voiced = 0
         while True:
             if self.duplex.gap_active() and not self.listening():
                 # Until the first shared frame, feed writes only to the gap.
@@ -626,11 +627,7 @@ class Session(DesktopScreen):
                 await a.sleep(0.02)
                 continue
             data = await self.duplex.next_frame()
-            if trace.enabled():
-                samples.append(self.duplex.queue_ms)
-                if len(samples) == 32:
-                    log("mic_queue", peak_ms=max(samples), median_ms=sorted(samples)[16])
-                    samples.clear()
+            tracing = trace.enabled()
             if self.duplex.dropped:
                 # Lost microphone audio is otherwise invisible in traces.
                 log("audio-drop", frames=self.duplex.dropped)
@@ -646,6 +643,17 @@ class Session(DesktopScreen):
                         "audio": {"mimeType": "audio/pcm;rate=16000", "data": data}
                     }
                 )
+
+                if tracing:
+                    sent += 1
+                    voiced += int(loud(data))
+            if tracing:
+                # Distinguish queue delay from silence or unsent frames. No audio in traces.
+                samples.append(self.duplex.queue_ms)
+                if len(samples) == 32:
+                    log("mic_queue", peak_ms=max(samples), median_ms=sorted(samples)[16], sent=sent, voiced=voiced)
+                    samples.clear()
+                    sent = voiced = 0
 
     async def send(self, **obj):
         await self.ws.send(json.dumps(obj))

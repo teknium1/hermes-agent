@@ -36,6 +36,24 @@ class MicBurst(unittest.TestCase):
         self.assertEqual(got, list(range(20)))
         self.assertEqual(dropped, 0)
 
+    def test_trace_counts_only_sent_voiced_frames_without_recording_pcm(self):
+        from apps.desktop.scripts import windwalker as worker
+
+        async def run():
+            session = mock.Mock()
+            session.await_speech = False
+            session.duplex = audio.DuplexAudio(lambda *_: None)
+            silence = base64.b64encode(bytes(1024)).decode()
+            session.duplex.next_frame = mock.AsyncMock(side_effect=[pcm(0)] * 12 + [silence] * 20)
+            session.listening.side_effect = [False] * 3 + [True] * 29
+            session.send = mock.AsyncMock()
+            with mock.patch.object(worker.trace, "enabled", return_value=True), mock.patch.object(worker, "log") as log:
+                with self.assertRaises(StopAsyncIteration):
+                    await worker.Session.audio(session)
+                log.assert_called_once_with("mic_queue", peak_ms=0, median_ms=0, sent=29, voiced=9)
+
+        a.run(run())
+
     def test_overflow_and_stale_frames_are_counted(self):
         async def run():
             duplex = audio.DuplexAudio(lambda *_: None)
