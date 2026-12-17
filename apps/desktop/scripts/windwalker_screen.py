@@ -1004,6 +1004,32 @@ class DesktopScreen:
         except (ValueError, TypeError, KeyError, OSError):
             return None
 
+    async def readback_receipt(self, epoch):
+        repeated = getattr(self, "_readback_epoch", None) == epoch
+        signal = getattr(self, "_frame_sent", None)
+        # The video loop tags captures at start, not when the socket drains.
+        # Never reuse a sharp image from before this question.
+        def fresh():
+            shared = getattr(self, "_shared_jpeg", None)
+            return bool(shared and shared[:2] == (epoch, self.frame))
+
+        if not repeated and signal is not None:
+            try:
+                async with a.timeout(2.5):
+                    while epoch == self.epoch and self.listening() and not fresh():
+                        signal.clear()
+                        await signal.wait()
+            except TimeoutError:
+                pass
+        if epoch != self.epoch or self.paused or self.stop.is_set() or getattr(self, "held", False):
+            return {"delivered": 0, "error": "Turn changed. Do not retry."}
+        self._readback_epoch = epoch
+        return {"delivered": 0, "read_only": True, "duplicate": repeated, "frame": self.frame,
+                "fresh_frame": fresh(),
+                "note": "Read-only request. No input sent. Do not retry prior edits. "
+                        + ("Read the current view, not earlier images. Report only visible facts."
+                           if fresh() else "No current view. Say you cannot verify; never use old images.")}
+
     def pending_form_frame(self, epoch):
         # An explicit observe after submit can catch the same loading screen.
         # Give it one more video tick, never delay the input or a changed result.

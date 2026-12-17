@@ -1,8 +1,38 @@
 """A delayed edit must not borrow permission from a readback request."""
+import asyncio
+import base64
+import io
+
+from PIL import Image
+
 from tests.desktop.test_windwalker_turns import Base, call
 
 
 class ReadOnly(Base):
+    async def test_question_waits_for_this_turn_and_attaches_only_the_new_image(self):
+        s = self.s
+        s.live = True
+        self.speak("What does the status say now?")
+        s._frame_sent = asyncio.Event()
+        s._shared_jpeg = (s.epoch - 1, s.frame, "stale")
+        look = call("look", [{"action": "observe"}])
+        task = asyncio.create_task(s.handle_call(look))
+        await asyncio.sleep(0)
+        self.assertFalse(task.done())
+        buf = io.BytesIO()
+        Image.new("RGB", (750, 450), "red").save(buf, "JPEG")
+        s.frame += 1
+        s._shared_jpeg = (s.epoch, s.frame, base64.b64encode(buf.getvalue()).decode())
+        s._frame_sent.set()
+        await asyncio.wait_for(task, 3)
+        reply = self.responses()[0]
+        self.assertTrue(reply["response"]["fresh_frame"])
+        self.assertTrue(reply["response"]["read_only"])
+        image = Image.open(io.BytesIO(base64.b64decode(reply["parts"][0]["inlineData"]["data"])))
+        self.assertGreater(image.getpixel((0, 0))[0], 240)
+        self.assertTrue((await s.execute(look))["duplicate"])
+        self.assertFalse(s.used or s.authorized or s.sent)
+
     async def test_late_edit_during_readback(self):
         self.speak("Change only the number on the second line from 17 to 42. Save the file.")
         self.s.turn_open = False
