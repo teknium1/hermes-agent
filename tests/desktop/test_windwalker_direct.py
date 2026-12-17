@@ -30,6 +30,17 @@ class Direct(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, HUD_WINDWALKER_DIRECT="0"):
             self.assertTrue(seat.blocked(doc))
 
+    async def test_direct_allows_select_all_during_partial_edit(self):
+        gate = IntentGate()
+        gate.guard = Mock()
+        gate.intent_heard("In Notepad change only the number on the second line from 17 to 42. Save the file.")
+        steps = [{"action": "key", "key": "ctrl+a"}, {"action": "key", "key": "home"}]
+        with patch("builtins.print", side_effect=lambda *_a, **_k: gate.intent_reply("cleared")):
+            await gate.authorize(steps, 1)
+            with patch.dict(os.environ, HUD_WINDWALKER_DIRECT="0"):
+                with self.assertRaisesRegex(ValueError, "Select all exceeds edit scope"):
+                    await gate.authorize(steps, 1)
+
     async def test_direct_skips_dialog_but_keeps_the_stopping_gate(self):
         gate = IntentGate()
         gate.guard = Mock()

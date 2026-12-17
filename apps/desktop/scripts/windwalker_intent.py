@@ -297,14 +297,15 @@ def approval_summary(steps, transcript):
     actions = {op["action"] for op in steps}
     if incomplete_instruction(transcript):
         raise ValueError("Incomplete spoken instruction")
-    if actions <= {"label", "clear"}:
+    # Direct testing skips approval heuristics entirely, not just the dialog.
+    if direct_mode() or actions <= {"label", "clear"}:
         return None
     if actions & {"label", "clear"} or (
         _DRAW.search(transcript) and not _NAVIGATE.search(transcript)
     ):
         raise ValueError("Do not edit applications when labeling the screen")
     for op in steps:
-        if not direct_mode() and op["action"] == "open_app" and not re.search(
+        if op["action"] == "open_app" and not re.search(
             r"(?<!\w)" + re.escape(op["text"].strip()) + r"(?!\w)", transcript, re.IGNORECASE
         ):
             raise ValueError("App name required")
