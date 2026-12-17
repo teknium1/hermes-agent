@@ -118,6 +118,36 @@ def use_native_screen():
 X11_TOOLS = ("wmctrl", "xdotool", "xprop", "xrandr")
 
 
+def xwayland_server() -> bool | None:
+    """Whether $DISPLAY is Xwayland (a Wayland desktop), from the server itself.
+
+    Environment variables are inherited and easily stripped; the XWAYLAND
+    extension is not. None when the display cannot be probed.
+    """
+    import ctypes
+    import ctypes.util
+
+    name = ctypes.util.find_library("X11")
+    if not name:
+        return None
+    try:
+        x11 = ctypes.CDLL(name)
+    except OSError:
+        return None
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XQueryExtension.argtypes = [ctypes.c_void_p, ctypes.c_char_p] + [ctypes.POINTER(ctypes.c_int)] * 3
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    display = x11.XOpenDisplay(None)
+    if not display:
+        return None
+    try:
+        out = [ctypes.c_int() for _ in range(3)]
+        return bool(x11.XQueryExtension(display, b"XWAYLAND", *map(ctypes.byref, out)))
+    finally:
+        x11.XCloseDisplay(display)
+
+
 def notify(text: str) -> None:
     # windwalker.emit's wire shape, for refusals before that module can load.
     try:
@@ -186,6 +216,10 @@ def seat_problem() -> str | None:
     missing = [binary for binary in X11_TOOLS if not shutil.which(binary)]
     if missing:
         return f"Windwalker needs {', '.join(missing)} on X11 · install and start again"
+    if xwayland_server():
+        # X11 input and capture reach only Xwayland apps; native Wayland windows
+        # would be invisible to the model and unreachable by its clicks and keys.
+        return "Windwalker cannot see Wayland apps on this desktop · use an X11 session"
     return None
 
 

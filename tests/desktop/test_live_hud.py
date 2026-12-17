@@ -108,6 +108,31 @@ class StartFailures(unittest.TestCase):
             del os.environ["HUD_WINDWALKER"]
             self.assertEqual(live_hud.seat_problem(), "")
 
+    def test_xwayland_display_is_refused_whatever_the_environment_claims(self):
+        # On a Wayland desktop the X11 backend sees and types only into Xwayland
+        # apps: native Wayland windows are missing from captures and window lists.
+        env = {"HUD_OWNER_PID": "1", "HUD_WINDWALKER": "1", "DISPLAY": ":1024"}
+        for claimed in ({"XDG_SESSION_TYPE": "x11"}, {}):
+            with (
+                patch.dict(os.environ, {**env, **claimed}, clear=True),
+                patch.object(sys, "platform", "linux"),
+                patch.object(live_hud.shutil, "which", lambda name: "/usr/bin/" + name),
+                patch.object(live_hud, "xwayland_server", return_value=True, create=True),
+            ):
+                self.assertIn("Wayland", live_hud.seat_problem() or "")
+        for verdict in (False, None):  # a real X server, or one that cannot be probed
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(sys, "platform", "linux"),
+                patch.object(live_hud.shutil, "which", lambda name: "/usr/bin/" + name),
+                patch.object(live_hud, "xwayland_server", return_value=verdict, create=True),
+            ):
+                self.assertIsNone(live_hud.seat_problem())
+
+    def test_xwayland_probe_is_unknown_without_a_reachable_display(self):
+        with patch.dict(os.environ, {"DISPLAY": ":987654"}, clear=True):
+            self.assertIsNone(live_hud.xwayland_server())
+
     def test_permission_and_dependency_refusals_stay_specific(self):
         missing = ImportError("No module named 'websockets'", name="websockets")
         texts = [
