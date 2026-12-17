@@ -538,6 +538,26 @@ class Preflight(unittest.TestCase):
         self.assertTrue(r["supported"], r)
         self.assertFalse(preflight(self.backend(), "freebsd", {})["supported"])
 
+    def test_wayland_without_stacking_or_focus_refuses_before_a_session(self):
+        # Measured on headless GNOME Shell 46: TryCUA lists every window with
+        # z_index null and Linux has no focus probe, so each step would refuse.
+        env = {"WAYLAND_DISPLAY": "wayland-0", "CUA_DRIVER_RS_ENABLE_WAYLAND": "1"}
+
+        def backend(*zs):
+            b = self.backend()
+            b.list_windows = lambda: [
+                {"pid": 10 + i, "window_id": 100 + i, "title": f"w{i}", "z_index": z}
+                for i, z in enumerate(zs)
+            ]
+            return b
+
+        r = preflight(backend(0, 0, 0), "linux", env)
+        self.assertFalse(r["supported"])
+        self.assertIn("Wayland", r["reason"])
+        self.assertIn("front", r["reason"])
+        self.assertTrue(preflight(backend(3, 2, 1), "linux", env)["supported"])
+        self.assertTrue(preflight(backend(0), "linux", env)["supported"])  # one window: nothing to order
+
 
 if __name__ == "__main__":
     unittest.main()

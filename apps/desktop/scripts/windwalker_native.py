@@ -271,6 +271,10 @@ def preflight(
             or not caps["full_screen_capture"]
         ):
             reason = "native Wayland needs TryCUA compositor capture (computer_use.native_wayland + get_desktop_state)"
+        elif _wayland_front_unknown(backend):
+            # Every key, type and focus step would refuse "Frontmost window unknown";
+            # say so before a billable session starts rather than after.
+            reason = "This Wayland desktop does not report which window is in front"
         else:
             gaps.append(
                 "Native Wayland focus/stacking is compositor-defined; frontmost window may be unknown."
@@ -302,6 +306,19 @@ def preflight(
         "capabilities": caps,
         "gaps": gaps,
     }
+
+
+def _wayland_front_unknown(backend: Any) -> bool:
+    """Linux has no focus probe (``focused_app``), so NativeScreen.frontmost needs a
+    distinct z_index among visible windows. True only when windows exist and all tie."""
+    listing = getattr(backend, "list_windows", None)
+    if not callable(listing):
+        return False
+    try:
+        rows = [w for w in listing() if not w.get("off_screen") and str(w.get("title", "")).strip()]
+    except (OSError, RuntimeError, ValueError, TimeoutError):
+        return False  # the session's own refusals still apply per step
+    return len(rows) > 1 and len({w.get("z_index") or 0 for w in rows}) == 1
 
 
 def _mac_grant_reason(status: dict[str, Any]) -> str:
