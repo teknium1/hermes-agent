@@ -172,6 +172,19 @@ class SpeechSettled(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(old.get("awaiting_speech"), old)
         self.assertEqual([op["action"] for op in s.done], ["open_app"])
 
+    async def test_short_correction_while_edit_is_held_invalidates_the_plan(self):
+        s = self.session("Open the file manager and type Reports")
+        s.duplex.feed(LOUD, True, True)
+        await s.execute(call("a", OPEN))
+        s.chain["waiting_frame"] = -1
+        s.heard(" actually")
+        await s.enqueue_calls({"functionCalls": [call("b", TYPE)]})
+        pending = a.create_task(s.execute(s.queue.get_nowait()))
+        await a.sleep(0)
+        s.heard(" no, type Invoices instead.")
+        self.assertTrue((await pending).get("awaiting_speech"))
+        self.assertEqual([op["action"] for op in s.done], ["open_app"])
+
     async def test_stop_during_fast_navigation_turn_blocks_followups(self):
         s = self.session("Open the file manager")
         s.duplex.feed(LOUD, True, True)

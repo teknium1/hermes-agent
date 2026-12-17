@@ -45,11 +45,7 @@ class SpeechSettle:
             unsettled = chain.get("unsettled") if chain and chain.get("epoch") == epoch else None
             if not unsettled:
                 return None
-            if (duplex.voiced - unsettled["voiced"] >= SPEECH_CONTINUED
-                    and call.get("_chunk", self.last_chunk) == unsettled["chunk"]):
-                # The user kept talking (more of the request, or a redirect)
-                # and this plan predates any transcript of it.
-                self.speech_log("plan_before_rest_heard")
+            if call.get("_chunk", self.last_chunk) != self.last_chunk:
                 return self.unheard_receipt()
         elif self.waiting_for_rest():
             # We asked for the rest; nothing new was heard. Never act on the part.
@@ -58,7 +54,13 @@ class SpeechSettle:
                     "error": "Waiting for the rest of the request. Nothing was done.",
                     "hint": "Do not guess the rest or repeat this call."}
         voiced = call.get("_voiced", duplex.voiced)
+        chunk = call.get("_chunk", self.last_chunk)
+        if unsettled and chunk == unsettled["chunk"]:
+            # A later proposal is not evidence that Live heard intervening audio.
+            voiced = min(voiced, unsettled["voiced"])
         continued = lambda: duplex.voiced - voiced
+        if unsettled and continued() >= SPEECH_CONTINUED:
+            return self.unheard_receipt()
         quiet = lambda: time.monotonic() - duplex.last_speech >= SPEECH_QUIET
         if quiet() and continued() < SPEECH_CONTINUED:
             if unsettled and chain is not None:
@@ -81,6 +83,9 @@ class SpeechSettle:
                 return {"delivered": 0, "error": "Turn changed before this call ran; nothing was done. Do not retry.",
                         "hint": "Wait for the user's next instruction."}
         self.speech_log("speech_hold", held_ms=round(1000 * (time.monotonic() - start)), continued=continued(), settled=quiet())
+        if unsettled and chunk != self.last_chunk:
+            # A brief correction during the hold invalidates the queued edit.
+            return self.unheard_receipt()
         if continued() < SPEECH_CONTINUED and quiet():
             if unsettled and chain is not None:
                 chain["unsettled"] = None
