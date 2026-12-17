@@ -525,6 +525,18 @@ class VisualTabClick(unittest.TestCase):
             self.assertFalse([c for c in s.calls if c[0] == "click"])
             self.assertFalse(s.points())
 
+    def test_spoken_switch_overrides_near_match_only_on_strip(self):
+        for words in ("Actually, no. Go to the Maple Street Budget tab instead.",
+                      "Switch to the Maple Street Budget."):
+            s = self.seeded(strip_elements("Docs", "Maple Street Budget", "Maple Street Budgets"),
+                            retitle="Maple Street Budget - Browser")
+            s.wins[0]["title"] = "Docs - Browser"
+            s.turn_text = words
+            self.assertIsNone(s.tab_target(self.click("button", x=320, y=650)))
+            result = s.act(self.click("Maple Street Budgets", x=320), 0)
+            self.assertIsInstance(result, tabs.SelectedTabWindow)
+            self.assertTrue(200 <= s.points()[0][1] < 258)
+
     def test_risk_context_describes_the_named_tab(self):
         s = self.seeded(strip_elements("Docs", "Twitter", "Google", "Mail"))
         op = self.click("Twitter tab")

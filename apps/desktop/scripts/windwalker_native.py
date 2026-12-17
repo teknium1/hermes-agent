@@ -817,7 +817,33 @@ class NativeScreen(DesktopScreen):
             return None
         from .windwalker_tabs import tab_request
 
-        return tab_request(str(op.get("target", "")))
+        model = tab_request(str(op.get("target", "")))
+        spoken = str(getattr(self, "turn_text", "")).strip().casefold()
+        if not spoken or op["action"] != "click":
+            return model
+        # Live can omit "tab" in transcription or label a point with the adjacent
+        # plural title. Prefer an explicit spoken switch only on a real tab strip.
+        match = re.fullmatch(r"(?:(?:actually|no|please|okay|now)[., ]+)*(?:switch|go|jump) to "
+                             r"(?:the )?(.+?)(?: tab)?(?: instead)?[.!?]*", spoken)
+        if not match:
+            return model
+        title = match[1]
+        if model and model[0] == title:
+            return model
+        from .windwalker_tabs import norm
+
+        wid, pid = self.current()
+        reader = self.tab_reader() or SomTabReader(self)
+        try:
+            strip = reader.tabs(wid, pid, documents=False)
+        except (OSError, RuntimeError, TimeoutError):
+            return model
+        x, y = self.native_point(op)
+        if any(norm(t.name) == title for t in strip) and any(
+            t.rect[0] <= x < t.rect[2] and t.rect[1] <= y < t.rect[3] for t in strip
+        ):
+            return title, 0
+        return model
 
     def visual_tab_click(self, op, epoch, wid, pid, geometry, request):
         """A click that names a tab selects that tab by name across the whole strip, not by the
