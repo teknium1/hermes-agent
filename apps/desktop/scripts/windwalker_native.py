@@ -1089,6 +1089,31 @@ class NativeScreen(DesktopScreen):
                 matches.append(e)
         return matches
 
+    def spoken_form_button(self, op, elements, buttons, x, y, heard):
+        # Live can omit target entirely and aim at the status below a button.
+        # Only correct the click immediately following entry, before risk checks.
+        sent = getattr(self, "sent", ())
+        if (not sent or sent[-1].get("action") != "type" or op.get("action") != "click"
+                or isinstance(op, EntryClick) or not self.native_size):
+            return []
+        match = re.search(r"(?:^|[.!?;]\s+|\bthen )(?:please )?click (?:on )?(?:the )?"
+                          r"([^.!?;]+?)(?: button)?(?=[.!?;]|$| and (?:tell|read|report)\b)", heard)
+        if not match or re.search(r"\b(?:cancel|stop|wait|instead|never mind|don't|don’t|do not)\b", heard):
+            return []
+        named = [b for b in buttons if b.role.casefold() == "button" and b.label.strip().casefold() == match[1]]
+        if len(named) != 1:
+            return []
+        left, top, width, height = named[0].bounds
+        if not (left <= x < left + width and 0 < height and
+                max(top - y, y - top - height) <= min(height, self.native_size[1] * .04)):
+            return []
+        for e in elements:
+            a, b, w, h = e.bounds
+            if e is not named[0] and a <= x < a + w and b <= y < b + h and e.role.casefold() not in (
+                    "text", "document", "pane", "window", "group"):
+                return []
+        return named
+
     def align_named_button(self, op, elements, x, y):
         target = str(op.get("target", "")).casefold()
         heard = getattr(self, "_heard", "").casefold()
@@ -1101,7 +1126,9 @@ class NativeScreen(DesktopScreen):
             if re.search(pattern, target) and re.search(pattern, heard):
                 named.append(button)
         if not named and not target and re.search(r"\b(?:open|select|choose|click|pick)\b", heard):
-            named = self.nearby_spoken_labels(elements, x, y, heard)
+            named = self.spoken_form_button(op, elements, buttons, x, y, heard)
+            if not named:
+                named = self.nearby_spoken_labels(elements, x, y, heard)
         if not named and re.search(r"\bsearch\b", target) and re.search(r"\b(box|field|input|bar)\b", target):
             named = [e for e in elements if e.role.casefold() in {"edit", "combobox", "searchbox"}
                      and re.search(r"\bsearch\b", e.label or "", re.IGNORECASE)]

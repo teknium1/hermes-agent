@@ -223,6 +223,27 @@ class Native(unittest.TestCase):
                 s.act(want, 0)
             self.assertFalse([c for c in s.calls if c[0] in ("front", "click")], platform)
 
+    def test_spoken_button_after_typing_corrects_near_miss_only_for_unique_explicit_label(self):
+        s = Fake(self.apps)
+        s.native_size = (3840, 2160)
+        s.sent = [{"action": "type"}]
+        button = el(1, 1290, 1130, 253, 115)
+        button.role, button.label = "Button", "Save draft"
+        status = el(2, 1290, 1301, 255, 77)
+        status.role, status.label = "Text", "Not saved"
+        def point(heard, extra=()):
+            s.__dict__["_heard"] = heard
+            op = {"action": "click", "x": 364, "y": 608}
+            return s.align_named_button(op, [button, status, *extra], *s.native_point(op))
+        spoken = "Set the name to Blue Orchard. Click Save Draft and tell me the number."
+        self.assertEqual(point(spoken), (1416, 1188))
+        self.assertEqual(point(spoken, [button]), (1397, 1313))
+        self.assertEqual(point("Don't click Save Draft."), (1397, 1313))
+        self.assertEqual(point("Type click Save Draft."), (1397, 1313))
+        self.assertEqual(point("Click Save Draft. Wait, cancel that."), (1397, 1313))
+        status.role = "Button"
+        self.assertEqual(point(spoken), (1397, 1313))
+
     def test_optional_named_alignment_handles_lists_and_editable_combos(self):
         s = Fake(self.apps)
         s.native_size = LOGICAL
