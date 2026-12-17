@@ -268,6 +268,9 @@ def retire(session):
     session.await_speech = True
     session.queue = a.Queue()
     session.shots, session.recent, session.active = [], [], None
+    # The replacement stream starts a new turn: keep this one's edits, including
+    # unconfirmed ones, so a stale plan cannot retype them.
+    session.remember_turn_edits()
     session.sent = []
     session.begin_gap()
 

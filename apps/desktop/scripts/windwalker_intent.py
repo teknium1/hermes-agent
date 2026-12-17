@@ -7,6 +7,81 @@ import re
 import secrets
 from typing import TYPE_CHECKING
 
+
+# Speech that deliberately asks for the previous request's edit again without
+# naming it. Deictic only: "save the file again" repeats saving, not typing.
+_REPEAT = re.compile(
+    r"^(?:(?:ok(?:ay)?|please|now|and|then|so)\W+)*"
+    r"(?:repeat(?: (?:that|it|this|the last(?: one| edit)?))?"
+    r"|(?:do|type|write|insert|enter|add|paste) (?:that|it|this|the same(?: text| thing)?)(?: (?:again|once more|here too|too))?"
+    r"|(?:same|that|it) (?:again|once more))"
+    r"(?:\W+(?:please|here|there|now))*\W*$",
+    re.IGNORECASE,
+)
+# A mention preceded by these does not ask for the text.
+_NEGATED = re.compile(r"(?:\b(?:not|never|no|without|except|instead of|rather than|don['’]?t|do not|stop)\b)\W*(?:\w+\W+){0,2}$")
+HISTORY_LIMIT = 256
+# Punctuation that dictation adds or drops at word edges. Symbols that change
+# meaning (+ - . # @ / inside a word) stay significant.
+_EDGE = ".,!?;:\"'“”‘’()[]{}…«»„"
+_SPACELESS = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0e00-\u0e7f]")
+
+
+def _words(text):
+    return " ".join(str(text).casefold().split())
+
+
+def _literal(text):
+    """Dictated form: casefolded words, edge punctuation folded, symbols kept."""
+    words = (w.strip(_EDGE) for w in str(text).casefold().split())
+    return " ".join(w for w in words if w) or _words(text)
+
+
+def _tokens(text):
+    """Space-delimited literal sequence, so containment respects word edges."""
+    return " " + _literal(text) + " "
+
+
+def _mentioned(text, spoken):
+    """True when *spoken* names *text* and does not negate it."""
+    if _SPACELESS.search(text):
+        # Scripts written without spaces: compare characters, not words.
+        return "".join(_literal(text).split()) in "".join(_literal(spoken).split())
+    heard, want = _tokens(spoken), _tokens(text)
+    at = heard.find(want)
+    while at >= 0:
+        if not _NEGATED.search(heard[: at + 1]):
+            return True
+        at = heard.find(want, at + 1)
+    return False
+
+
+# Fields that decide what a step does. Descriptive or unused fields (target,
+# a stray x on type) must not make the same edit look new.
+_EFFECT_FIELDS = {
+    "type": ("text",),
+    "key": ("key",),
+    "focus": ("text",),
+    "open_app": ("text",),
+    "label": ("x", "y", "text"),
+    "click": ("x", "y"),
+    "double_click": ("x", "y"),
+    "right_click": ("x", "y"),
+    "scroll": ("x", "y", "direction"),
+}
+
+
+def action_identity(op):
+    fields = _EFFECT_FIELDS.get(op.get("action"))
+    if fields is None:
+        return {k: v for k, v in op.items() if k != "target"}
+    out = {"action": op.get("action"), **{k: op[k] for k in fields if k in op}}
+    if out["action"] == "type" and isinstance(out.get("text"), str):
+        # Same words with only edge punctuation or spacing changed: one edit.
+        out["text"] = _literal(out["text"])
+    return out
+
+
 def direct_mode():
     """Opt-in for interactive Windwalker testing, never selected by a model call."""
     return os.getenv("HUD_WINDWALKER_DIRECT") == "1"

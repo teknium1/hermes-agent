@@ -18,7 +18,9 @@ from urllib3.exceptions import NewConnectionError
 from .windwalker_screen import DesktopScreen, typing_timeout
 from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
-from .windwalker_intent import direct_mode, incomplete_instruction
+from .windwalker_intent import (
+    HISTORY_LIMIT, _REPEAT, _literal, _mentioned, _words, action_identity, direct_mode, incomplete_instruction,
+)
 from . import windwalker_trace as trace
 
 from hermes_cli.auth import resolve_nous_access_token
@@ -453,10 +455,6 @@ def conflicting_history(steps):
     )
 
 
-def action_identity(op):
-    return {k: v for k, v in op.items() if k != "target"}
-
-
 def session_spec():
     # Trial only: reasoning affects latency and can add spoken filler. The
     # gateway locks generation settings when it mints the live session token.
@@ -590,20 +588,6 @@ FOLLOWUP_HINTS = {
     "Follow-up expired": "Too long since the last step. End your turn and wait for new speech.",
     "Earlier request": "That text was typed for an earlier request. Do only what the latest speech asks; if unclear, end your turn.",
 }
-# Speech that deliberately asks for an earlier edit again.
-_REPEAT = re.compile(
-    r"\b(?:repeat|(?:do|type|write|insert|enter|add) the same(?: text| thing)?|again$|once more$)\b",
-    re.IGNORECASE,
-)
-
-
-def _words(text):
-    return " ".join(str(text).casefold().split())
-
-
-def _tokens(text):
-    """Space-delimited word sequence, so containment respects word edges."""
-    return " " + (" ".join(re.findall(r"\w+", text)) or text) + " "
 
 
 class Session(DesktopScreen):
@@ -616,7 +600,12 @@ class Session(DesktopScreen):
         self.epoch = 0
         self.stop = a.Event()
         self.sent = []
+        # Typed text that may have reached the desktop: delivered, or marked for
+        # dispatch with an uncertain outcome. Session-scoped, most recent first.
         self.prior_typed = []
+        self.last_typed = []
+        self.attempted = []
+        self.dispatching = None
         self.no_action_epoch = None
         self.last_call = 0.0
         self.used = True
@@ -758,23 +747,39 @@ class Session(DesktopScreen):
         keep = self.holdable() and (self.live or rotating or self.duplex.gap_active())
         self.duplex.flush(discard_input=not keep)
 
+    def mark(self, epoch):
+        super().mark(epoch)
+        # Input may reach the desktop from here on, whatever the outcome.
+        op = self.dispatching
+        if op is not None and op.get("action") == "type" and isinstance(op.get("text"), str):
+            self.attempted.append(op["text"])
+
     def remember_turn_edits(self):
-        # Text typed for an earlier request must not leak into the next one.
-        typed = [_words(op["text"]) for op in self.sent if op.get("action") == "type"]
-        self.prior_typed = (typed + self.prior_typed)[:20]
+        # Text typed for an earlier request must not leak into the next one,
+        # including input whose delivery was never confirmed.
+        typed = [_words(op["text"]) for op in self.sent if op.get("action") == "type" and isinstance(op.get("text"), str)]
+        typed += [_words(t) for t in self.attempted]
+        self.attempted = []
+        typed = list(dict.fromkeys(typed))
+        if not typed:
+            return
+        self.last_typed = typed
+        self.prior_typed = (typed + [t for t in self.prior_typed if t not in typed])[:HISTORY_LIMIT]
 
     def stale_edit(self, steps):
         spoken = _words(self.turn_text)
-        if _REPEAT.search(spoken.rstrip(".!?")) and not re.search(r"\b(?:not|never|don[’']t)\b", spoken):
-            return False
-        # Speech names text word for word: punctuation is not spoken, and a
-        # longer word that contains the earlier text does not ask for it.
-        heard = _tokens(spoken)
-        previous = {_tokens(value) for value in self.prior_typed}
+        # "Do that again" names only the previous request's edits.
+        repeat = bool(_REPEAT.search(spoken))
+        again = {_literal(t) for t in self.last_typed} if repeat else set()
+        # Speech names text word for word: edge punctuation is not spoken, a
+        # longer word that contains the earlier text does not ask for it, and
+        # symbols inside words (C++, 9.99) must match.
+        previous = {_literal(value) for value in self.prior_typed}
         return any(
             op.get("action") == "type"
-            and (text := _tokens(_words(op.get("text", "")))) in previous
-            and text not in heard
+            and (text := _literal(op.get("text", ""))) in previous
+            and text not in again
+            and not _mentioned(text, spoken)
             for op in steps
         )
 
@@ -1086,8 +1091,9 @@ class Session(DesktopScreen):
             return []
         # Descriptive metadata must not defeat replay protection. A model that
         # resends the tail of the delivered batch gets only the new steps.
-        for k in range(min(len(self.sent), len(steps)), 0, -1):
-            if self.sent[-k:] == [action_identity(op) for op in steps[:k]]:
+        sent = [action_identity(op) for op in self.sent]
+        for k in range(min(len(sent), len(steps)), 0, -1):
+            if sent[-k:] == [action_identity(op) for op in steps[:k]]:
                 steps = steps[k:]
                 break
         fp = json.dumps([action_identity(op) for op in steps], sort_keys=True)
@@ -1095,7 +1101,7 @@ class Session(DesktopScreen):
             not steps
             or fp in chain["fps"]
             or any(
-                action_identity(op) in self.sent
+                action_identity(op) in sent
                 for op in steps
                 if op.get("action") == "type"
                 or op.get("key") in ("ctrl+v", "ctrl+z")
@@ -1404,6 +1410,7 @@ class Session(DesktopScreen):
 
     async def dispatch_step(self, call, op, epoch, n, chain):
         marked = getattr(self, "acted_at", 0.0)
+        self.dispatching = op
         try:
             with trace.span("input", call_id=call.get("id"), index=n, action=op["action"],
                             shortcut=op.get("key"), x=op.get("x"), y=op.get("y"),
@@ -1412,9 +1419,15 @@ class Session(DesktopScreen):
         except (a.CancelledError, ValueError) as e:
             if self.pre_dispatch(e, n, marked):
                 chain["unsent"] = True
-            elif self.inflight is not None:
-                self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
+            else:
+                if op.get("action") == "type" and isinstance(op.get("text"), str):
+                    # Not provably unsent: it may have reached the desktop.
+                    self.attempted.append(op["text"])
+                if self.inflight is not None:
+                    self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
             raise
+        finally:
+            self.dispatching = None
 
     def failed_batch(self, call, steps, n, chain, e):
         reason = refusal_reason(e)
