@@ -33,6 +33,8 @@ class DuplexAudio:
         self.queue_ms = 0
         self.last = 0.0
         self.last_speech = 0.0
+        # Loud frames kept for a stream; the speech gate compares counts.
+        self.voiced = 0
         # Open from begin_gap until the replacement stream drains it.
         self.gap = None
         self.overflowed = False
@@ -65,6 +67,7 @@ class DuplexAudio:
             return
         if loud(data):
             self.last_speech = self.last
+            self.voiced += 1
 
     def begin_gap(self, holdable):
         # Frames still queued were never sent: they lead the gap, once.

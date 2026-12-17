@@ -524,6 +524,17 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
 # model cannot loop: extra batches per spoken turn, total steps per turn, and
 # the longest pause between a delivered batch and its follow-up.
 FIRST_INPUT_WINDOW = 8.0
+# Speech-complete gate for the first batch of a turn. Live ends server turns
+# at 0.2-0.44 s pauses inside one sentence, so a plan can arrive while the user
+# is still talking. Offline replay of e2e3 traces: intra-sentence silences of
+# up to 288 ms; finished sentences reached the call with >= 0.78 s of silence
+# (or 0.15 s, then none) and 0 voiced frames after it; premature calls were
+# followed by 1.4-3.6 s of voiced frames. Hold until SPEECH_QUIET of local
+# silence (cap SPEECH_HOLD_CAP); more than SPEECH_CONTINUED voiced frames after
+# the call arrived means the plan predates the request.
+SPEECH_QUIET = 0.6
+SPEECH_HOLD_CAP = 6.0
+SPEECH_CONTINUED = 10  # 32 ms frames: ~0.32 s, above a trailing syllable
 FOLLOWUP_BATCHES = 4
 TURN_STEPS = 24
 FOLLOWUP_WINDOW = 20.0
@@ -1151,6 +1162,42 @@ class Session(DesktopScreen):
             "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
         }
 
+    async def speech_settled(self, call, epoch):
+        """Hold a first batch until the user's microphone is quiet.
+
+        None: act now (validated afterwards against the latest transcript).
+        A finished sentence costs one comparison. A plan the user kept talking
+        past is refused silently without consuming the turn, so the complete
+        request can still act; nothing queued from that plan may run either.
+        """
+        if self.used:
+            return None
+        duplex = self.duplex
+        voiced = call.get("_voiced", duplex.voiced)
+        quiet = lambda: time.monotonic() - duplex.last_speech >= SPEECH_QUIET
+        if quiet() and duplex.voiced - voiced < SPEECH_CONTINUED:
+            return None
+        start = time.monotonic()
+        while not quiet() and time.monotonic() - start < SPEECH_HOLD_CAP:
+            await a.sleep(0.04)
+            if self.paused or self.stop.is_set():
+                return {"delivered": 0, "error": "Paused. Do not retry."}
+            if self.epoch != epoch:
+                log("stale_call")
+                return {"delivered": 0, "error": "Turn changed before this call ran; nothing was done. Do not retry.",
+                        "hint": "Wait for the user's next instruction."}
+        continued = duplex.voiced - voiced
+        log("speech_hold", held_ms=round(1000 * (time.monotonic() - start)), continued=continued, settled=quiet())
+        if continued < SPEECH_CONTINUED and quiet():
+            return None
+        log("plan_before_speech_end")
+        return {
+            "delivered": 0,
+            "awaiting_speech": True,
+            "error": "The user was still speaking when this was planned. Nothing was done.",
+            "hint": "Plan again from the user's complete request. Do not repeat this call.",
+        }
+
     async def execute(self, call):
         if self.paused or self.stop.is_set():
             return {"delivered": 0, "error": "Paused. Do not retry."}
@@ -1161,6 +1208,9 @@ class Session(DesktopScreen):
                 return await self.look_again(epoch)
             except ValueError:
                 return refusal("Stopped")
+        held = await self.speech_settled(call, epoch)
+        if held is not None:
+            return held
         steps = self.requested_steps(call)
         if not steps:
             return self.rejected_steps(followup)
@@ -1348,7 +1398,7 @@ class Session(DesktopScreen):
                 await self.respond(call, {"error": "Paused. Do not retry."})
             else:
                 queued.add(call["id"])
-                self.queue.put_nowait({**call, "_epoch": self.epoch})
+                self.queue.put_nowait({**call, "_epoch": self.epoch, "_voiced": self.duplex.voiced})
                 self.cancel_speculative_speech()
 
     def cancel_speculative_speech(self):
