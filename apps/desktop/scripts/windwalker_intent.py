@@ -121,6 +121,40 @@ def operation_summary(step):
     return f"{name.replace('_', ' ').capitalize()} at {step['x'] / 10:g}%, {step['y'] / 10:g}%"
 
 
+# Speech cut off mid-request ("create a", "rename it to") names no target yet.
+_DANGLING = re.compile(
+    r"(?:^|\W)(?:a|an|the|to|into|onto|of|for|with|from|named|called|titled|saying|says|and|or|then|my|your)[,:]?$",
+    re.IGNORECASE,
+)
+# A preposition is also a whole word elsewhere (German "an", Polish "to") and
+# English strands it after a relative clause ("the file I was working with").
+_PREPOSITIONS = frozenset({"an", "to", "into", "onto", "of", "for", "with", "from"})
+_ENGLISH = frozenset({
+    "a", "the", "it", "this", "that", "and", "my", "your", "me", "please", "in", "on",
+    "open", "create", "move", "rename", "switch", "add", "copy", "save", "search", "look", "send",
+})
+_RELATIVE_CLAUSE = re.compile(r"\w (?<!can )(?<!could )(?<!would )(?<!will )(?<!please )(?:i|we|you|they)\b", re.IGNORECASE)
+
+
+def incomplete_instruction(transcript):
+    text = transcript.strip().rstrip(".!?")
+    if re.search(r"\b(?:ctrl|control|command|cmd|alt|shift|letter|press|type)[ +]+a$", text, re.IGNORECASE):
+        return False
+    words = re.findall(r"\w+", text.casefold())
+    if words and words[-1] in _PREPOSITIONS and (
+        _ENGLISH.isdisjoint(words[:-1]) or _RELATIVE_CLAUSE.search(text)
+    ):
+        return False
+    return bool(
+        re.fullmatch(
+            r"(?:please )?(?:select|click|open|type|press|click the|select the)[.!?]*",
+            text,
+            re.IGNORECASE,
+        )
+        or _DANGLING.search(text)
+    )
+
+
 def approval_summary(steps, transcript):
     """Fail closed on ambiguous drawing requests. Never infer consent from the screen."""
     if not steps or not transcript.strip():
@@ -138,11 +172,7 @@ def approval_summary(steps, transcript):
     ):
         raise ValueError("Cancelled instruction")
     actions = {op["action"] for op in steps}
-    if re.fullmatch(
-        r"(?:please )?(?:select|click|open|type|press|click the|select the)[.!?]*",
-        transcript.strip(),
-        re.IGNORECASE,
-    ):
+    if incomplete_instruction(transcript):
         raise ValueError("Incomplete spoken instruction")
     if actions <= {"label", "clear"}:
         return None
@@ -160,6 +190,12 @@ def approval_summary(steps, transcript):
     # A negative purchase constraint is not a payment request. Actual control
     # labels and proposed actions still undergo the ordinary consequence check.
     spoken = re.sub(r"\b(?:do not|don't|don’t|never) (?:buy|purchase|pay for) anything\b", "", transcript, flags=re.IGNORECASE)
+    # Reject the selection itself: a later tool call can replace it with one keystroke.
+    whole = re.match(r"(?:please )?(?:select all\b|replace (?:the )?(?:entire|whole) (?:document|file|text)\b)", command)
+    if not whole and any(op["action"] == "key" and op.get("key") == "ctrl+a" for op in steps) and re.search(
+        r"\b(?:lines?|paragraphs?|sentences?|words?|characters?|rows?|cells?|selection)\b", spoken, re.IGNORECASE
+    ):
+        raise ValueError("Select all exceeds edit scope")
     reason = risk_reason(spoken)
     for op in steps:
         if op["action"] in ("click", "double_click", "key"):

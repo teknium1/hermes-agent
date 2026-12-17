@@ -47,6 +47,36 @@ TEXT_INPUT_ROLE = re.compile(
 FORMULA = re.compile(r"[A-Za-z_][\w.]*\s*\(|\||![$A-Za-z]|^\S*:\S*!")
 
 
+def typing_timeout(text):
+    return 10.0 + min(4096, len(text)) / 100
+
+
+TYPE_DRAIN_RESERVE_S = 5.0  # focus verification and worker scheduling
+TYPE_QUIET_S = 0.1  # a ping answered this fast means the target is no longer backlogged
+
+
+def x11_ping(wid, timeout, check):
+    # Xlib error handlers are process-wide; isolate BadWindow and hung X servers.
+    probe = os.path.join(os.path.dirname(__file__), "windwalker_ping.py")
+    deadline = time.monotonic() + timeout
+    check()
+    with sp.Popen([sys.executable, "-I", "-S", probe, str(int(wid)), str(timeout)],
+                  stdout=sp.PIPE, stderr=sp.DEVNULL) as child:
+        try:
+            while (left := deadline - time.monotonic()) > 0:
+                check()
+                try:
+                    out, _ = child.communicate(timeout=min(0.1, left))
+                except sp.TimeoutExpired:
+                    continue
+                check()
+                return json.loads(out) if not child.returncode else False
+            return False
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
 def number(v):
     """0..1000 inclusive integer coordinate; integral floats accepted, bools never."""
     if (
@@ -113,6 +143,167 @@ def parse_xprop(out):
     return props
 
 
+EVIDENCE_GRID = (200, 120)  # cells; coordinates reported in the model's 0..1000 space
+
+
+def _components(mask, w, h):
+    """Change cells grouped with 2-cell reach so a typed word forms one region."""
+    # Runs: hits in one row at most 2 columns apart. Two runs within 2 rows
+    # link iff their column spans come within 2 (span ends are hit cells and
+    # every column inside a span is within 1 of a hit), so union-find over
+    # runs equals the cell flood fill without touching 25 neighbours per cell.
+    runs, rows = [], []  # run = [y, x0, x1, cells]
+    for y in range(h):
+        xs = [x for x, v in enumerate(mask[y * w : (y + 1) * w]) if v]
+        here = []
+        for x in xs:
+            if here and x - runs[here[-1]][2] <= 2:
+                r = runs[here[-1]]
+                r[2], r[3] = x, r[3] + 1
+            else:
+                here.append(len(runs))
+                runs.append([y, x, x, 1])
+        rows.append(here)
+    parent = list(range(len(runs)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for y in range(h):
+        for dy in (1, 2):
+            if y + dy >= h:
+                break
+            top, low = rows[y], rows[y + dy]
+            i = j = 0
+            while i < len(top) and j < len(low):
+                a, b = runs[top[i]], runs[low[j]]
+                if b[1] <= a[2] + 2 and a[1] <= b[2] + 2:
+                    ra, rb = find(top[i]), find(low[j])
+                    if ra != rb:
+                        parent[rb] = ra
+                if a[2] < b[2]:
+                    i += 1
+                else:
+                    j += 1
+    groups = {}
+    for k, (y, x0, x1, n) in enumerate(runs):
+        g = groups.get(find(k))
+        if g is None:
+            groups[find(k)] = [n, x0, y, x1, y]
+        else:
+            g[0] += n
+            g[1], g[2] = min(g[1], x0), min(g[2], y)
+            g[3], g[4] = max(g[3], x1), max(g[4], y)
+    return sorted((tuple(g) for g in groups.values() if g[0] >= 2), reverse=True)
+
+
+def _moved(old, new, cx, cy, w, h):
+    """Shift of the textured patch under a target, in grid cells, or None."""
+    p, s = 5, 10
+    box = (cx - p, cy - p, cx + p + 1, cy + p + 1)
+    if box[0] < 0 or box[1] < 0 or box[2] > w or box[3] > h:
+        return None
+    patch = old.crop(box)
+    lo, hi = patch.getextrema()
+    if hi - lo < 30:
+        return None
+
+    def err(dx, dy):
+        b = (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)
+        if b[0] < 0 or b[1] < 0 or b[2] > w or b[3] > h:
+            return None
+        # Sum of absolute differences; summing the bytes is C-speed.
+        return sum(ImageChops.difference(patch, new.crop(b)).tobytes())
+
+    still = err(0, 0) or 0
+    best = min(
+        (e, dx, dy)
+        for dy in range(-s, s + 1)
+        for dx in range(-s, s + 1)
+        if (dx or dy) and (e := err(dx, dy)) is not None
+    )
+    area = (2 * p + 1) ** 2
+    if best[0] < 0.5 * still and best[0] < 12 * area:
+        return best[1], best[2]
+    return None
+
+
+def action_evidence(before, after, steps):
+    """Compact before/after evidence for the batch's own targets.
+
+    Only coarse geometry: no pixels, OCR or step text leave this function.
+    ``targets`` describe each coordinate step; ``input_effect`` says where
+    keys/typing changed the screen relative to the last targeted point.
+    """
+    w, h = EVIDENCE_GRID
+    old = before.convert("L").resize((w, h), Image.Resampling.BOX)
+    new = after.convert("L").resize((w, h), Image.Resampling.BOX)
+    mask = [v > 18 for v in ImageChops.difference(old, new).tobytes()]
+    comps = _components(mask, w, h)
+
+    def scale(cx, cy):
+        return [cx * 1000 // w, cy * 1000 // h]
+
+    regions = [scale(x0, y0) + scale(x1 + 1, y1 + 1) for _, x0, y0, x1, y1 in comps[:3]]
+    targets, point = [], None
+    points = [op for op in steps if op.get("action") in ("click", "double_click") and "x" in op and "y" in op]
+    for op in points[-4:]:
+        x, y = int(number(op["x"])), int(number(op["y"]))
+        cx, cy = min(w - 1, x * w // 1000), min(h - 1, y * h // 1000)
+        r = 4
+        near = sum(
+            mask[j * w + i]
+            for j in range(max(0, cy - r), min(h, cy + r + 1))
+            for i in range(max(0, cx - r), min(w, cx + r + 1))
+        )
+        target = {"at": [x, y], "near": "changed" if near >= 2 else "unchanged"}
+        if near >= 2 and (shift := _moved(old, new, cx, cy, w, h)):
+            target["moved"] = [shift[0] * 1000 // w, shift[1] * 1000 // h]
+        targets.append(target)
+        point = (x, y)
+    ev = {"changed_pct": round(100 * sum(mask) / len(mask)), "regions": regions}
+    if targets:
+        ev["targets"] = targets
+    # A click is only a useful caret proxy for direct typing. An intervening
+    # shortcut can move the caret, replace the selection or switch controls.
+    last_click = max((i for i, op in enumerate(steps) if op.get("action") in ("click", "double_click")), default=-1)
+    if last_click < 0 or last_click + 1 >= len(steps) or steps[last_click + 1].get("action") != "type":
+        point = None
+    if any(op.get("action") in ("type", "key") for op in steps):
+        if not comps:
+            effect = "none"
+        elif point is None:
+            effect = "visible"
+        else:
+            m = 120  # same area: typing lands at the caret, not the click
+            effect = "elsewhere"
+            for r in regions:
+                if r[0] - m <= point[0] <= r[2] + m and r[1] - m <= point[1] <= r[3] + m:
+                    effect = "near_target"
+                    break
+        ev["input_effect"] = effect
+    return ev
+
+
+
+def x11_input_shape(wid):
+    # A disappearing HUD must not take down the worker via Xlib's fatal error handler.
+    probe = os.path.join(os.path.dirname(__file__), "windwalker_shape.py")
+    try:
+        out = sp.check_output([sys.executable, "-I", probe, str(int(wid))], stderr=sp.DEVNULL, timeout=0.4)
+        return json.loads(out)
+    except (OSError, ValueError, sp.SubprocessError):
+        return None  # unknown shape: the entire HUD stays protected
+
+
+def shape_contains(shapes, x, y):
+    """Point (window-local) inside both the bounding and input shapes."""
+    return all(any(rx <= x < rx + rw and ry <= y < ry + rh for rx, ry, rw, rh in rects) for rects in shapes)
+
+
 class DesktopScreen:
     if TYPE_CHECKING:
 
@@ -130,6 +321,7 @@ class DesktopScreen:
         async def send(self, **obj) -> None: ...
         def intent_heard(self, transcript: str) -> None: ...
         def intent_reply(self, line: str) -> bool: ...
+        def listening(self) -> bool: ...
         async def authorize(self, steps, epoch) -> None: ...
         def intent_reset(self) -> None: ...
 
@@ -249,6 +441,11 @@ class DesktopScreen:
         for w in self.visible():
             left, top, width, height = map(int, w[3:7])
             if left <= x < left + width and top <= y < top + height:
+                # A shaped overlay (the HUD) only owns the pixels it paints;
+                # elsewhere the X server delivers the click to the window below.
+                shapes = x11_input_shape(int(w[0], 16)) if w[2] == self.owner() else None
+                if shapes is not None and not shape_contains(shapes, x - left, y - top):
+                    continue
                 return w
         return None
 
@@ -530,6 +727,43 @@ class DesktopScreen:
         changed = sum(ImageChops.difference(old, new).histogram()[20:])
         return "large_change" if changed > 800 else "little_change"
 
+    def edit_detail(self, result):
+        # Only reuse the JPEG actually sent for this receipt, never a native
+        # capture or an unmasked image. Keep pixels outside the JSON trace.
+        shared = getattr(self, "_shared_jpeg", None)
+        if not shared or not self.listening() or shared[:2] != (self.epoch, result.get("frame")):
+            return {}
+        if not result.get("fresh_frame") or self.frame != result["frame"] or result.get("screen") != "little_change":
+            return {}
+        if "type" not in result.get("steps", ()) or not self.recent:
+            return {}
+        regions = result.get("evidence", {}).get("regions", ())
+        # Prefer a thin horizontal change over a blinking caret or animated panel.
+        lines = [r for r in regions if 0 < r[3] - r[1] <= 50 and r[2] - r[0] >= 2 * (r[3] - r[1])]
+        if not lines:
+            return {}
+        x, y, right, bottom = max(lines, key=lambda r: (r[2] - r[0]) / (r[3] - r[1]))
+        try:
+            with Image.open(io.BytesIO(base64.b64decode(shared[2]))) as im:
+                left = max(0, min(im.width - 480, (x + right) * im.width // 2000 - 240))
+                top = max(0, min(im.height - 100, (y + bottom) * im.height // 2000 - 50))
+                crop = im.crop((left, top, min(im.width, left + 480), min(im.height, top + 100)))
+                buf = io.BytesIO()
+                crop.resize((960, 200), Image.Resampling.LANCZOS).save(buf, "JPEG", quality=92)
+        except (ValueError, OSError):
+            return {}
+        return {"parts": [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(buf.getvalue()).decode()}}]}
+
+    def change_evidence(self, before, steps):
+        """Text-free before/after evidence local to the batch's own targets."""
+        after = self.recent[-1] if self.recent else None
+        if not steps or not isinstance(before, Image.Image) or not isinstance(after, Image.Image):
+            return None
+        try:
+            return action_evidence(before, after, steps)
+        except (ValueError, TypeError, KeyError, OSError):
+            return None
+
     async def observe_after_action(self, epoch: int) -> bool:
         """Wait for the video pump to send an observation captured after input."""
         signal = getattr(self, "_frame_sent", None)
@@ -614,6 +848,7 @@ class DesktopScreen:
                 realtimeInput={"video": {"mimeType": "image/jpeg", "data": data}}
             )
             self.frame += 1
+            self._shared_jpeg = (epoch, self.frame, data) if epoch == self.epoch and not self.paused else None
             self._sent_capture_at = started
             self._frame_sent.set()
             tracer = getattr(rt, "trace", None)
@@ -661,8 +896,13 @@ class DesktopScreen:
         ids = {id(r) for r in self.recent}
         return [s for s in getattr(self, "shots", []) if id(s[1]) in ids]
 
-    def mark(self):
-        """Called immediately before any input is dispatched: every seen frame is now stale."""
+    def mark(self, epoch):
+        """Called immediately before any input is dispatched: every seen frame is now stale.
+
+        Also the last stop gate. A pause or cancellation that lands while the worker
+        thread runs the (slow) frontmost re-check must still refuse this input.
+        """
+        self.guard(epoch)
         self.acted_at = time.monotonic()
 
     def invalidate_frames(self):
@@ -800,14 +1040,17 @@ class DesktopScreen:
             }]
         exact = [w for w in rows if w[9].strip().casefold() == want]
         matches = exact if len(exact) == 1 else rows
+        if not matches:
+            raise ValueError("No window")
         if len(matches) != 1:
             raise ValueError("Ambiguous window")
         wid, pid = int(matches[0][0], 16), int(matches[0][2])
         self.guard(epoch)
-        self.mark()
+        self.mark(epoch)
         front = getattr(self.b, "bring_to_front", None)
         r = front(pid=pid, window_id=wid) if front else None
         if r is None or not getattr(r, "ok", False):
+            self.guard(epoch)  # a slow driver raise may straddle a pause
             self.rt().xd("windowactivate", "--sync", wid)
         self.settle(wid)
         if self.current()[0] != wid:
@@ -828,10 +1071,12 @@ class DesktopScreen:
         w = self.target(x, y)
         if w is not None and self.blocked(w):
             raise ValueError("Protected control")
+        target_id = int(w[0], 16) if w else None
+        parent = self.transient_for(target_id) if target_id else None
         if self.display_layout() != self.layout:
             raise ValueError("Display changed")
         self.guard(epoch)
-        self.mark()
+        self.mark(epoch)
         self.rt().xd(
             "mousemove",
             x,
@@ -841,11 +1086,68 @@ class DesktopScreen:
             2 if name == "double_click" else 1,
             "1",
         )
-        time.sleep(0.08)
-        wid, _ = (
-            self.current()
-        )  # a click that raised a protected surface stops the batch
-        return wid
+        # A click can be eaten by another app's open menu or grab (it only dismisses that
+        # menu). Then focus stays in the other app and later keys of this batch would be
+        # typed there. Require focus to reach the clicked app (or its own dialog) first.
+        end = time.monotonic() + 0.6
+        while True:
+            time.sleep(0.08)
+            wid, pid = self.current()  # a click that raised a protected surface stops the batch
+            if w is None or (str(pid) == w[2] and (
+                wid in (target_id, parent) or self.transient_for(wid) == target_id
+            )):
+                return wid
+            if time.monotonic() >= end:
+                raise ValueError(
+                    "Click did not reach the target window; another window kept focus. Observe and retry"
+                )
+
+    def type_input(self, text, fg, wid, pid, epoch):
+        if sys.platform == "win32" and callable(getattr(self, "frontmost", None)):
+            from .windwalker_win32 import replace_selection
+
+            if replace_selection(wid, pid, text, lambda: self.guard(epoch)):
+                return type("Sent", (), {"ok": True})()
+            if self.current() != (wid, pid):
+                raise ValueError("Focus changed")
+            self.guard(epoch)  # after the slow re-check, immediately before input
+        started = time.monotonic()
+        r = self.b.type_text(text, **fg)
+        if (
+            getattr(r, "ok", False)
+            and sys.platform.startswith("linux")
+            and not callable(getattr(self, "frontmost", None))
+        ):
+            # The driver returns once the events are queued; a long string can still be
+            # backlogged in the app, which then drops the next shortcut (Ctrl+S). Wait for
+            # the target to answer a _NET_WM_PING, which it handles only after every input
+            # event queued before it. Never resend: the text was already delivered.
+            remaining = typing_timeout(text) - TYPE_DRAIN_RESERVE_S - (time.monotonic() - started)
+            if not self.input_drained(wid, epoch, remaining):
+                raise ValueError("Typing not confirmed")
+            if self.current() != (wid, pid):
+                raise ValueError("Focus changed")
+        return r
+
+    def input_drained(self, wid, epoch, timeout):
+        """True once ``wid`` processed all prior input; True when it cannot be asked.
+
+        Toolkits answer a ping when they read it, which can be ahead of key events they
+        have read but not yet dispatched; only a prompt answer shows the backlog is gone.
+        """
+        end = time.monotonic() + timeout
+        while True:
+            self.guard(epoch)
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            took = x11_ping(wid, left, lambda: self.guard(epoch))
+            if took is None:
+                return True
+            if took is False:
+                return False
+            if took < TYPE_QUIET_S:
+                return True
 
     def press(self, key, fg):
         """Win/Super chords go through the guarded native helper; the rest via TryCUA."""
@@ -886,9 +1188,9 @@ class DesktopScreen:
             if self.current() != (wid, pid):
                 raise ValueError("Focus changed")
             fg = {"delivery_mode": "foreground"}
-            self.mark()
+            self.mark(epoch)
             if name == "type":
-                r = self.b.type_text(op["text"], **fg)
+                r = self.type_input(op["text"], fg, wid, pid, epoch)
             elif name == "key":
                 r = self.press(op["key"], fg)
             else:

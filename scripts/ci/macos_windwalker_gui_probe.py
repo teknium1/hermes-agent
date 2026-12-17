@@ -71,6 +71,26 @@ def main() -> int:
         out("driver_start", ok=True, cls=type(b).__name__)
     except Exception as e:
         out("driver_start", ok=False, error=repr(e)[:400], tb=traceback.format_exc()[-800:])
+        try:
+            from apps.desktop.scripts.live_hud import driver_failure
+            out("user_notice", text=driver_failure(e))
+        except Exception as e2:
+            out("user_notice", error=repr(e2)[:200])
+        # Diagnostic only: what the ungranted driver says to the cursor-timing request.
+        try:
+            from tools.computer_use.cua_backend import CuaDriverBackend
+            d = CuaDriverBackend()
+            d.start()
+            try:
+                r = d.call_tool("set_agent_cursor_motion",
+                                {"timing": "fixed", "glide_duration_ms": 1, "dwell_after_click_ms": 0})
+                out("motion_raw", ok=True, result=json.dumps(r, default=str)[:600])
+            except Exception as e3:
+                out("motion_raw", ok=False, error=repr(e3)[:400])
+            finally:
+                d.stop()
+        except Exception as e4:
+            out("motion_raw", ok=False, error=repr(e4)[:400])
         return 1
 
     try:

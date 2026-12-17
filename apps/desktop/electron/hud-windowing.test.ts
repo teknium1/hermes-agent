@@ -7,7 +7,15 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { hudWindowingView, linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
+import { hudWindowingView, linuxOzoneBackend, normalizeHudInputShape, resolveHudWindowing } from './hud-windowing'
+
+test('X11 shape scales outwards and malformed geometry restores the entire HUD', () => {
+  const bar = { x: 1, y: 2, width: 5, height: 3 }
+  assert.deepEqual(normalizeHudInputShape([bar], 1.5), [{ x: 1, y: 3, width: 8, height: 5 }])
+  for (const bad of [{ x: null }, { x: -100 }, { width: 0 }, { y: Infinity }, { width: 1e30 }]) {
+    assert.deepEqual(normalizeHudInputShape([bar, { ...bar, ...bad }], 1), [])
+  }
+})
 
 const X11_SESSION = { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }
 const WAYLAND_SESSION = { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' }

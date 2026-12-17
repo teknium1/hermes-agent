@@ -90,7 +90,7 @@ class Duplex {
         mic.fill(0)
       }
       const tap = e.inputBuffer.getChannelData(2)
-      const near = this.detector && ctx.currentTime < this.until && !this.reference.echo(tap) ? tap : undefined
+      const near = this.detector && ctx.currentTime < this.until && !this.reference.echo(tap, 1) ? tap : undefined
       this.capture(mic, near)
     }
     if (this.detector) {

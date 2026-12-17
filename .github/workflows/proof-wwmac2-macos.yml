@@ -42,7 +42,7 @@ jobs:
             tests/desktop/test_windwalker_visual_click.py tests/desktop/test_windwalker_turns.py \
             tests/desktop/test_windwalker_screen_dialog_key.py tests/desktop/test_windwalker_checkpoint.py \
             tests/desktop/test_windwalker_trace.py tests/desktop/test_windwalker_gap.py \
-            tests/desktop/test_windwalker_mic_burst.py \
+            tests/desktop/test_windwalker_mic_burst.py tests/desktop/test_live_hud.py \
             tests/computer_use tests/tools/test_computer_use.py 2>&1 | tail -60
           rc=${PIPESTATUS[0]}
           echo "pytest_exit=$rc"

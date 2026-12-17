@@ -12,6 +12,75 @@ import sys
 from typing import NamedTuple
 
 
+class _ThreadInfo(c.Structure):
+    _fields_ = [("size", wt.DWORD), ("flags", wt.DWORD), ("active", wt.HWND),
+                ("focus", wt.HWND), ("rest", wt.HWND * 4), ("caret", wt.RECT)]
+
+
+def editable_class(name, style):
+    return name.casefold() in {"edit", "richeditd2dpt", "richedit50w", "richedit20w"} and not (
+        style & (0x20 | 0x800 | 0x08000000)  # password, read-only, disabled
+    )
+
+
+def _writable(user, target, name, wid, pid):
+    """Raise unless target is a visible, writable, non-password editor inside wid's process."""
+    owner = wt.DWORD()
+    user.GetWindowThreadProcessId(target, c.byref(owner))
+    if (not editable_class(name, user.GetWindowLongW(target, -16)) or owner.value != pid
+            or not user.IsChild(wt.HWND(wid), target) or not user.IsWindowVisible(target)):
+        raise ValueError("Protected window")
+    # A password char set by EM_SETPASSWORDCHAR (RichEdit) need not appear in the style bits.
+    mask = c.c_size_t()
+    if not user.SendMessageTimeoutW(target, 0xD2, 0, 0, 2, 500, c.byref(mask)):  # EM_GETPASSWORDCHAR
+        raise ValueError("Input unavailable")  # nothing sent yet
+    if mask.value:
+        raise ValueError("Protected window")
+
+
+def replace_selection(wid, pid, text, guard, user=None, last_error=None):
+    """Insert literal text into a focused native editor. Never retry a sent message.
+
+    False means nothing was sent and the target is not a plain edit control, so the
+    caller may use its ordinary typing route. Every other outcome raises or returns True.
+    """
+    from .windwalker_screen import safe_text
+
+    text = safe_text(text)  # NUL would truncate the wide string; control chars are never typed
+    if user is None:  # pragma: no cover - needs Windows
+        user, last_error = c.WinDLL("user32", use_last_error=True), c.get_last_error
+    last_error = last_error or (lambda: 0)
+    info = _ThreadInfo()
+    info.size = c.sizeof(info)
+    if not user.GetGUIThreadInfo(0, c.byref(info)) or info.active != wid:
+        raise ValueError("Focus changed")
+    target = wt.HWND(info.focus)
+    name = c.create_unicode_buffer(128)
+    if not target.value or not user.GetClassNameW(target, name, len(name)):
+        return False
+    if not editable_class(name.value, 0):
+        return False
+    _writable(user, target, name.value, wid, pid)
+    guard()
+    if not user.GetGUIThreadInfo(0, c.byref(info)) or info.active != wid or info.focus != target.value:
+        raise ValueError("Focus changed")
+    _writable(user, target, name.value, wid, pid)  # style may have flipped during guard()
+    limit = c.c_size_t()
+    if not user.SendMessageTimeoutW(target, 0xD5, 0, 0, 2, 500, c.byref(limit)):  # EM_GETLIMITTEXT
+        raise ValueError("Input unavailable")
+    if limit.value and len(text.encode("utf-16-le")) > 2 * limit.value:
+        raise ValueError("Invalid text")
+    if not user.GetGUIThreadInfo(0, c.byref(info)) or info.active != wid or info.focus != target.value:
+        raise ValueError("Focus changed")
+    guard()  # password and length probes may have blocked while stop was pressed
+    # EM_REPLACESEL with undo enabled. Avoid VK_PACKET coalescing in busy editors.
+    result = c.c_size_t()
+    if not user.SendMessageTimeoutW(target, 0xC2, 1, c.c_wchar_p(text), 2, 1500, c.byref(result)):
+        # ERROR_TIMEOUT: the message stays queued and may still land; never report "nothing done".
+        raise ValueError("Timed out" if last_error() == 1460 else "Input unavailable")
+    return True
+
+
 class InstalledApp(NamedTuple):
     name: str
     identity: str

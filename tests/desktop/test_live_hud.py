@@ -141,6 +141,46 @@ class StartFailures(unittest.TestCase):
         self.assertIn("missing a component", event["text"])
 
 
+    def test_missing_mac_grant_is_named_before_cursor_timing(self):
+        # Without the grants the driver also refuses cursor motion; the user must
+        # learn which grant is missing, not "Live cursor timing unavailable".
+        calls = []
+
+        class FakeDriver:
+            def start(self):
+                calls.append("start")
+
+            def stop(self):
+                calls.append("stop")
+
+            def call_tool(self, name, args):
+                calls.append(name)
+                return {"structuredContent": {}}
+
+        reason = (
+            "Accessibility not granted to CuaDriver: open System Settings > "
+            "Privacy & Security, allow it, then restart Live"
+        )
+        from apps.desktop.scripts import windwalker_native
+        from tools.computer_use import cua_backend
+
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch.object(cua_backend, "CuaDriverBackend", FakeDriver),
+            patch.object(
+                windwalker_native,
+                "preflight",
+                return_value={"supported": False, "reason": reason},
+            ),
+        ):
+            with self.assertRaises(RuntimeError) as caught:
+                live_hud.start_driver()
+        self.assertEqual(str(caught.exception), reason)
+        self.assertEqual(calls, ["start", "stop"])
+        self.assertIn("Accessibility", live_hud.driver_failure(caught.exception))
+        self.assertNotIn("restart Hermes", live_hud.driver_failure(caught.exception))
+
+
 class TestDesktopApproval(unittest.IsolatedAsyncioTestCase):
     def test_display_text_never_authorizes_a_driver_edit(self):
         edit = [{"action": "type", "text": "Project Atlas"}]

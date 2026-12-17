@@ -145,6 +145,14 @@ class Stdin(Base):
 
 
 class Turns(Base):
+    def test_conversational_stop_prefix_split_across_packets(self):
+        self.speak("Okay, please type stop sharing my screen.")
+        self.assertFalse(self.s.stop.is_set())
+        self.s.new_turn()
+        self.speak("Okay,")
+        self.speak(" stop sharing my screen.")
+        self.assertTrue(self.s.stop.is_set())
+
     def test_stop_sharing_not_dictated_text(self):
         self.speak("Type the words stop sharing.")
         self.assertFalse(self.s.stop.is_set())
@@ -217,6 +225,88 @@ class Turns(Base):
             self.assertIn("error", await self.s.execute(c))
 
 
+class CrossTurn(Base):
+    """Trace evidence-20261216-225202: turn 2 retyped turn 1's edit elsewhere."""
+
+    TYPE = {"action": "type", "text": "apples and oranges"}
+
+    def finish_turn(self):
+        self.speak("in the text editor add a new last line that says apples and oranges")
+        self.s.sent = [{"action": "key", "key": "end"}, dict(self.TYPE)]
+        self.s.used = True
+        self.s.new_turn()
+
+    def test_prior_turn_text_not_retyped_by_unrelated_request(self):
+        self.finish_turn()
+        self.speak("In the file manager, create a new folder named Archive")
+        steps = [{"action": "click", "x": 150, "y": 200}, dict(self.TYPE), {"action": "key", "key": "ctrl+s"}]
+        self.assertEqual(self.s.requested_steps(call("x", steps)), [])
+        self.assertEqual(self.s.batch_refusal, "Earlier request")
+
+    def test_reusing_window_is_not_a_request_to_retype(self):
+        self.finish_turn()
+        self.speak("In the same window make a new folder")
+        self.assertTrue(self.s.stale_edit([self.TYPE]))
+
+    def test_shortcut_and_literal_are_complete(self):
+        for words in ("press control A", "Ctrl+A", "type the letter a", "type A"):
+            self.assertFalse(W.incomplete_instruction(words), words)
+        for fragment in ("Create a.", "Create an", "Open an", "Move notes to", "Rename archive to"):
+            self.assertTrue(W.incomplete_instruction(fragment), fragment)
+
+    def test_deliberate_repetition_still_types(self):
+        for words in ("type apples and oranges again", "Do that again", "add Apples and  Oranges here too"):
+            with self.subTest(words=words):
+                self.finish_turn()
+                self.speak(words)
+                self.assertEqual(self.s.requested_steps(call("x", [dict(self.TYPE)])), [self.TYPE])
+
+    def test_stale_edit_compares_words_not_characters(self):
+        # Dictating the earlier text again is explicit even without its punctuation.
+        self.s.heard("x")
+        self.s.sent = [{"action": "type", "text": "Hello, world!"}]
+        self.s.new_turn()
+        self.speak("type hello world in the subject line")
+        self.assertFalse(self.s.stale_edit([{"action": "type", "text": "Hello, world!"}]))
+        # A word that merely contains the earlier text does not ask for it.
+        self.s.sent = [{"action": "type", "text": "cat"}]
+        self.s.new_turn()
+        self.speak("concatenate the two files and save")
+        self.assertTrue(self.s.stale_edit([{"action": "type", "text": "cat"}]))
+        self.assertTrue(self.s.stale_edit([{"action": "type", "text": "hello world"}]))
+
+    def test_remember_turn_edits_only_carries_typed_text_forward(self):
+        self.s.sent = [{"action": "key", "key": "end"}, {"action": "type", "text": "  Apples\tand oranges "}]
+        self.s.remember_turn_edits()
+        self.s.sent = []
+        self.s.remember_turn_edits()
+        self.assertEqual(self.s.prior_typed, ["apples and oranges"])
+
+    def test_incomplete_ignores_stranded_prepositions_and_other_languages(self):
+        for words in (
+            "Open the file I was working with",
+            "Switch to the window I copied that from",
+            "Open the folder I moved it to",
+            "Zamknij to",
+            "Mach das Licht an",
+            "Åpne fane to",
+        ):
+            self.assertFalse(W.incomplete_instruction(words), words)
+        for words in ("rename it to", "Can you move it to", "I want to rename it to", "Create a.", "add a line that says"):
+            self.assertTrue(W.incomplete_instruction(words), words)
+
+    async def test_incomplete_request_waits_without_consuming_turn(self):
+        self.speak("In the file manager, create a")
+        r = await self.s.execute(call("a", [LABEL]))
+        self.assertIn("Incomplete", r["error"])
+        self.assertFalse(self.s.used)
+        self.assertEqual(self.s.authorized, [])
+        self.s.show_label = lambda op: None
+        self.speak(" new folder named Archive")
+        r = await self.s.execute(call("b", [LABEL]))
+        self.assertEqual(r["delivered"], 1)
+
+
 class Receive(Base):
     async def test_talk_over_keeps_microphone_prefix_but_pause_discards_it(self):
         import base64
@@ -229,6 +319,18 @@ class Receive(Base):
         self.s.pause(True)
         self.s.line(packet)
         self.assertTrue(self.s.duplex.frames.empty())
+
+    async def test_wire_boundary_precedes_pause_filter_without_transcript_content(self):
+        self.s.paused = True
+        self.s.ws = FakeWS([{"serverContent": {
+            "inputTranscription": {"text": "private words"}, "turnComplete": True,
+        }}])
+        with patch.object(W, "log") as record, patch.object(W.trace, "transcript") as transcript:
+            await self.s.receive()
+        transcript.assert_not_called()
+        record.assert_any_call("wire_turn", input_text=True, complete=True, interrupted=False,
+                               paused=True, held=False, awaiting=self.s.await_speech, stopped=False)
+        self.assertNotIn("private words", str(record.call_args_list))
 
     async def test_interruption_discards_old_instruction_and_audio(self):
         self.speak("Click the green button")
@@ -307,6 +409,9 @@ class Receive(Base):
         self.assertNotIn("scheduling", self.responses()[1])
         await self.s.handle_call(call("c", [label("two")]))
         self.assertEqual(self.responses()[2].get("scheduling"), "SILENT")
+        self.s.chain = None  # initial error was already reported
+        await self.s.handle_call(call("d", [label("three")]))
+        self.assertEqual(self.responses()[3].get("scheduling"), "SILENT")
 
     async def test_speculative_speech_does_not_play_over_queued_input(self):
         W.SPEAK = self.s.live = True

@@ -41,9 +41,18 @@ _NAMED_X11 = {
 
 
 def needs_native(key, platform: Optional[str] = None) -> bool:
-    """True for a Win/Super chord off macOS (macOS maps meta to Control via TryCUA)."""
+    """Route before delivery; never retry a shortcut after an ambiguous result."""
     platform = platform or sys.platform
-    return isinstance(key, str) and "meta" in key.split("+") and platform != "darwin"
+    if not isinstance(key, str) or platform == "darwin":
+        return False
+    *mods, main = key.split("+")
+    # XAML editors handle navigation in the focused document. Their menus
+    # need not advertise a UIA accelerator for these foreground chords.
+    if platform == "win32" and mods and set(mods) <= {"ctrl", "shift"}:
+        if "ctrl" in mods and main in {"a", "c", "v", "x", "z", "y", "s", "f", "h"}:
+            return True
+        return main in {"home", "end", "pageup", "pagedown", "left", "right", "up", "down"}
+    return "meta" in mods or main == "meta"
 
 
 def x11_session(env=None) -> bool:
@@ -92,7 +101,34 @@ def x11_combo(key):
     return "+".join([_MOD_X11[m] for m in mods] + [name])
 
 
+_EXTENDED_VK = {0x5B, 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5D}
+
+
+def win_events(vks, release_only=False):
+    """(vk, dwFlags) pairs: press in order, release in reverse; extended keys flagged."""
+    keyup, extended = 0x0002, 0x0001
+    downs = [] if release_only else [(vk, 0) for vk in vks]
+    return [(vk, flag | (extended if vk in _EXTENDED_VK else 0))
+            for vk, flag in downs + [(vk, keyup) for vk in reversed(vks)]]
+
+
+def deliver_win(vks, inject):
+    """One SendInput batch. A short count may leave Ctrl/Shift/Win held for the user's
+    next real keystrokes, so release (never re-press) every key before failing."""
+    events = win_events(vks)
+    sent = inject(events)
+    if sent != len(events):  # never release keys we didn't press, especially on a zero count
+        held = min(sent, len(events) - sent)
+        if held > 0:
+            inject(win_events(vks[:held], release_only=True))
+        raise ValueError("Input unavailable")
+
+
 def _send_input_win(vks):  # pragma: no cover - needs Windows
+    deliver_win(vks, _inject_win)
+
+
+def _inject_win(events):  # pragma: no cover - needs Windows
     import ctypes
     from ctypes import wintypes
 
@@ -106,16 +142,11 @@ def _send_input_win(vks):  # pragma: no cover - needs Windows
     class INPUT(ctypes.Structure):
         _fields_ = [("type", wintypes.DWORD), ("u", _U)]
 
-    keyup, extended = 0x0002, 0x0001
-    ext = {0x5B, 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5D}
-    events = [(vk, 0) for vk in vks] + [(vk, keyup) for vk in reversed(vks)]
     arr = (INPUT * len(events))()
     for i, (vk, flag) in enumerate(events):
         arr[i].type = 1  # INPUT_KEYBOARD
-        arr[i].u.ki = KEYBDINPUT(vk, 0, flag | (extended if vk in ext else 0), 0, 0)
-    sent = ctypes.windll.user32.SendInput(len(events), arr, ctypes.sizeof(INPUT))
-    if sent != len(events):  # UIPI or a secure desktop blocked injection
-        raise ValueError("Input unavailable")
+        arr[i].u.ki = KEYBDINPUT(vk, 0, flag, 0, 0)
+    return ctypes.windll.user32.SendInput(len(events), arr, ctypes.sizeof(INPUT))
 
 
 def send(key, platform: Optional[str] = None, env=None,

@@ -86,6 +86,14 @@ def start_driver():
     driver = MacHUDDriver() if sys.platform == "darwin" else CuaDriverBackend()
     driver.start()
     try:
+        # Host gaps (missing macOS grants) first: without them the driver cannot
+        # apply cursor motion either, and that failure would hide the real cause.
+        if use_native_screen():
+            from .windwalker_native import preflight
+
+            result = preflight(driver)
+            if not result["supported"]:
+                raise RuntimeError(result["reason"])
         if motion:
             result = driver.call_tool("set_agent_cursor_motion", motion)
             if (
@@ -95,12 +103,6 @@ def start_driver():
                 != 1
             ):
                 raise RuntimeError("Live cursor timing unavailable")
-        if use_native_screen():
-            from .windwalker_native import preflight
-
-            result = preflight(driver)
-            if not result["supported"]:
-                raise RuntimeError(result["reason"])
         return driver
     except BaseException:
         driver.stop()
@@ -131,7 +133,7 @@ def missing_component(exc: ImportError) -> str:
 def driver_failure(exc: BaseException) -> str:
     """A start-up refusal the user can act on; unknown causes never leak raw exception text."""
     text = str(exc)
-    if "Accessibility and Screen Recording" in text:
+    if "Accessibility and Screen Recording" in text or "not granted to CuaDriver" in text:
         return "Allow Accessibility and Screen Recording for Hermes in System Settings › Privacy & Security, then start Windwalker again"
     if isinstance(exc, ImportError):
         return missing_component(exc)

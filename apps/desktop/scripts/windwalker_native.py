@@ -488,9 +488,23 @@ class NativeScreen(DesktopScreen):
         self.native_size, self.size = logical, im.size
         im.thumbnail((1600, 1000))
         self.last = im.copy()
+        self._grabbed_at = time.monotonic()
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=90)
         return base64.b64encode(buf.getvalue()).decode()
+
+    # A full-screen capture costs 500-700 ms at 4K on Windows. refresh_target grabs right before
+    # every batch click, so the click reuses that grab when no input happened since.
+    GRAB_REUSE_S = 1.5
+
+    def recent_grab(self) -> None:
+        """Ensure a post-input grab; reuse a just-taken one but always re-check the display size."""
+        at = getattr(self, "_grabbed_at", None)
+        if at is None or at <= getattr(self, "acted_at", 0.0) or time.monotonic() - at > self.GRAB_REUSE_S:
+            self.grab()
+            return
+        if self.screen_size() != self.native_size:
+            raise ValueError("Display changed")
 
     def private_frame(self):
         if self.sensitive_visible():
@@ -540,7 +554,7 @@ class NativeScreen(DesktopScreen):
             if self.blocked(rows[0]):
                 raise ValueError("Protected window")
             return self.activate_window(rows[0], epoch)
-        self.mark()
+        self.mark(epoch)
         if not restore_app(app, lambda: self.guard(epoch)):
             launch(app)
         deadline = time.monotonic() + 5
@@ -570,6 +584,10 @@ class NativeScreen(DesktopScreen):
         matches = exact if len(exact) == 1 else rows
         if not matches and sys.platform == "win32":
             return self.focus_tab(available, want, epoch)
+        if not matches:
+            # Zero matches is not ambiguity. Never split a request into title fragments: the
+            # extra text may name another tab in that window, and hidden titles stay unreported.
+            raise ValueError("No window")
         if len(matches) != 1:
             raise ValueError("Ambiguous window")
         return self.activate_window(matches[0], epoch)
@@ -618,7 +636,7 @@ class NativeScreen(DesktopScreen):
     def activate_window(self, row, epoch):
         wid, pid = int(row["window_id"]), int(row["pid"])
         self.guard(epoch)
-        self.mark()
+        self.mark(epoch)
         r = self.b.bring_to_front(pid=pid, window_id=wid)
         if not getattr(r, "ok", False):
             raise ValueError("Focus unavailable")
@@ -815,7 +833,7 @@ class NativeScreen(DesktopScreen):
         if self.label_hidden(op):
             raise ValueError("Target changed")
         seen_geometry = getattr(self, "_requested_geometry", None) or self.frame_geometry()
-        self.grab()
+        self.recent_grab()
         wid, pid = self.current()
         self.accept_active(wid)
         x, y = self.native_point(op)
@@ -839,7 +857,7 @@ class NativeScreen(DesktopScreen):
         if self.current() != (wid, pid):
             raise ValueError("Focus changed")
         self.point_guard(wid, pid, x, y, seen_geometry)  # last check, immediately before input
-        self.mark()
+        self.mark(epoch)
         try:
             # No pid/window_id: x, y are true physical screen pixels (get_screen_size space).
             r = self.b.call_tool(
@@ -907,7 +925,7 @@ class NativeScreen(DesktopScreen):
         self.guard(epoch)
         if self.current() != (wid, pid):
             raise ValueError("Focus changed")
-        self.mark()
+        self.mark(epoch)
         r = self.b.click(
             **target,
             click_count=2 if name == "double_click" else 1,

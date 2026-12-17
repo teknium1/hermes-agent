@@ -157,3 +157,172 @@ export function useHudClickThrough(rootRef: RefObject<HTMLElement | null>): void
     }
   }, [rootRef])
 }
+
+interface ShapeRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** Effectively unseen: hidden, or faded to (near) nothing by any ancestor up to the shell. */
+export function hudInvisible(el: Element, root: Element): boolean {
+  let opacity = 1
+
+  for (let node: Element | null = el; node; node = node.parentElement) {
+    const style = getComputedStyle(node)
+
+    if (style.visibility === 'hidden' || style.display === 'none') {
+      return true
+    }
+
+    const own = Number.parseFloat(style.opacity)
+    opacity *= Number.isFinite(own) ? own : 1
+
+    if (node === root) {
+      break
+    }
+  }
+
+  return opacity < 0.05
+}
+
+/**
+ * The X11 HUD's input shape: the rects of every hit-testable island in the
+ * shell, or `[]` for "the whole window".
+ *
+ * Same source of truth as `hudIgnoresMouse` — the stylesheet's
+ * `pointer-events` — read structurally instead of under a cursor, because X11
+ * gets no cursor feed. An island is an element that takes pointer events
+ * under a parent that does not. Anything that pins the window solid on the
+ * other platforms (a grab, focus beside the shell) answers `[]` here too, as
+ * does a shell that is itself hit-testable: the shape only ever removes area
+ * the page would have ignored anyway.
+ */
+export function hudInputShapeRects(root: Element, active: Element | null, windowFocused: boolean): ShapeRect[] {
+  if (root.querySelector('[data-hud-grabbing]') !== null) {
+    return []
+  }
+
+  if (windowFocused && active !== null && !root.contains(active) && !active.contains(root)) {
+    return []
+  }
+
+  const takesPointer = (el: Element) => getComputedStyle(el).pointerEvents !== 'none'
+
+  if (takesPointer(root)) {
+    return []
+  }
+
+  // The resize frame only matters while the band is up (typing, held, or a
+  // fresh turn); on the idle/ghost HUD its strips are invisible slivers over
+  // the app below. Handles that overlap the bar stay reachable through the
+  // bar's own island.
+  const engaged = ['data-hud-typing', 'data-hud-held', 'data-hud-recent'].some(name => root.hasAttribute(name))
+  const rects: ShapeRect[] = []
+
+  for (const el of root.querySelectorAll('*')) {
+    const parent = el.parentElement
+
+    if (!parent || !takesPointer(el) || takesPointer(parent)) {
+      continue
+    }
+
+    if (!engaged && el.matches('[data-hud-resize]:not([data-hud-grabbing])')) {
+      continue
+    }
+
+    // A faded ghost band keeps its links and approval widgets hit-testable for
+    // the cursor-fed platforms, but on X11 an invisible island is just a hole
+    // that eats clicks meant for the app below.
+    if (hudInvisible(el, root)) {
+      continue
+    }
+
+    const box = el.getBoundingClientRect()
+
+    if (box.width > 0 && box.height > 0) {
+      rects.push({ x: box.left, y: box.top, width: box.width, height: box.height })
+    }
+  }
+
+  return rects
+}
+
+/**
+ * Linux X11 only (`windowing.solid`): keep the window's X input shape equal to
+ * the islands above, so a transparent part of the HUD stops eating clicks
+ * meant for the app below. Recomputed whenever layout, attributes or focus
+ * change; identical answers are not re-sent.
+ */
+export function useHudInputShape(rootRef: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const root = rootRef.current
+    const hud = window.hermesDesktop?.hud
+    const setInputShape = hud?.setInputShape
+
+    if (!root || !setInputShape || !hud?.windowing?.solid) {
+      return
+    }
+
+    let sent = ''
+    let frame = 0
+
+    const apply = () => {
+      frame = 0
+      const islands = hudInputShapeRects(root, document.activeElement, document.hasFocus())
+      // "Whole window" goes out as an explicit rect, never `[]`: after a
+      // setBounds resize Chromium rebuilds a frameless X11 window's default
+      // region as EMPTY (live on :213 — the HUD vanished and took no clicks).
+      const rects = islands.length > 0 ? islands : [{ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }]
+      const signature = JSON.stringify(rects)
+
+      if (signature !== sent) {
+        sent = signature
+        setInputShape(rects)
+      }
+    }
+
+    const schedule = () => {
+      if (!frame) {
+        frame = requestAnimationFrame(apply)
+      }
+    }
+
+    const resize = new ResizeObserver(schedule)
+    resize.observe(root)
+    const mutations = new MutationObserver(schedule)
+    mutations.observe(root, { attributes: true, childList: true, subtree: true })
+    mutations.observe(document.body, { childList: true })
+    const events = ['focusin', 'focusout', 'transitionend', 'animationend'] as const
+
+    for (const name of events) {
+      document.addEventListener(name, schedule, true)
+    }
+
+    // A window resize can drop the X shape (live on :213: setBounds left the
+    // HUD with an EMPTY bounding region — invisible and unclickable — while the
+    // renderer still believed its last answer was applied). Forget the last
+    // answer so the next frame re-sends it.
+    const onWindowResize = () => {
+      sent = ''
+      schedule()
+    }
+
+    window.addEventListener('resize', onWindowResize)
+    apply()
+
+    return () => {
+      cancelAnimationFrame(frame)
+      resize.disconnect()
+      mutations.disconnect()
+
+      for (const name of events) {
+        document.removeEventListener(name, schedule, true)
+      }
+
+      window.removeEventListener('resize', onWindowResize)
+      setInputShape([])
+    }
+  }, [rootRef])
+}

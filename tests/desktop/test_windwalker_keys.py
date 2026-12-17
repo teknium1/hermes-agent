@@ -10,6 +10,20 @@ from apps.desktop.scripts.windwalker_screen import DesktopScreen
 
 
 class CanonicalKey(unittest.TestCase):
+    def test_partial_edit_cannot_start_a_select_all_even_in_a_separate_call(self):
+        request = "Actually. Change that. Last line to say Reports. Final. And save. The file. Again."
+        def key(name):
+            return W.canonical_step({"action": "key", "key": name})
+
+        for name in ("ctrl+a", "cmd+a"):
+            steps = [key(name), key("backspace"), {"action": "type", "text": "Reports Final"}, key("ctrl+s")]
+            for batch in (steps, steps[:1]):
+                with self.assertRaisesRegex(ValueError, "Select all exceeds edit scope"):
+                    approval_summary(batch, request)
+        self.assertIsNone(approval_summary([key("ctrl+end"), key("shift+home")], request))
+        self.assertIsNone(approval_summary(steps, "Replace the entire document with one line of text"))
+        self.assertIsNone(approval_summary([key("ctrl+a"), key("ctrl+c")], "Select all words and copy them"))
+
     def test_ordinary_keys_and_chords(self):
         cases = {
             "a": "a", "Z": "z", "7": "7", "F1": "f1", "f12": "f12", "F24": "f24",
@@ -132,12 +146,26 @@ class SuperKeyRouting(unittest.TestCase):
         self.assertTrue(sk.needs_native("meta+l", "linux"))
         self.assertFalse(sk.needs_native("meta+tab", "darwin"))
         self.assertFalse(sk.needs_native("ctrl+r", "win32"))
+        for key in ("ctrl+a", "ctrl+s", "ctrl+end", "ctrl+home", "ctrl+shift+left", "shift+pagedown"):
+            self.assertTrue(sk.needs_native(key, "win32"))
+            self.assertFalse(sk.needs_native(key, "linux"))
+            self.assertFalse(sk.needs_native(key, "darwin"))
+        self.assertFalse(sk.needs_native("end", "win32"))
         self.assertTrue(sk.supported("win32"))
         self.assertTrue(sk.supported("linux", self.X11))
         self.assertFalse(sk.supported("linux", {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"}))
         self.assertFalse(sk.supported("linux", {"DISPLAY": ":0", "XDG_SESSION_TYPE": "wayland"}))
         self.assertFalse(sk.supported("linux", {}))
         self.assertFalse(sk.supported("freebsd", self.X11))
+
+    def test_direct_edit_requires_an_ordinary_writable_text_control(self):
+        from apps.desktop.scripts.windwalker_win32 import editable_class
+
+        for name in ("Edit", "RichEditD2DPT", "RICHEDIT50W"):
+            self.assertTrue(editable_class(name, 0x10000000))
+            for style in (0x20, 0x800, 0x08000000):
+                self.assertFalse(editable_class(name, style))
+        self.assertFalse(editable_class("EditorPane", 0))
 
     def test_windows_sendinput_vks(self):
         from apps.desktop.scripts import windwalker_superkey as sk

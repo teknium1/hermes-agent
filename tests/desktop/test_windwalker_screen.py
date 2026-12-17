@@ -371,7 +371,7 @@ class Screen(unittest.TestCase):
         self.assertEqual(s.expected, str(0x30))
         self.assertIn(("front", 0x30), s.calls)
         self.assertRaisesRegex(
-            ValueError, "Ambiguous", s.act, {"action": "focus", "text": "bash"}, 0
+            ValueError, "^No window$", s.act, {"action": "focus", "text": "bash"}, 0
         )
         s.act({"action": "focus", "text": "gedit"}, 0)
         self.assertEqual(s.expected, str(0x10))
@@ -446,7 +446,7 @@ class Screen(unittest.TestCase):
                 await release.wait()
 
             s.send = send
-            s.mark()
+            s.mark(s.epoch)
             video = asyncio.create_task(s.video())
             try:
                 await asyncio.wait_for(entered.wait(), 3)
@@ -456,7 +456,7 @@ class Screen(unittest.TestCase):
                 release.set()
                 self.assertTrue(await asyncio.wait_for(observe, 3))
                 self.assertEqual(s.frame, 1)
-                s.mark()
+                s.mark(s.epoch)
                 self.assertFalse(await s.observe_after_action(s.epoch - 1))
             finally:
                 video.cancel()

@@ -15,9 +15,10 @@ from pathlib import Path
 import requests
 import websockets
 from urllib3.exceptions import NewConnectionError
-from .windwalker_screen import DesktopScreen
+from .windwalker_screen import DesktopScreen, typing_timeout
 from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
+from .windwalker_intent import incomplete_instruction
 from . import windwalker_trace as trace
 
 from hermes_cli.auth import resolve_nous_access_token
@@ -192,6 +193,10 @@ PLATFORM_PROMPT = {
     "win32": " Windows: open_app takes the spoken installed app name, never a command.",
 }
 NATIVE_CLICKS = " Click only visible controls in the focused window."
+# Copying is not observing: the model never receives clipboard contents, so a
+# copy batch gets a one-off note instead of always-on prompt text.
+COPY_KEYS = frozenset({"ctrl+c", "ctrl+x", "ctrl+insert"})
+CLIPBOARD_NOTE = " You cannot see the clipboard. Read only the newest screen; if unclear, say so."
 # Model-facing refusal reasons: fixed strings only, never screen text.
 REFUSAL_HINTS = {
     "Ambiguous window": "No unique window matched; ask which window.",
@@ -219,7 +224,9 @@ REFUSAL_HINTS = {
     "Approval expired": "The approval request timed out.",
     "Protected window": "Hermes cannot control this window (Hermes HUD, terminal or administrator).",
     "No current frame": "No fresh screenshot yet; wait for the next instruction.",
-    "Stopped": "The user stopped the session.",
+    "Stopped": "This action was interrupted. Do not resume or replay it.",
+    "Typing not confirmed": "Text may still be arriving. Do not retype or send further input.",
+    "Select all exceeds edit scope": "Select only the requested portion. If you cannot locate it, ask.",
     "Key not allowed": "That shortcut cannot be sent on this system; use another.",
     "Invalid key": "Use a key name like ctrl+s, alt+f4, f5 or left.",
     "Replayed batch": "Those steps were already done.",
@@ -248,6 +255,11 @@ def refusal_reason(exc):
         if text.startswith("Protected window"):
             return "Protected window"
     return type(exc).__name__
+
+
+# Lookup misses that the window code raises before any input. With no
+# mark() during the step they prove nothing reached the desktop.
+PRE_DISPATCH_REASONS = frozenset({"No window", "Ambiguous window"})
 
 
 def refusal(reason, delivered=0):
@@ -517,7 +529,22 @@ FOLLOWUP_HINTS = {
     "Already done": "Input already sent, outcome unknown. Inspect the screen; observe if needed. Do not replay.",
     "Follow-up limit": "Too many follow-up batches for one request. End your turn and tell the user what is left.",
     "Follow-up expired": "Too long since the last step. End your turn and wait for new speech.",
+    "Earlier request": "That text was typed for an earlier request. Do only what the latest speech asks; if unclear, end your turn.",
 }
+# Speech that deliberately asks for an earlier edit again.
+_REPEAT = re.compile(
+    r"\b(?:repeat|(?:do|type|write|insert|enter|add) the same(?: text| thing)?|again$|once more$)\b",
+    re.IGNORECASE,
+)
+
+
+def _words(text):
+    return " ".join(str(text).casefold().split())
+
+
+def _tokens(text):
+    """Space-delimited word sequence, so containment respects word edges."""
+    return " " + (" ".join(re.findall(r"\w+", text)) or text) + " "
 
 
 class Session(DesktopScreen):
@@ -530,6 +557,7 @@ class Session(DesktopScreen):
         self.epoch = 0
         self.stop = a.Event()
         self.sent = []
+        self.prior_typed = []
         self.no_action_epoch = None
         self.last_call = 0.0
         self.used = True
@@ -548,6 +576,8 @@ class Session(DesktopScreen):
         self.cancelled = set()
         self.queue = a.Queue()
         self.executing_epoch = self.quiet_epoch = None
+        # Epoch of audio played since the last turnComplete, if any.
+        self.spoke_epoch = None
         self.inflight = None
         self.beat = time.monotonic()
         self.stdin_buf = b""
@@ -607,6 +637,7 @@ class Session(DesktopScreen):
 
     async def audio(self):
         samples = []
+        sent = voiced = 0
         while True:
             if self.duplex.gap_active() and not self.listening():
                 # Until the first shared frame, feed writes only to the gap.
@@ -614,11 +645,7 @@ class Session(DesktopScreen):
                 await a.sleep(0.02)
                 continue
             data = await self.duplex.next_frame()
-            if trace.enabled():
-                samples.append(self.duplex.queue_ms)
-                if len(samples) == 32:
-                    log("mic_queue", peak_ms=max(samples), median_ms=sorted(samples)[16])
-                    samples.clear()
+            tracing = trace.enabled()
             if self.duplex.dropped:
                 # Lost microphone audio is otherwise invisible in traces.
                 log("audio-drop", frames=self.duplex.dropped)
@@ -635,6 +662,17 @@ class Session(DesktopScreen):
                     }
                 )
 
+                if tracing:
+                    sent += 1
+                    voiced += int(loud(data))
+            if tracing:
+                # Distinguish queue delay from silence or unsent frames. No audio in traces.
+                samples.append(self.duplex.queue_ms)
+                if len(samples) == 32:
+                    log("mic_queue", peak_ms=max(samples), median_ms=sorted(samples)[16], sent=sent, voiced=voiced)
+                    samples.clear()
+                    sent = voiced = 0
+
     async def send(self, **obj):
         await self.ws.send(json.dumps(obj))
 
@@ -650,8 +688,29 @@ class Session(DesktopScreen):
         keep = self.holdable() and (self.live or rotating or self.duplex.gap_active())
         self.duplex.flush(discard_input=not keep)
 
+    def remember_turn_edits(self):
+        # Text typed for an earlier request must not leak into the next one.
+        typed = [_words(op["text"]) for op in self.sent if op.get("action") == "type"]
+        self.prior_typed = (typed + self.prior_typed)[:20]
+
+    def stale_edit(self, steps):
+        spoken = _words(self.turn_text)
+        if _REPEAT.search(spoken.rstrip(".!?")) and not re.search(r"\b(?:not|never|don[’']t)\b", spoken):
+            return False
+        # Speech names text word for word: punctuation is not spoken, and a
+        # longer word that contains the earlier text does not ask for it.
+        heard = _tokens(spoken)
+        previous = {_tokens(value) for value in self.prior_typed}
+        return any(
+            op.get("action") == "type"
+            and (text := _tokens(_words(op.get("text", "")))) in previous
+            and text not in heard
+            for op in steps
+        )
+
     def new_turn(self):
         self.epoch += 1
+        self.remember_turn_edits()
         self.sent = []
         self.used = False
         self.heard_at = 0.0
@@ -674,7 +733,8 @@ class Session(DesktopScreen):
         if len(re.findall(r"\w", self.turn_text)) >= 2:
             self.heard_at = now
         if re.fullmatch(
-            r"(?:please )?(?:shar(?:e in|ing) (?:my |the )?screen|stop (?:wind ?walker|shar(?:e|ing)(?: (?:my |the )?screen)?)|end (?:the |this )?(?:live |wind ?walker )?session)[.!?]*",
+            r"(?:ok(?:ay)?[,.!]?\s+)?(?:please[,.!]?\s+)?"
+            r"(?:shar(?:e in|ing) (?:my |the )?screen|stop (?:wind ?walker|shar(?:e|ing)(?: (?:my |the )?screen)?)|end (?:the |this )?(?:live |wind ?walker )?session)[.!?]*",
             self.turn_text.strip(),
             re.IGNORECASE,
         ):
@@ -689,7 +749,9 @@ class Session(DesktopScreen):
         self.checkpoint.reply = self.pending_transcript = ""
         self.await_speech = True
         self.used = True
+        self.remember_turn_edits()
         self.sent = []
+        self._shared_jpeg = None
         self.recent.clear()
         self.shots = []
         self.active = None
@@ -821,6 +883,7 @@ class Session(DesktopScreen):
                         "id": cid,
                         "name": call.get("name") or "desktop",
                         "response": result,
+                        **({} if silent or result.get("error") else self.edit_detail(result)),
                         **({"scheduling": "SILENT"} if silent else {}),
                     }
                 ]
@@ -894,7 +957,11 @@ class Session(DesktopScreen):
         fut = a.ensure_future(a.to_thread(self.act, op, epoch))
         self.inflight = fut
         try:
-            await a.wait_for(a.shield(fut), 10)
+            timeout = 10.0
+            if sys.platform.startswith("linux") and op.get("action") == "type" and not callable(getattr(self, "frontmost", None)):
+                # A 4K Unicode send alone can take 21s, before waiting for the app to drain.
+                timeout = typing_timeout(op.get("text", ""))
+            await a.wait_for(a.shield(fut), timeout)
         except TimeoutError:
             self.epoch += 1
             emit("action", "Action timed out · check the desktop")
@@ -927,10 +994,16 @@ class Session(DesktopScreen):
         # trailing one without adding a second wait or changing replay identity.
         if len(steps) > 1 and steps[-1] == {"action": "observe"}:
             steps.pop()
+        if self.stale_edit(steps):
+            log("stale_edit_blocked")
+            self.batch_refusal = "Earlier request"
+            return []
         if not self.used:
             return steps
         chain = getattr(self, "chain", None)
-        if not self.sent or not chain or chain["epoch"] != self.epoch:
+        # A batch proven refused before any input leaves its chain open for
+        # one corrected batch; otherwise a follow-up needs delivered input.
+        if not chain or chain["epoch"] != self.epoch or not (self.sent or chain.get("correctable")):
             log("duplicate_blocked")
             self.batch_refusal = "Replay blocked"
             return []
@@ -983,6 +1056,13 @@ class Session(DesktopScreen):
             chain["waiting_frame"] = -1 if observed_frame else self.frame
             change = self.screen_change(*before) if observed_frame else "unavailable"
             screen = {"fresh_frame": observed_frame, "screen": change, "frame": self.frame}
+            evidence = getattr(self, "change_evidence", None)
+            if observed_frame and n and callable(evidence):
+                # Coarse geometry only (no pixels or text): where this batch's
+                # own input changed the screen, so the model can verify it.
+                found = evidence(before[0], steps)
+                if found:
+                    screen["evidence"] = found
             log("observation", **screen, elapsed_ms=round(1000 * (time.monotonic() - started)))
         if n:
             chain["at"] = time.monotonic()
@@ -997,7 +1077,8 @@ class Session(DesktopScreen):
             "steps_left": steps_left if followups else 0,
             **screen,
             "observations_left": max(0, 2 - chain.get("looks", 0)) if more else 0,
-            "note": self.result_note(more, observed_frame, n),
+            "note": self.result_note(more, observed_frame, n)
+            + (CLIPBOARD_NOTE if any(op.get("key") in COPY_KEYS for op in steps) else ""),
         }
 
     @staticmethod
@@ -1035,6 +1116,34 @@ class Session(DesktopScreen):
             raise ValueError("Keep annotations separate from input")
         return annotations
 
+    def pre_dispatch(self, exc, delivered, marked):
+        """True only when this step provably sent no input: nothing earlier in
+        the batch was delivered, the input thread finished (no timeout or
+        cancel) with a pre-input lookup miss, and it never marked dispatch."""
+        fut = self.inflight
+        return (
+            not delivered
+            and type(exc) is ValueError
+            and str(exc) in PRE_DISPATCH_REASONS
+            and fut is not None
+            and fut.done()
+            and not fut.cancelled()
+            and getattr(self, "acted_at", 0.0) == marked
+        )
+
+    def rejected_steps(self, followup):
+        reason = getattr(self, "batch_refusal", None) or "Invalid step"
+        if reason == "Invalid step" and not followup:
+            return refusal(reason)
+        # A schema correction after delivery invites an endless retry:
+        # acknowledge the no-op without claiming delivery.
+        return {
+            "delivered": 0,
+            **({"duplicate": True} if reason in ("Already done", "Replay blocked") else {}),
+            "error": ("Repeated input skipped." if reason == "Already done" else f"{reason}. Nothing was done. Do not retry."),
+            "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
+        }
+
     async def execute(self, call):
         if self.paused or self.stop.is_set():
             return {"delivered": 0, "error": "Paused. Do not retry."}
@@ -1047,16 +1156,15 @@ class Session(DesktopScreen):
                 return refusal("Stopped")
         steps = self.requested_steps(call)
         if not steps:
-            reason = getattr(self, "batch_refusal", None) or "Invalid step"
-            if reason == "Invalid step" and not followup:
-                return refusal(reason)
-            # A schema correction after delivery invites an endless retry:
-            # acknowledge the no-op without claiming delivery.
+            return self.rejected_steps(followup)
+        if not followup and incomplete_instruction(self.turn_text):
+            # Speech cut off mid-request: refuse without consuming the turn so
+            # the finished sentence can still act.
+            log("incomplete_blocked")
             return {
                 "delivered": 0,
-                **({"duplicate": True} if reason == "Already done" else {}),
-                "error": ("Repeated input skipped." if reason == "Already done" else f"{reason}. Nothing was done. Do not retry."),
-                "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
+                "error": "Incomplete spoken instruction. Nothing was done.",
+                "hint": "Wait for the user to finish the request. Do not guess the rest.",
             }
         chain = getattr(self, "chain", None) if followup else None
         self.last_call = time.monotonic()
@@ -1071,11 +1179,7 @@ class Session(DesktopScreen):
             # Speech authorizes the first batch only while fresh; a follow-up
             # is authorized by the live chain checked in requested_steps().
             fresh = followup or 0 < time.monotonic() - self.heard_at < FIRST_INPUT_WINDOW
-            budget = (
-                TURN_STEPS - len(self.sent)
-                if followup
-                else min(12, TURN_STEPS - len(self.sent))
-            )
+            budget = TURN_STEPS - len(self.sent)
             if not (
                 not self.paused
                 and self.turn_text.strip()
@@ -1115,6 +1219,7 @@ class Session(DesktopScreen):
                 if not self.recent:
                     raise ValueError("No current frame")
                 before = (self.recent[-1], self.active)
+                delivered_steps = []
                 for requested in steps:
                     op = (
                         requested.copy()
@@ -1130,16 +1235,9 @@ class Session(DesktopScreen):
                             await check_target(op, epoch)
                         if op["action"] in ("click", "double_click"):
                             await self.refresh_target(op, epoch)
-                        try:
-                            with trace.span("input", call_id=call.get("id"), index=n, action=op["action"],
-                                            shortcut=op.get("key"), x=op.get("x"), y=op.get("y"),
-                                            expected=self.expected, frame=self.frame):
-                                await self.step(op, epoch)
-                        except (a.CancelledError, ValueError):
-                            if self.inflight is not None:
-                                self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
-                            raise
+                        await self.dispatch_step(call, op, epoch, n, chain)
                     n += 1
+                    delivered_steps.append(op)
                     self.checkpoint.actions([requested], 1)
                     if not annotations:
                         self.acted_at = time.monotonic()
@@ -1148,7 +1246,7 @@ class Session(DesktopScreen):
                     self.sent.append(action_identity(requested))
                     emit("action", op.get("key") or op.get("text") or op["action"])
                     await a.sleep(0.12)
-            return await self.batch_result(epoch, annotations, chain, n, steps, before)
+            return await self.batch_result(epoch, annotations, chain, n, delivered_steps, before)
         except (
             ValueError,
             AssertionError,
@@ -1159,14 +1257,40 @@ class Session(DesktopScreen):
             RuntimeError,
             sp.SubprocessError,
         ) as e:
-            reason = refusal_reason(e)
-            trace_input_error(call, e)
-            log("refused", reason=reason, delivered=n)
-            # A refused batch ends the chain: no follow-up may build on it.
-            self.chain = None
-            self.checkpoint.actions(steps[n:], 0, refused=reason)
-            emit("action", f"Action blocked · {reason}")
-            return refusal(reason, n)
+            return self.failed_batch(call, steps, n, chain, e)
+
+    async def dispatch_step(self, call, op, epoch, n, chain):
+        marked = getattr(self, "acted_at", 0.0)
+        try:
+            with trace.span("input", call_id=call.get("id"), index=n, action=op["action"],
+                            shortcut=op.get("key"), x=op.get("x"), y=op.get("y"),
+                            expected=self.expected, frame=self.frame):
+                await self.step(op, epoch)
+        except (a.CancelledError, ValueError) as e:
+            if self.pre_dispatch(e, n, marked):
+                chain["unsent"] = True
+            elif self.inflight is not None:
+                self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
+            raise
+
+    def failed_batch(self, call, steps, n, chain, e):
+        reason = refusal_reason(e)
+        trace_input_error(call, e)
+        log("refused", reason=reason, delivered=n)
+        self.checkpoint.actions(steps[n:], 0, refused=reason)
+        emit("action", f"Action blocked · {reason}")
+        if chain is not None and chain.pop("unsent", False) and not chain.get("corrected"):
+            # Proven pre-dispatch: allow exactly one corrected batch.
+            log("correctable", reason=reason)
+            chain.update(correctable=True, corrected=True, at=time.monotonic())
+            return {
+                "delivered": 0,
+                "error": f"{reason}. Nothing was sent.",
+                "hint": f"{REFUSAL_HINTS.get(reason, '')} You may send one corrected batch; do not repeat this one.".strip(),
+            }
+        # A refused batch ends the chain: no follow-up may build on it.
+        self.chain = None
+        return refusal(reason, n)
 
     def connection_update(self, obj):
         update = obj.get("sessionResumptionUpdate")
@@ -1213,6 +1337,20 @@ class Session(DesktopScreen):
             else:
                 queued.add(call["id"])
                 self.queue.put_nowait({**call, "_epoch": self.epoch})
+                self.cancel_speculative_speech()
+
+    def cancel_speculative_speech(self):
+        # Speech in the same unfinished model turn as new action predicts its
+        # outcome ("Done, I saved it"). Drop what the player still holds and
+        # its transcript; the result decides what is said next. A finished
+        # answer (turnComplete) and the user's microphone are untouched.
+        if self.spoke_epoch != self.epoch:
+            return
+        log("speech_before_action", frame=self.frame)
+        self.spoke_epoch = None
+        self.quiet_epoch = self.epoch
+        self.checkpoint.reply = ""
+        self.duplex.flush(discard_input=False)
 
     def speculative_reply(self, sc):
         # Suppress a whole speculative utterance, not just the leading syllables.
@@ -1240,6 +1378,12 @@ class Session(DesktopScreen):
             self.connection_update(obj)
             sc = obj.get("serverContent")
             sc = sc if isinstance(sc, dict) else {}
+            if sc.get("inputTranscription") or sc.get("turnComplete") or sc.get("interrupted"):
+                # Before any local filters or state changes. Do not log the payload.
+                log("wire_turn", input_text=bool(sc.get("inputTranscription")),
+                    complete=bool(sc.get("turnComplete")), interrupted=bool(sc.get("interrupted")),
+                    paused=self.paused, held=getattr(self, "held", False),
+                    awaiting=self.await_speech, stopped=self.stop.is_set())
             cancel = obj.get("toolCallCancellation")
             if isinstance(cancel, dict):
                 ids = cancel.get("ids")
@@ -1298,10 +1442,11 @@ class Session(DesktopScreen):
                     ):
                         continue
                     self.duplex.play(data)
+                    self.spoke_epoch = self.epoch
                     log("playback")
             if sc.get("turnComplete"):
                 log("complete")
-                self.quiet_epoch = None
+                self.quiet_epoch = self.spoke_epoch = None
                 self.turn_open = False
                 # Only finalized turns: one user entry per spoken turn, even
                 # when the model completes several turns answering it.
