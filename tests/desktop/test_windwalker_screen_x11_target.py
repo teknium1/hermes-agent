@@ -39,6 +39,13 @@ class ClickTarget(unittest.TestCase):
         s.act({"action": "click", "x": 100, "y": 400}, 0)
         self.assertEqual(s.expected, str(0x10))
 
+    def test_another_document_in_same_process_is_not_the_target(self):
+        other = row(0x40, 100, 600, 0, 400, 500, "gedit.Gedit", "Other document")
+        s = ClickFake([EDITOR, other], [0x10, 0x40], active=0x40)
+        s.see()
+        with self.assertRaisesRegex(ValueError, "did not reach"):
+            s.act({"action": "click", "x": 100, "y": 400}, 0)
+
     def test_click_opening_same_app_dialog_is_accepted(self):
         s = ClickFake([EDITOR, CALC], [0x10, 0x30], active=0x30, transient={0x50: 0x10})
         s.rows = s.rows + [row(0x50, 100, 200, 100, 300, 200, "gedit.Gedit", "Save As")]

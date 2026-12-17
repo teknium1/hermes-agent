@@ -951,6 +951,8 @@ class DesktopScreen:
         w = self.target(x, y)
         if w is not None and self.blocked(w):
             raise ValueError("Protected control")
+        target_id = int(w[0], 16) if w else None
+        parent = self.transient_for(target_id) if target_id else None
         if self.display_layout() != self.layout:
             raise ValueError("Display changed")
         self.guard(epoch)
@@ -971,7 +973,9 @@ class DesktopScreen:
         while True:
             time.sleep(0.08)
             wid, pid = self.current()  # a click that raised a protected surface stops the batch
-            if w is None or str(pid) == w[2]:
+            if w is None or (str(pid) == w[2] and (
+                wid in (target_id, parent) or self.transient_for(wid) == target_id
+            )):
                 return wid
             if time.monotonic() >= end:
                 raise ValueError(
