@@ -911,6 +911,35 @@ class Session(DesktopScreen):
         log("continuation", batch=chain["batches"])
         return steps
 
+    async def batch_result(self, epoch, annotations, chain, n, steps):
+        observed_frame = None
+        observe = getattr(self, "observe_after_action", None)
+        if not annotations and callable(observe):
+            # Outside self.lock: the frame scheduler may need it. The model
+            # should judge its next step from the screen after this input.
+            observed_frame = bool(await observe(epoch))
+            self.guard(epoch)
+        chain["at"] = time.monotonic()
+        followups = max(0, FOLLOWUP_BATCHES + 1 - chain["batches"])
+        steps_left = max(0, TURN_STEPS - len(self.sent))
+        more = followups > 0 and steps_left > 0
+        return {
+            "delivered": n,
+            "steps": [str(op.get("action")) for op in steps],
+            "batch": chain["batches"],
+            "followups_left": followups if steps_left else 0,
+            "steps_left": steps_left if followups else 0,
+            **({} if observed_frame is None else {"fresh_frame": observed_frame}),
+            "note": (
+                "Done. Look at the new screen. If the user's request needs more steps, "
+                "send ONLY the next steps now; never repeat completed steps. "
+                "If the request is finished, end your turn."
+                if more
+                else "Done. Step budget for this request is used: end your turn, "
+                "tell the user what is left, and wait for new speech."
+            ),
+        }
+
     async def execute(self, call):
         if self.paused or self.stop.is_set():
             return {"delivered": 0, "error": "Paused. Do not retry."}
@@ -1020,33 +1049,7 @@ class Session(DesktopScreen):
                     self.sent.append(action_identity(requested))
                     emit("action", op.get("key") or op.get("text") or op["action"])
                     await a.sleep(0.12)
-            observed_frame = None
-            observe = getattr(self, "observe_after_action", None)
-            if not annotations and callable(observe):
-                # Outside self.lock: the frame scheduler may need it. The model
-                # should judge its next step from the screen after this input.
-                observed_frame = bool(await observe(epoch))
-                self.guard(epoch)
-            chain["at"] = time.monotonic()
-            followups = max(0, FOLLOWUP_BATCHES + 1 - chain["batches"])
-            steps_left = max(0, TURN_STEPS - len(self.sent))
-            more = followups > 0 and steps_left > 0
-            return {
-                "delivered": n,
-                "steps": [str(op.get("action")) for op in steps],
-                "batch": chain["batches"],
-                "followups_left": followups if steps_left else 0,
-                "steps_left": steps_left if followups else 0,
-                **({} if observed_frame is None else {"fresh_frame": observed_frame}),
-                "note": (
-                    "Done. Look at the new screen. If the user's request needs more steps, "
-                    "send ONLY the next steps now; never repeat completed steps. "
-                    "If the request is finished, end your turn."
-                    if more
-                    else "Done. Step budget for this request is used: end your turn, "
-                    "tell the user what is left, and wait for new speech."
-                ),
-            }
+            return await self.batch_result(epoch, annotations, chain, n, steps)
         except (
             ValueError,
             AssertionError,
@@ -1085,6 +1088,31 @@ class Session(DesktopScreen):
             log("reply")
             if not self.await_speech and self.holdable():
                 self.checkpoint.heard_reply(transcript["text"])
+
+    async def enqueue_calls(self, tc):
+        if isinstance(tc, dict):
+            trace.model("recv", tc.get("functionCalls"), epoch=self.epoch, frame=self.frame)
+        calls = tc.get("functionCalls") if isinstance(tc, dict) else None
+        for call in calls if isinstance(calls, list) else []:
+            if not isinstance(call, dict) or not isinstance(call.get("id"), str):
+                log("malformed_call")
+                continue
+            queued = getattr(self, "queued", None)
+            if queued is None:
+                queued = self.queued = set()
+            if call["id"] in self.answered or call["id"] in queued:
+                # A resumed stream may resend a call already handled or
+                # still waiting: running it twice would replay input.
+                log("replayed_id")
+                continue
+            if call["id"] in self.cancelled:
+                log("cancelled_skip")
+                continue
+            if self.paused or self.stop.is_set() or getattr(self, "held", False):
+                await self.respond(call, {"error": "Paused. Do not retry."})
+            else:
+                queued.add(call["id"])
+                self.queue.put_nowait({**call, "_epoch": self.epoch})
 
     async def receive(self):
         async for raw in self.ws:
@@ -1128,30 +1156,7 @@ class Session(DesktopScreen):
             ):
                 self.heard(it["text"])
                 trace.transcript("user", it["text"], epoch=self.epoch)
-            tc = obj.get("toolCall")
-            if isinstance(tc, dict):
-                trace.model("recv", tc.get("functionCalls"), epoch=self.epoch, frame=self.frame)
-            calls = tc.get("functionCalls") if isinstance(tc, dict) else None
-            for call in calls if isinstance(calls, list) else []:
-                if not isinstance(call, dict) or not isinstance(call.get("id"), str):
-                    log("malformed_call")
-                    continue
-                queued = getattr(self, "queued", None)
-                if queued is None:
-                    queued = self.queued = set()
-                if call["id"] in self.answered or call["id"] in queued:
-                    # A resumed stream may resend a call already handled or
-                    # still waiting: running it twice would replay input.
-                    log("replayed_id")
-                    continue
-                if call["id"] in self.cancelled:
-                    log("cancelled_skip")
-                    continue
-                if self.paused or self.stop.is_set() or getattr(self, "held", False):
-                    await self.respond(call, {"error": "Paused. Do not retry."})
-                else:
-                    queued.add(call["id"])
-                    self.queue.put_nowait({**call, "_epoch": self.epoch})
+            await self.enqueue_calls(obj.get("toolCall"))
             if self.paused:
                 continue
             self.record_reply(sc.get("outputTranscription"))

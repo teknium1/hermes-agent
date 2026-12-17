@@ -166,12 +166,8 @@ def default_root(env=None) -> Path:
     env = os.environ if env is None else env
     home = env.get("HERMES_HOME")
     if not home:
-        try:
-            from hermes_constants import get_hermes_home
-
-            home = str(get_hermes_home())
-        except Exception:
-            home = str(Path.home() / ".hermes")
+        from hermes_constants import get_hermes_home
+        home = str(get_hermes_home())
     return Path(home) / "logs" / "windwalker"
 
 
@@ -251,8 +247,8 @@ class Tracer:
                                  "bytes": self.bytes, "events": self.events})
                     return
                 self._write(record)
-        except Exception:
-            pass
+        except (OSError, ValueError, TypeError, RuntimeError, OverflowError):
+            return
 
     @contextlib.contextmanager
     def span(self, stage: str, **fields):
@@ -317,7 +313,7 @@ class Tracer:
                             finally:
                                 os.close(fd)
                             self.frame_bytes += len(raw)
-                except Exception:
+                except (OSError, ValueError):
                     stored = None
         self.event("frame", file=stored, **info)
         return stored
@@ -362,7 +358,7 @@ def configure(env=None, *, root: Path | str | None = None, run_id: str | None = 
             keep_text=str(env.get(ENV_TEXT, "")).strip().lower() not in _FALSY,
             run_id=rid,
         )
-    except Exception:
+    except (OSError, ImportError, ValueError, TypeError, RuntimeError):
         return None
     _tracer = tracer
     import platform
@@ -439,5 +435,5 @@ def decode_b64_frame(value: str) -> bytes | None:
     """Helper for callers holding a base64 frame (as sent to the model)."""
     try:
         return base64.b64decode(value, validate=False)
-    except Exception:
+    except (OSError, ImportError, ValueError, TypeError, RuntimeError):
         return None

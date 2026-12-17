@@ -789,7 +789,7 @@ class NativeScreen(DesktopScreen):
         self.fresh()
         if self.label_hidden(op):
             raise ValueError("Target changed")
-        seen_geometry = self.frame_geometry()
+        seen_geometry = getattr(self, "_requested_geometry", None) or self.frame_geometry()
         self.grab()
         wid, pid = self.current()
         self.accept_active(wid)
@@ -808,6 +808,7 @@ class NativeScreen(DesktopScreen):
             or terminal_control(element)
         ):
             raise ValueError("Protected control")
+        self.rt().log("visual_point", x=x, y=y, wid=wid, pid=pid, geometry=seen_geometry, elements=len(elements))
         self.point_guard(wid, pid, x, y, seen_geometry)
         self.guard(epoch)
         if self.current() != (wid, pid):
