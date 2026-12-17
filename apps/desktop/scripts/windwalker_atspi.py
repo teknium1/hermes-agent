@@ -36,7 +36,7 @@ def _serve() -> None:  # pragma: no cover - runs in the host interpreter
     import gi
 
     gi.require_version("Atspi", "2.0")
-    from gi.repository import Atspi
+    from gi.repository import Atspi, GLib
 
     R = Atspi.Role
     SKIP = {R.DOCUMENT_WEB, R.DOCUMENT_FRAME, R.EMBEDDED, R.INTERNAL_FRAME}
@@ -99,10 +99,12 @@ def _serve() -> None:  # pragma: no cover - runs in the host interpreter
     out.write(json.dumps({"ready": True}) + "\n")
     out.flush()
     for line in sys.stdin:
+        req = None
+        reply: dict
         try:
             req = json.loads(line)
             reply = read(int(req["pid"]), str(req["title"]))
-        except Exception as exc:  # any AT-SPI failure is "no answer", never a guess
+        except (GLib.Error, AttributeError, TypeError, KeyError, ValueError, RuntimeError, OSError) as exc:
             reply = {"error": type(exc).__name__}
         reply["id"] = req.get("id") if isinstance(req, dict) else None
         out.write(json.dumps(reply) + "\n")
@@ -125,7 +127,7 @@ class StripReader:
         proc = self.proc
         while b"\n" not in self.buf:
             left = deadline - time.monotonic()
-            if proc is None or left <= 0:
+            if proc is None or proc.stdout is None or left <= 0:
                 return None
             ready, _, _ = select.select([proc.stdout], [], [], left)
             if not ready:
@@ -175,7 +177,7 @@ class StripReader:
         if not title:
             return None  # an untitled window cannot be told apart from its siblings
         with self.lock:
-            if not self._start():
+            if not self._start() or self.proc is None or self.proc.stdin is None:
                 return None
             self.seq += 1
             try:

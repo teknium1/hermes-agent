@@ -105,7 +105,7 @@ def test_reader_round_trip_and_late_answer_is_dropped(monkeypatch):
         for n, line in enumerate(stdin):
             r = json.loads(line)
             if n == 1:
-                time.sleep(0.5)  # answers after the caller gave up
+                time.sleep(0.5)  # health: allow HX013 -- intentionally deliver a stale reply after the reader timeout
             say({"id": r["id"], "frames": 1, "tabs": []})
 
     started = use(monkeypatch, helper)
