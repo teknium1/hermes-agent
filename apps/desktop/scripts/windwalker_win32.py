@@ -73,6 +73,21 @@ def owns_window(app, row):
         return True
     if row["app_name"].casefold() != "applicationframehost.exe":
         return False
+    # Suspended packaged apps detach their CoreWindow when minimized. The
+    # system frame keeps its registered identity even without a child PID.
+    import pythoncom
+    from win32com.propsys import propsys, pscon
+
+    pythoncom.CoInitialize()
+    try:
+        store = propsys.SHGetPropertyStoreForWindow(row["window_id"], propsys.IID_IPropertyStore)
+        identity = store.GetValue(pscon.PKEY_AppUserModel_ID).GetValue()
+        if identity:
+            return identity == app.identity
+    except pythoncom.com_error:
+        pass  # Older frames can still be identified by a hosted process.
+    finally:
+        pythoncom.CoUninitialize()
     children = set()
     win32gui.EnumChildWindows(row["window_id"], lambda h, _: children.add(win32process.GetWindowThreadProcessId(h)[1]) or True, None)
     return any(_matches_process(pid, app) for pid in children)
