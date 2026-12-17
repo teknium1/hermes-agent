@@ -41,6 +41,8 @@ def armed(s):
 @mock.patch.dict(os.environ, {"HUD_OWNER_PID": OWNER})
 class InputTarget(unittest.TestCase):
     def setUp(self):
+        # Exercise the driver route on every host. WindowsDirectInput covers SendInput separately.
+        self.enterContext(mock.patch.object(Fake, "win32_native", return_value=False))
         self.apps = [win(10, 100, "Notes.txt", z=5), win(20, 200, "Calculator", z=4)]
 
     def test_batch_of_keys_survives_a_driver_that_cannot_resolve_the_window(self):
