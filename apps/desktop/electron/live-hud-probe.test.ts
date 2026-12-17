@@ -828,7 +828,7 @@ test('consent offers an unchecked Direct control checkbox with a full disclosure
   assert.equal(options.cancelId, 0)
   assert.equal(options.defaultId, 0)
   assert.match(options.detail, /skips individual action approvals/)
-  assert.match(options.detail, /terminals and other Hermes windows/)
+  assert.match(options.detail, /including this and other Hermes windows/)
   assert.match(options.detail, /shared/)
   assert.match(options.detail, /Credential and password prompts stay protected/)
   assert.match(options.detail, /Stop is always available/)

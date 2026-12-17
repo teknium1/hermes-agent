@@ -1,6 +1,6 @@
 """HUD_WINDWALKER_DIRECT=1: user-initiated testing drops the broad title/app blacklist.
 
-The HUD itself, credential surfaces, unidentifiable windows and target identity
+Credential surfaces, unidentifiable windows and target identity
 stay protected in every mode.
 """
 
@@ -37,10 +37,10 @@ class DirectBlocked(unittest.TestCase):
             self.assertFalse(s.blocked(split(TERM)))
             self.assertFalse(s.blocked(split(EDITOR)))
 
-    def test_direct_mode_keeps_hud_credential_and_identity(self):
+    def test_direct_mode_allows_hud_but_keeps_credential_and_identity(self):
         with mock.patch.dict(os.environ, {"HUD_WINDWALKER_DIRECT": "1"}):
             s = Fake([], [])
-            self.assertTrue(s.blocked(split(HUD)))
+            self.assertFalse(s.blocked(split(HUD)))
             self.assertTrue(s.blocked(split(PROMPT)))
             self.assertTrue(s.blocked(split(UNTITLED)))
             with mock.patch.dict(os.environ, {"HUD_OWNER_PID": ""}):

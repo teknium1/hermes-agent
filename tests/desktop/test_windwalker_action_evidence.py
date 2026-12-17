@@ -226,7 +226,7 @@ class BatchResult(Base):
         self.s.owner = lambda: "1"
         self.assertEqual(self.s.frame_focus("10"), {"focus": [100, 100, 500, 600], "protected": False})
         self.s.owner = lambda: "77"  # the HUD itself has focus
-        self.assertTrue(self.s.frame_focus("10")["protected"])
+        self.assertFalse(self.s.frame_focus("10")["protected"])
         self.assertTrue(self.s.frame_focus(None)["protected"])
 
     async def test_batch_result_carries_evidence_even_when_window_changed(self):

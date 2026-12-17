@@ -18,8 +18,8 @@ Deliberate limits (reported by ``preflight`` as gaps):
 - Sensitive windows (credential / security prompts, password managers) cannot be redacted without
   rectangles, so sharing pauses while one is on screen.
 - The HUD and its labels float above every app, so z-order alone never says which window has keyboard
-  focus. The OS foreground app (``lsappinfo`` / ``GetForegroundWindow``) decides; when the HUD itself
-  has focus, or focus cannot be read while a Hermes window floats on top, input is refused.
+  focus. The OS foreground app (``lsappinfo`` / ``GetForegroundWindow``) decides; a focused Hermes window is
+  an ordinary target. Never guess focus from a floating overlay.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from typing import Any, Optional
 from .windwalker_intent import EntryClick, direct_mode
 from .windwalker_screen import DesktopScreen, terminal_control
 
-# Interaction is refused on these (terminals, shells, the HUD itself, OS security surfaces).
+# Interaction is refused on these (terminals, shells, OS security surfaces).
 PROTECTED = re.compile(
     r"terminal|xterm|konsole|iterm|warp|alacritty|kitty|wezterm|powershell|pwsh|cmd\.exe|"
     r"command prompt|windowsterminal|conhost|password|passwort|polkit|authentication|keyring|"
@@ -45,12 +45,6 @@ PROTECTED = re.compile(
     r"windows security|system settings|system preferences",
     re.IGNORECASE,
 )
-# Hermes surfaces by identity: its app name, or a window title Hermes itself sets ("Hermes",
-# "Hermes — quick check", "Hermes Agent - Dashboard"). A document or tab that merely mentions
-# hermes in a document name or repository path is an ordinary window.
-HERMES_APP = re.compile(r"^hermes\b", re.IGNORECASE)
-HERMES_TITLE = re.compile(r"^\s*hermes(?:\s+agent)?(?:$|\s*[—–:|-]\s|\s+update\b)", re.IGNORECASE)
-
 # Frames are not shared while one of these is visible anywhere on screen.
 SENSITIVE = re.compile(
     r"password|passwort|keychain|1password|bitwarden|lastpass|dashlane|keepass|securityagent|"
@@ -100,31 +94,8 @@ def translate_key(key: str, platform: Optional[str] = None) -> str:
     return _BASE_KEYS.get(key, key)
 
 
-def _owner_pid() -> Optional[int]:
-    try:
-        return int(os.environ["HUD_OWNER_PID"])
-    except (KeyError, ValueError):
-        return None
-
-
 def _text(w: dict[str, Any]) -> str:
     return f"{w.get('app_name', '')} {w.get('title', '')}"
-
-
-def is_hermes(w: dict[str, Any]) -> bool:
-    return bool(
-        HERMES_APP.search(str(w.get("app_name", "")).strip())
-        or HERMES_TITLE.search(str(w.get("title", "")))
-    )
-
-
-def is_protected(w: dict[str, Any], owner: Optional[int] = None) -> bool:
-    owner = _owner_pid() if owner is None else owner
-    return (
-        (owner is not None and w.get("pid") == owner)
-        or is_hermes(w)
-        or bool(PROTECTED.search(_text(w)))
-    )
 
 
 def _focused_mac() -> Optional[dict[str, int]]:
@@ -437,22 +408,13 @@ class NativeScreen(DesktopScreen):
 
     def blocked(self, w: dict[str, Any]) -> bool:
         return bool(
-            str(w.get("pid")) == self.owner()
-            or not w.get("pid")
-            or (not direct_mode() and (not str(w.get("title", "")).strip() or is_protected(w, int(self.owner()))))
+            not w.get("pid")
+            or (not direct_mode() and (not str(w.get("title", "")).strip() or PROTECTED.search(_text(w))))
             or SENSITIVE.search(_text(w))
         )
 
     def sensitive(self, w: dict[str, Any]) -> bool:
-        # Without rectangles nothing can be blacked out: terminals and other Hermes instances hold
-        # sharing. Our own HUD/main window (owner pid) is visible in frames by design.
-        return bool(
-            SENSITIVE.search(_text(w))
-            or (
-                not direct_mode() and str(w.get("pid")) != self.owner()
-                and (PROTECTED.search(_text(w)) or is_hermes(w))
-            )
-        )
+        return bool(SENSITIVE.search(_text(w)) or (not direct_mode() and PROTECTED.search(_text(w))))
 
     def sensitive_name(self) -> str:
         """App name (never the title, which can carry secrets) of the first window holding sharing."""
@@ -470,20 +432,14 @@ class NativeScreen(DesktopScreen):
         return focused_app()
 
     def frontmost(self) -> dict[str, Any]:
-        """The window that has keyboard focus. The HUD and labels float above it and are skipped
-        in z-order, but if the OS says Hermes owns focus, input would land in the HUD: refuse."""
+        """Follow OS keyboard focus, including our own Desktop window."""
         from tools.computer_use.cua_backend_capture import _is_cua_driver_self_window
 
-        owner = self.owner()
         for attempt in range(2):
             rows = [w for w in self.visible() if not _is_cua_driver_self_window(w)]
-            ours = [w for w in rows if str(w.get("pid")) == owner]
-            rows = [w for w in rows if str(w.get("pid")) != owner]
             focus = self.focused()
             if focus is None or focus.get("window_id") is None:
                 break
-            if str(focus["pid"]) == owner:
-                raise ValueError("Protected window: Hermes has focus, click the app to use")
             # The OS names the exact foreground window (Windows HWND + pid). Never substitute
             # a same-process sibling for it; a snapshot that lags gets one fresh re-read.
             exact = [w for w in rows if w.get("window_id") == focus["window_id"] and w.get("pid") == focus["pid"]]
@@ -492,12 +448,9 @@ class NativeScreen(DesktopScreen):
             if attempt:
                 raise ValueError("Focus changed")
         if focus is not None:
-            if str(focus["pid"]) == owner:
-                raise ValueError("Protected window: Hermes has focus, click the app to use")
             rows = [w for w in rows if w.get("pid") == focus["pid"]]  # pid-only focus (macOS)
-        elif ours and (not rows or ours[0].get("z_index", 0) >= rows[0].get("z_index", 0)):
-            # A Hermes window is on top and focus is unreadable: it may own the keyboard.
-            raise ValueError("Protected window: focused window unknown while Hermes is on top")
+        elif rows and not rows[0].get("can_focus", True):
+            raise ValueError("Frontmost window unknown")  # non-activating overlay
         if not rows:
             raise ValueError("No window")
         if len(rows) > 1 and rows[1].get("z_index") == rows[0].get("z_index"):
@@ -761,7 +714,7 @@ class NativeScreen(DesktopScreen):
         from .windwalker_win32 import installed_apps, launch, owns_window, resolve_app, restore_app
 
         app = resolve_app(op["text"], installed_apps())
-        if not direct_mode() and (is_hermes({"app_name": app.name}) or PROTECTED.search(f"{app.name} {app.identity} {app.executable}")):
+        if not direct_mode() and PROTECTED.search(f"{app.name} {app.identity} {app.executable}"):
             raise ValueError("Protected window")
         rows = [row for row in self.visible() if owns_window(app, row)]
         self.guard(epoch)
@@ -1256,7 +1209,7 @@ class NativeScreen(DesktopScreen):
         if hit["pid"] == pid and hit["root_owner"] == wid:
             row = next((w for w in self.visible() if int(w.get("window_id", 0)) == hit["window_id"]),
                        {"window_id": hit["window_id"], "pid": hit["pid"]})
-            if not (is_protected(row, int(self.owner())) or SENSITIVE.search(_text(row))):
+            if not (PROTECTED.search(_text(row)) or SENSITIVE.search(_text(row))):
                 return
         raise ValueError("Target covered")
 

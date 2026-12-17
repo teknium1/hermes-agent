@@ -159,8 +159,7 @@ class Native(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Protected"):
                 s.current()
         s = Fake([win(30, int(OWNER), "Hermes HUD", z=9)] + self.apps)
-        with self.assertRaisesRegex(ValueError, "Protected"):
-            s.current()
+        self.assertFalse(s.blocked(s.wins[0]))
         s = Fake([win(10, 100, "A", z=0), win(20, 200, "B", z=0)])
         with self.assertRaisesRegex(ValueError, "Frontmost window unknown"):
             s.current()
@@ -413,7 +412,7 @@ class Native(unittest.TestCase):
         ax[1].attributes = {"focused": True}
         self.assertEqual(s.control_context(key), ((10, 100), "Notes.txt", "Save"))
 
-    def test_hud_on_top_follows_os_focus_and_never_types_into_hud(self):
+    def test_hud_on_top_follows_os_focus_including_hermes(self):
         # The HUD floats above everything (highest z) but the user is typing in Notes.
         hud = win(30, int(OWNER), "Hermes", app="Hermes", z=99)
         s = Fake([hud] + self.apps)
@@ -421,18 +420,19 @@ class Native(unittest.TestCase):
         self.assertEqual(s.current(), (10, 100))
         s.act({"action": "type", "text": "hello"}, 0)
         self.assertIn(("type", "hello"), s.calls)
-        # HUD itself has keyboard focus: frames still flow, input is refused, nothing typed.
-        s = Fake([hud] + self.apps)
-        s.focused = lambda: {"pid": int(OWNER)}
-        _data, _image, active = s.private_frame()
-        self.assertIsNone(active)
-        with self.assertRaisesRegex(ValueError, "Hermes has focus"):
-            s.act({"action": "type", "text": "x"}, 0)
-        # Focus unreadable while Hermes floats on top: fail closed for input only.
-        s = Fake([hud] + self.apps)
+        # The development instance is a legitimate input target, even with another Hermes open.
+        s = Fake([hud, win(40, 400, "Hermes", app="Hermes.exe", z=8)] + self.apps)
+        s.focused = lambda: {"pid": int(OWNER), "window_id": 30}
+        s.expected = "30"
+        self.assertEqual(s.current(), (30, int(OWNER)))
+        self.assertIsNotNone(s.private_frame())
+        s.act({"action": "type", "text": "hello"}, 0)
+        self.assertIn(("type", "hello"), s.calls)
+        # A non-activating overlay is not evidence of keyboard focus.
+        s = Fake([{**hud, "can_focus": False}] + self.apps)
         s.focused = lambda: None
         self.assertIsNotNone(s.private_frame())
-        with self.assertRaisesRegex(ValueError, "Protected"):
+        with self.assertRaisesRegex(ValueError, "Frontmost window unknown"):
             s.act({"action": "key", "key": "return"}, 0)
         self.assertFalse([c for c in s.calls if c[0] in ("type", "key")])
 
@@ -443,9 +443,8 @@ class Native(unittest.TestCase):
             self.assertIsNotNone(s.private_frame())
         for title, app in [("Hermes — quick check", "Electron"), ("Notes", "Hermes")]:
             s = Fake([win(30, 300, title, app=app, z=9)] + self.apps)
-            with self.assertRaisesRegex(ValueError, "Protected"):
-                s.current()
-            self.assertIsNone(s.private_frame())  # another Hermes instance is never streamed
+            self.assertEqual(s.current(), (30, 300))
+            self.assertIsNotNone(s.private_frame())
 
     def test_embedded_terminal_blocks_typing_not_ordinary_controls(self):
         def ax(label, role, **attrs):

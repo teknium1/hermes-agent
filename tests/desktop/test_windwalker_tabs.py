@@ -347,9 +347,11 @@ class NativeIntegration(unittest.TestCase):
             result = s.select_tab("Travel", 0)
         self.assertEqual((result.hwnd, result.verified), (10, True))
 
-    def test_select_tab_refuses_hermes_and_protected_windows(self):
+    def test_select_tab_accepts_hermes_but_skips_protected_windows(self):
         reader = Reader({10: ([tab("Travel")], [])})
         s = Fake([win(10, int(OWNER), "Hermes", "Hermes", 1)])
+        self.assertEqual(s.tab_windows(s.visible()), s.wins)
+        s = Fake([win(10, 300, "Password", "1Password", 1)])
         s.tab_reader = lambda: reader
         with mock.patch.object(sys, "platform", "win32"), self.assertRaisesRegex(ValueError, "No window"):
             s.select_tab("Travel", 0)

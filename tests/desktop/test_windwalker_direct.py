@@ -20,12 +20,12 @@ class Direct(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seat.expected, "10")
         seat.activate_window.assert_called_once_with(seat.wins[0], 0)
 
-    def test_direct_does_not_blacklist_titles_or_allow_our_hud(self):
+    def test_direct_allows_our_hud_and_ordinary_titles(self):
         seat = Fake([])
         doc = win(10, 100, "Terminal setup - Editor")
         self.assertFalse(seat.blocked(doc))
         self.assertFalse(seat.sensitive(doc))
-        self.assertTrue(seat.blocked(win(11, 999, "Hermes HUD")))
+        self.assertFalse(seat.blocked(win(11, 999, "Hermes HUD")))
         self.assertTrue(seat.sensitive(win(12, 120, "Password")))
         with patch.dict(os.environ, HUD_WINDWALKER_DIRECT="0"):
             self.assertTrue(seat.blocked(doc))

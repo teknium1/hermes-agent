@@ -272,7 +272,7 @@ export const LIVE_HUD_CONSENT_TITLE = 'Start Windwalker?'
 export const LIVE_HUD_CONSENT_MESSAGE = 'Share your full screen and microphone with Hermes Windwalker?'
 export const LIVE_HUD_CONSENT_DETAIL =
   'Your screen and microphone audio stream to a third-party cloud service for live processing. ' +
-  'Visible notifications are shared too. Windwalker can click and type across apps.\n\n' +
+  'Visible notifications are shared too. Windwalker can click and type across apps, including this and other Hermes windows.\n\n' +
   'Billing: $0.023 per minute from your Nous credits, 1 minute minimum per billing window, including early renewals. The session auto-renews for up to ' +
   '2 hours. Pause keeps billing but does not auto-renew while paused. Stop ends the session.'
 export const LIVE_HUD_CONSENT_BUTTONS = ['Cancel', 'Share and start'] as const
@@ -280,7 +280,7 @@ export const LIVE_HUD_CONSENT_BUTTONS = ['Cancel', 'Share and start'] as const
 export const LIVE_HUD_DIRECT_CHECKBOX = 'Direct control for this session'
 export const LIVE_HUD_DIRECT_DETAIL =
   'Direct control (optional, this session only, off unless you tick the box below): Windwalker skips ' +
-  'individual action approvals and can operate terminals and other Hermes windows, which are then shared ' +
+  'individual action approvals and can operate terminals, which are then shared ' +
   'and controlled like any other app. Credential and password prompts stay protected, and Stop is always ' +
   'available. Leave it unticked for standard mode.'
 export const LIVE_HUD_APPROVAL_TITLE = 'Windwalker wants to act'

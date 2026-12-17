@@ -248,12 +248,12 @@ class Screen(unittest.TestCase):
             self.assertRaises(ValueError, s.validate, op)
         s.validate({"action": "click", "x": 1000, "y": 0})
 
-    def test_protected_includes_empty_title_and_owner(self):
+    def test_protected_includes_empty_title_but_not_owner(self):
         s = Fake([], [])
         self.assertTrue(
             s.blocked(row(1, 5, 0, 0, 1, 1, "x.Y", " ").split(None, 9) + [""])
         )
-        self.assertTrue(
+        self.assertFalse(
             s.blocked(
                 row(1, OWNER, 0, 0, 1, 1, "electron.Hermes", "Windwalker label").split(
                     None, 9
