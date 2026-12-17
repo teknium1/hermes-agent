@@ -41,9 +41,16 @@ _NAMED_X11 = {
 
 
 def needs_native(key, platform: Optional[str] = None) -> bool:
-    """True for a Win/Super chord off macOS (macOS maps meta to Control via TryCUA)."""
+    """Route before delivery; never retry a shortcut after an ambiguous result."""
     platform = platform or sys.platform
-    return isinstance(key, str) and "meta" in key.split("+") and platform != "darwin"
+    if not isinstance(key, str) or platform == "darwin":
+        return False
+    *mods, main = key.split("+")
+    # XAML editors handle navigation in the focused document. Their menus
+    # need not advertise a UIA accelerator for these foreground chords.
+    if platform == "win32" and mods and set(mods) <= {"ctrl", "shift"}:
+        return main in {"home", "end", "pageup", "pagedown", "left", "right", "up", "down"}
+    return "meta" in mods or main == "meta"
 
 
 def x11_session(env=None) -> bool:

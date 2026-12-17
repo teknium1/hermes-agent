@@ -132,6 +132,11 @@ class SuperKeyRouting(unittest.TestCase):
         self.assertTrue(sk.needs_native("meta+l", "linux"))
         self.assertFalse(sk.needs_native("meta+tab", "darwin"))
         self.assertFalse(sk.needs_native("ctrl+r", "win32"))
+        for key in ("ctrl+end", "ctrl+home", "ctrl+shift+left", "shift+pagedown"):
+            self.assertTrue(sk.needs_native(key, "win32"))
+            self.assertFalse(sk.needs_native(key, "linux"))
+            self.assertFalse(sk.needs_native(key, "darwin"))
+        self.assertFalse(sk.needs_native("end", "win32"))
         self.assertTrue(sk.supported("win32"))
         self.assertTrue(sk.supported("linux", self.X11))
         self.assertFalse(sk.supported("linux", {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"}))
