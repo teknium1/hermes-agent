@@ -18,6 +18,7 @@ from urllib3.exceptions import NewConnectionError
 from .windwalker_screen import DesktopScreen
 from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
+from . import windwalker_trace as trace
 
 from hermes_cli.auth import resolve_nous_access_token
 
@@ -40,6 +41,8 @@ def setup_worker():
         )
         logfile = (qa / "full.jsonl").open("a", buffering=1)
     SPEAK = os.getenv("HUD_SPEAK") == "1"
+    # Opt-in structured diagnostics (HERMES_WINDWALKER_TRACE); no-op otherwise.
+    trace.configure(component="windwalker", qa=bool(logfile), speak=SPEAK)
 
 
 logfile = None
@@ -47,6 +50,7 @@ SPEAK = False
 
 
 def log(kind, **kw):
+    trace.event(kind, **kw)
     if logfile is None:
         return
     print(json.dumps(dict(at=time.time(), kind=kind, **kw)), file=logfile)
