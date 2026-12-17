@@ -181,6 +181,7 @@ class TestDesktopApproval(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertIsNone(approval_summary(steps, "Paste that into search and run it"))
         self.assertIsNone(approval_summary([click], "click there"))
+        self.assertIn("Destructive change", approval_summary([click], "Delete every file in the Files folder."))
         self.assertIsNone(approval_summary([{**click, "target": "Stop recording"}], "Stop recording."))
         with self.assertRaises(ValueError):
             approval_summary([click], "Stop clicking.")

@@ -32,7 +32,7 @@ _RISKS = (
     ),
     (
         "Destructive change",
-        r"delete (?:all|forever|permanently|account|project|repository|workspace|the file|this file)|permanently delete|erase|wipe|empty (?:the )?trash|factory reset|revoke access|discard changes",
+        r"(?:delete|remove|trash) (?:every|everything|all|(?:these |those |my |the |this |selected )?(?:files?|folders?|directories|items?))|delete (?:forever|permanently|account|project|repository|workspace|the file|this file)|permanently delete|erase|wipe|empty (?:the )?trash|factory reset|revoke access|discard changes",
     ),
     (
         "External action",

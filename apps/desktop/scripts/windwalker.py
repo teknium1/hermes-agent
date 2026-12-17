@@ -860,9 +860,9 @@ class Session(DesktopScreen):
         no extra speech, but are bounded (FOLLOWUP_BATCHES, TURN_STEPS,
         FOLLOWUP_WINDOW) and may not repeat a delivered batch. Any interruption,
         cancellation, pause or refusal changes the epoch or closes the chain.
-        The reason for an empty result is left in ``self.blocked``.
+        The reason for an empty result is left in ``self.batch_refusal``.
         """
-        self.blocked = None
+        self.batch_refusal = None
         args = call.get("args")
         steps = args.get("steps") if isinstance(args, dict) else None
         if (
@@ -871,7 +871,7 @@ class Session(DesktopScreen):
             or not all(isinstance(op, dict) for op in steps)
         ):
             log("malformed_call")
-            self.blocked = "Invalid step"
+            self.batch_refusal = "Invalid step"
             return []
         steps = [canonical_step(op) for op in steps]
         if not self.used:
@@ -879,7 +879,7 @@ class Session(DesktopScreen):
         chain = getattr(self, "chain", None)
         if not self.sent or not chain or chain["epoch"] != self.epoch:
             log("duplicate_blocked")
-            self.blocked = "Replay blocked"
+            self.batch_refusal = "Replay blocked"
             return []
         # Descriptive metadata must not defeat replay protection. A model that
         # resends the tail of the delivered batch gets only the new steps.
@@ -900,15 +900,15 @@ class Session(DesktopScreen):
         ):
             # Same edit again is a replay loop, not progress.
             log("duplicate_blocked")
-            self.blocked = "Already done"
+            self.batch_refusal = "Already done"
             return []
         if chain["batches"] > FOLLOWUP_BATCHES:
             log("followup_limit")
-            self.blocked = "Follow-up limit"
+            self.batch_refusal = "Follow-up limit"
             return []
         if time.monotonic() - chain["at"] > FOLLOWUP_WINDOW:
             log("followup_stale")
-            self.blocked = "Follow-up expired"
+            self.batch_refusal = "Follow-up expired"
             return []
         log("continuation", batch=chain["batches"])
         return steps
@@ -949,7 +949,7 @@ class Session(DesktopScreen):
         followup = self.used
         steps = self.requested_steps(call)
         if not steps:
-            reason = getattr(self, "blocked", None) or "Invalid step"
+            reason = getattr(self, "batch_refusal", None) or "Invalid step"
             if reason == "Invalid step" and not followup:
                 return refusal(reason)
             # A schema correction after delivery invites an endless retry:
@@ -1063,6 +1063,11 @@ class Session(DesktopScreen):
             sp.SubprocessError,
         ) as e:
             reason = refusal_reason(e)
+            if trace.enabled():
+                import traceback
+                trace.event("input_error", call_id=call.get("id"), error_type=type(e).__name__,
+                            stack=[(Path(f.filename).name, f.name, f.lineno)
+                                   for f in traceback.extract_tb(e.__traceback__)[-10:]])
             log("refused", reason=reason, delivered=n)
             # A refused batch ends the chain: no follow-up may build on it.
             self.chain = None

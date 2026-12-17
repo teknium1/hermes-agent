@@ -788,6 +788,10 @@ class Parent(Base):
         await a.to_thread(self.s.read_commands, loop, r)  # read raises, as on Windows
         await a.wait_for(self.s.stop.wait(), 2)
 
+    def test_batch_decision_does_not_shadow_window_guard(self):
+        self.s.requested_steps(call("a", [{"action": "click", "x": 600, "y": 300}]))
+        self.assertTrue(callable(self.s.blocked))
+
     def test_reasoning_trial_changes_create_body_only_when_requested(self):
         for level in ("", "garbage", "LOW", "MINIMAL"):
             with patch.dict(os.environ, {"HUD_WINDWALKER_THINKING": level}):
