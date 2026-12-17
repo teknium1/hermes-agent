@@ -16,8 +16,6 @@ jobs:
     if: github.repository == 'teknium1/hermes-agent' && github.ref != 'refs/heads/main'
     runs-on: macos-latest
     timeout-minutes: 40
-    env:
-      HERMES_HOME: ${{ runner.temp }}/hh
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,7 +35,7 @@ jobs:
         run: |
           set -uo pipefail
           PY='${{ steps.pm.outputs.python-path }}'
-          export PYTHONPATH="$GITHUB_WORKSPACE"
+          export PYTHONPATH="$GITHUB_WORKSPACE" HERMES_HOME="$RUNNER_TEMP/hh-tests"
           "$PY" -m pytest -q -p no:cacheprovider \
             tests/desktop/test_windwalker_native.py tests/desktop/test_windwalker_screen.py \
             tests/desktop/test_windwalker_keys.py tests/desktop/test_windwalker_live.py \
@@ -101,5 +99,6 @@ jobs:
         run: |
           PY='${{ steps.pm.outputs.python-path }}'
           export PYTHONPATH="$GITHUB_WORKSPACE"
+          export HERMES_HOME="$RUNNER_TEMP/hh"
           mkdir -p "$HERMES_HOME"
           "$PY" scripts/ci/macos_windwalker_gui_probe.py
