@@ -193,6 +193,20 @@ class Native(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Ambiguous window"):
             s.act({"action": "focus", "text": "Calc"}, 0)
 
+    def test_focus_concatenated_title_is_no_window_on_every_platform(self):
+        # Two Notepad tabs; the title names only the active one. A request gluing other screen
+        # text onto it may mean the other tab: refuse as no match, never pick a window or tab.
+        other, active = el(5, 10, 10, 80, 25), el(6, 90, 10, 80, 25)
+        other.role, other.label = "TabItem", "Example Domain is used for Illustrative examples"
+        active.role, active.label = "TabItem", "Field Notes.txt"
+        want = {"action": "focus", "text": "Example Domain is used for Illustra - Field Notes.txt"}
+        hidden = win(30, 300, f"{want['text']} - Enter password", "Vault", z=1)
+        for platform in ("darwin", "linux", "win32"):
+            s = Fake([win(10, 100, "Field Notes.txt - Notepad", "Notepad", 5), hidden], [other, active])
+            with mock.patch("sys.platform", platform), self.assertRaisesRegex(ValueError, "^No window$"):
+                s.act(want, 0)
+            self.assertFalse([c for c in s.calls if c[0] in ("front", "click")], platform)
+
     def test_optional_named_alignment_handles_lists_and_editable_combos(self):
         s = Fake(self.apps)
         s.native_size = LOGICAL

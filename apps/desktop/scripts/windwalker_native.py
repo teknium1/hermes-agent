@@ -584,6 +584,10 @@ class NativeScreen(DesktopScreen):
         matches = exact if len(exact) == 1 else rows
         if not matches and sys.platform == "win32":
             return self.focus_tab(available, want, epoch)
+        if not matches:
+            # Zero matches is not ambiguity. Never split a request into title fragments: the
+            # extra text may name another tab in that window, and hidden titles stay unreported.
+            raise ValueError("No window")
         if len(matches) != 1:
             raise ValueError("Ambiguous window")
         return self.activate_window(matches[0], epoch)
