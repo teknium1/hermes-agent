@@ -287,11 +287,16 @@ def wait_for_readback(session, sc, speak):
     return True
 
 
+def _live_busy(sc):
+    # turnComplete can end a spoken segment while reasoning is still running.
+    return sc.get("interactionStatus") == "IN_PROGRESS" or sc.get("waitingForInput")
+
+
 async def prompt_readback(session, sc, emit, log):
     # realtimeInput mid-sentence triggers Live's interrupted event, which
     # correctly invalidates the turn. Wait for the muted reply to finish.
     epoch = session.epoch
-    if (getattr(session, "readback_wait_epoch", None) == epoch
+    if (not _live_busy(sc) and getattr(session, "readback_wait_epoch", None) == epoch
             and getattr(session, "readback_sent_epoch", None) != epoch
             and session.queue.empty() and session.executing_epoch != epoch
             and session.listening() and not session.await_speech and not sc.get("interrupted")
@@ -314,7 +319,7 @@ async def prompt_empty_navigation(session, sc, window):
     # assign a new epoch, manufacture a desktop call or extend the input window.
     if not re.match(r"(?:please )?(?:go|switch|jump) to .+?\btab\b", text, re.IGNORECASE):
         return False
-    if (session.used or session.sent or not session.listening() or session.await_speech
+    if (_live_busy(sc) or session.used or session.sent or not session.listening() or session.await_speech
             or not session.recent or session.waiting_for_rest() or sc.get("interrupted")
             or not session.queue.empty() or session.executing_epoch is not None
             or session.last_speech > session.heard_at or session.last_output >= session.heard_at

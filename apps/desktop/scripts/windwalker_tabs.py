@@ -165,16 +165,16 @@ def candidates(tabs: Iterable[Tab], title: str) -> list[Tab]:
     """All tabs in the best matching tier (chrome tabs before document tabs), left to right.
     Disabled tabs (hidden in a collapsed group) count, so a hidden twin keeps a name ambiguous."""
     # A named group constrains resolution, but never proves which twin is active.
-    qualified = bool(GROUP_SUFFIX.search(title))
-    want = _with_group(title) if qualified else norm(title)
+    qualified = GROUP_SUFFIX.search(_with_group(title))
+    want = norm(title)
     if not want:
         return []
     tabs = list(tabs)
     for group in ([t for t in tabs if not t.in_document], [t for t in tabs if t.in_document]):
         if qualified:
-            tiers = [(0, t) for t in group if _with_group(t.name) == want]
-        else:
-            tiers = [(_tier(norm(t.name), want), t) for t in group]
+            group = [t for t in group if (suffix := GROUP_SUFFIX.search(_with_group(t.name)))
+                     and suffix[1] == qualified[1]]
+        tiers = [(_tier(norm(t.name), want), t) for t in group]
         best = min((k for k, _ in tiers if k is not None), default=None)
         if best is not None:
             return sorted((t for k, t in tiers if k == best), key=lambda t: (t.hwnd, t.rect[1], t.rect[0]))

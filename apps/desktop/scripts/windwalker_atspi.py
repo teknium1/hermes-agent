@@ -32,7 +32,7 @@ MAX_TABS = 200
 MAX_NODES = 4000  # browser chrome only; web documents are never entered
 # Chromium appends tab-group membership to a grouped tab's accessible name and to its frame's name,
 # never to the X window title: "Inbox - Part of group Work", "Inbox - Part of unnamed group".
-GROUP_SUFFIX = re.compile(r"\s+[-–—]\s+part of (?:unnamed group|group\b.*)$", re.IGNORECASE | re.DOTALL)
+GROUP_SUFFIX = re.compile(r"\s+[-–—]\s+part of (unnamed group|group\b.*)$", re.IGNORECASE | re.DOTALL)
 _STATUS = re.compile(r"\s+[-–—]\s+(?:(?:high )?memory usage(?:\s*[-–—]|:)\s*[\d.,]+\s*[kmgt]?b|"
                      r"(?:inactive tab\s+[-–—]\s+)?[\d.,]+\s*[kmgt]?b freed up|inactive tab)$", re.IGNORECASE)
 _PINNED = re.compile(r"\s+[-–—]\s+pinned$", re.IGNORECASE)

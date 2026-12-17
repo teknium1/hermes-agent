@@ -49,6 +49,13 @@ class SpeechOrder(Base):
         self.s.check_no_action(self.s.heard_at + W.FIRST_INPUT_WINDOW + 1)
         self.assertEqual(self.events.count(notice), 1)
 
+    async def test_no_navigation_reminder_during_reasoning_or_wait_for_input(self):
+        for status in ({"interactionStatus": "IN_PROGRESS"}, {"waitingForInput": True}):
+            self.s.new_turn()
+            self.speak("Switch to the budget tab.")
+            await self.receive([{"serverContent": {"turnComplete": True, **status}}])
+            self.assertEqual(self.s.ws.out, [])
+
     async def test_empty_navigation_gets_one_context_only_prompt_without_renewing_authority(self):
         complete = {"serverContent": {"turnComplete": True}}
         self.s.new_turn()

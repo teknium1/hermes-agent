@@ -137,6 +137,19 @@ class SelectTab(unittest.TestCase):
         self.assertEqual(len(tabs.twins([home, work], work)), 2)
         self.assertEqual(tabs.match([home], work, [work]), [])
 
+    def test_group_filters_before_ranking_titles_with_site_suffixes(self):
+        request = tabs.tab_request("Go to the Budget tab in the Work group")
+        assert request is not None
+        other = [tab("Budget - Part of group Workspace"), tab("Budget - Part of group Home"), tab("Budget")]
+        sheet = tab("Budget - Google Sheets - Part of group Work - Audio muted")
+        exact = tab("Budget - Part of group Work")
+        self.assertEqual(tabs.resolve([*other, sheet], *request), sheet)
+        self.assertEqual(tabs.resolve([sheet, exact], *request), exact)
+        with self.assertRaises(TabError):
+            tabs.resolve(other, *request)
+        with self.assertRaises(TabError):
+            tabs.resolve([sheet, tab("Budget - Excel - Part of group Work")], *request)
+
     def test_already_selected_tab_is_not_reselected(self):
         reader = Reader({10: ([tab("Travel", selected=True)], [])})
         result, events = self.run_select(reader)
