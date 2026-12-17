@@ -116,6 +116,21 @@ def norm(label: str) -> str:
     return GROUP_SUFFIX.sub("", _with_group(label)).strip()
 
 
+def spoken_switch_title(spoken: str) -> Optional[str]:
+    """Extract an initial switch without treating the next instruction as a title."""
+    spoken = spoken.strip().casefold()
+    spoken = re.split(r"(?<=\btab)(?:[.!?]\s+|[,;]\s*|\s+(?:and|then)\s+)|"
+                      r"[.!?,;]\s+(?=(?:(?:and|then)\s+)*(?:set|fill|type|enter|click|select|change|put|update|save)\b)",
+                      spoken, maxsplit=1)[0]
+    # A request to read the destination isn't part of its name. Don't split
+    # arbitrary conjunctions: they may be part of a title or a second action.
+    spoken = re.split(r"(?:[.!?]\s+|,?\s+and\s+)(?:tell me|read me|what['’]s|what is|what do you see)\b",
+                      spoken, maxsplit=1)[0]
+    match = re.fullmatch(r"(?:(?:actually|no|please|okay|now)[., ]+)*(?:switch|go|jump) to "
+                         r"(?:the )?(.+?)(?: tab)?(?: instead)?[.!?]*", spoken)
+    return match[1] if match else None
+
+
 def grouped_request(text: str) -> Optional[tuple[str, int]]:
     # Keep the group literal: "First Team" isn't an ordinal for the tab.
     m = re.fullmatch(r"(.+?) tab in (?:the )?(.+?) (?:tab )?group", text)

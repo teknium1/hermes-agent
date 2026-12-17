@@ -1517,11 +1517,20 @@ class DesktopScreen:
         if spoken and not any(t.rect[0] - 12 <= x < t.rect[2] + 12 and t.rect[1] - 12 <= y < t.rect[3] + 12
                               for t in found):
             return x, y, None, ()  # the user's words only re-aim a click already on the strip
+        if (not tabs.GROUP_SUFFIX.search(title)
+                and not any(step.get("action") not in ("label", "clear") for step in getattr(self, "sent", ()))
+                and any(t.rect[0] <= x < t.rect[2] and t.rect[1] <= y < t.rect[3] for t in found)):
+            literal = tabs.spoken_switch_title(getattr(self, "_heard", ""))
+            named = tabs.tab_request(literal + " tab") if literal else None
+            if literal and named and named[1]:
+                # "First Aid" can be a literal title. Otherwise speech wins
+                # over an omitted or invented position in the model's label.
+                title, ordinal = (literal, 0) if any(tabs.norm(t.name) == literal for t in found) else named
         try:
             tab = tabs.resolve(found, title, ordinal, scope="strip")
         except tabs.TabError as exc:
             self.rt().log("tab_resolve", code=exc.code, matches=exc.matches, tabs=len(found))
-            if spoken and not tabs.GROUP_SUFFIX.search(title):
+            if spoken and not ordinal and not tabs.GROUP_SUFFIX.search(title):
                 return x, y, None, ()
             raise ValueError("Ambiguous tab" if exc.code == "ambiguous_tab" else "Tab not found") from exc
         point = tabs.clear_point(tab, found)

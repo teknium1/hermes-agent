@@ -149,6 +149,27 @@ class NamedTabClick(unittest.TestCase):
             s.__dict__["sent"] = [{"action": "click"}]
             self.assertIsNone(s.tab_request_for(click_at(260, 20)))
 
+    def test_spoken_position_beats_an_omitted_or_wrong_model_position(self):
+        s = TabFake(strip(["Alpha", "Bills", "Bills", "Bills"]))
+        s.see()
+        for word, index in (("second", 2), ("last", 3)):
+            s._heard = f"Go to the {word} Bills tab and tell me the first code."
+            for target in ("", "Bills tab", "first Bills tab"):
+                op = click_at(260, 20, target=target)
+                _, _, picked, found = s.plan_tab_click(op, 260, 20, s.target(260, 20))
+                self.assertEqual(picked, found[index])
+        s._heard = "Go to the fourth Bills tab."
+        with self.assertRaisesRegex(ValueError, "Tab not found"):
+            s.act(click_at(260, 20), 0)
+        self.assertFalse(s.clicks())
+
+    def test_literal_first_aid_is_not_the_first_aid_tab_by_position(self):
+        s = TabFake(strip(["Alpha", "Aid", "First Aid"]))
+        s._heard = "Switch to the First Aid tab."
+        s.see()
+        s.act(click_at(260, 20, target="Aid tab"), 0)
+        self.assertEqual(s.selected, "First Aid")
+
     def test_spoken_name_without_match_keeps_the_models_point(self):
         s = self.fake("switch to the Delta tab")
         s.act(click_at(100, 20), 0)

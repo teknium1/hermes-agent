@@ -913,18 +913,12 @@ class NativeScreen(DesktopScreen):
         # instruction. A later click must never be redirected to its first tab.
         if any(step.get("action") not in ("label", "clear") for step in getattr(self, "sent", ())):
             return model
-        spoken = re.split(r"(?<=\btab)(?:[.!?]\s+|[,;]\s*|\s+(?:and|then)\s+)|"
-                          r"[.!?,;]\s+(?=(?:(?:and|then)\s+)*(?:set|fill|type|enter|click|select|change|put|update|save)\b)",
-                          spoken, maxsplit=1)[0]
-        # A request to read the destination isn't part of its name. Don't split
-        # arbitrary conjunctions: they may be part of a title or a second action.
-        spoken = re.split(r"(?:[.!?]\s+|,?\s+and\s+)(?:tell me|read me|what['’]s|what is|what do you see)\b",
-                          spoken, maxsplit=1)[0]
-        match = re.fullmatch(r"(?:(?:actually|no|please|okay|now)[., ]+)*(?:switch|go|jump) to "
-                             r"(?:the )?(.+?)(?: tab)?(?: instead)?[.!?]*", spoken)
-        if not match:
+        from .windwalker_tabs import spoken_switch_title
+
+        title = spoken_switch_title(spoken)
+        if not title:
             return model
-        title = match[1]
+
         if model and model[0] == title:
             return model
         from .windwalker_tabs import candidates, grouped_request, norm
