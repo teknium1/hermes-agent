@@ -4,7 +4,7 @@ Use a dedicated desktop with test documents and notifications off. Windwalker sh
 
 **Before sharing:** Use the default local profile. Mute other audio and use headphones: speech from a video or someone nearby can be mistaken for a command. Close terminals, including ones embedded in editors, password managers, system settings, and private browser tabs. Minimize the terminal that launched Desktop. A privacy hold is not a guarantee that sensitive content has been hidden. Use one display for initial tests.
 
-On Windows and macOS, use the primary display and an ordinary, non-elevated app with accessibility controls. The native driver may hold sharing rather than blanking an individual window, and will refuse clicks it cannot match to a control. On Linux, use an X11 test session with a window manager. Stop before locking or leaving the desktop: not all Linux screen lockers report that the session is locked.
+On Windows and macOS, use the primary display and an ordinary, non-elevated app. The native driver may hold sharing rather than blanking an individual window. Windows can click a visible point without a matching accessibility control on supported drivers. On macOS, use an app with accessible controls. On Linux, use an X11 test session with a window manager. Stop before locking or leaving the desktop: not all Linux screen lockers report that the session is locked.
 
 ## Start from this branch
 
@@ -45,6 +45,16 @@ Select a personal or team organization with an active paid plan or usable credit
 3. With Speak back on, interrupt a long answer with a correction. Record separately whether the voice stopped and the correct operation happened.
 4. Ask Windwalker to remember a unique phrase. Check recall and a fresh operation after a renewal. Look for repeated clicks or queued edits. Check pause, resume, lock, emergency stop and billing settlement separately.
 5. Report the build SHA, OS, display layout, audio setup, approximate elapsed time, what you asked, what actually changed, and whether closure was confirmed. Use synthetic examples. Do not post private transcripts, screen captures, OAuth data, resumption handles or raw WebSocket URLs.
+
+## Checking action feedback
+
+Give one instruction per outcome. A follow-up instruction that rescues a failure counts as recovery, not a first-pass success. Use a disposable file with known contents. Ask for a new last line and a save, then check the file on disk for both the original text and **exactly one** new line. Switch to a different app and ask for a new folder. Check the actual name and location and verify the first file stayed unchanged. For a toggle, record both state changes independently; two clicks that cancel each other out are not a pass.
+
+For timing diagnostics set `HERMES_WINDWALKER_TRACE=1` before launch in an isolated development environment. Leave text and frame capture off. Local traces are under `HERMES_HOME/logs/windwalker`. Treat them as private.
+
+- `mic_queue` measures time inside the worker queue, not device capture, transcription, or network latency. `audio-drop` counts discarded live frames.
+- `dispatch` means input was sent. `observation` means Windwalker checked for a subsequent screen frame, not that the task succeeded. Check `fresh_frame` and compare the requested outcome with independent app state.
+- `speech_before_result` records suppressed speculative speech. `silent_receipt` records a tool response sent without requesting another spoken turn. Check actual playback timing relative to app changes, not just transcript timing.
 
 ## Internal packages
 
