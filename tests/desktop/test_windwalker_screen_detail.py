@@ -106,6 +106,17 @@ class NativeDetail(unittest.TestCase):
         s.epoch += 1
         self.assertIsNone(s.read_detail(result))
 
+    def test_form_result_includes_status_outside_the_edited_fields(self):
+        s = big_fake((3200, 2000))
+        asyncio.run(one_frame(s))
+        result = {"frame": s.frame, "fresh_frame": True, "outcome": "unverified",
+                  "steps": ["click", "type", "click"], "delivered": 3}
+        parts, meta = s.read_detail(result)
+        self.assertEqual(meta["boxes"], [[0, 0, 1000, 1000]])
+        self.assertEqual(parts[0]["inlineData"]["data"], s._shared_jpeg[2])
+        self.assertNotIn("new tab", meta["note"])
+        self.assertFalse(result.get("verified"))
+
     def test_hidpi_detail_tiles_keep_text_the_thumbnail_lost(self):
         s = big_fake((3200, 2000))
         stripes(s.screen, (0, 0, 3200, 2000))
