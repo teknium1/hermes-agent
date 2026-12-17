@@ -43,7 +43,10 @@ const RESIDUAL_FLOOR = 0.004
 const RESIDUAL_SHARE = 0.01
 
 export class PlaybackReference {
-  private history = new Float32Array(8192)
+  // 1.02 s of rendered reply: Bluetooth/output latency plus room delay can
+  // exceed 512 ms, and bleed outside the window was never caught (every such
+  // run in the Chromium rig false-barged).
+  private history = new Float32Array(16384)
   private remaining = 0
   append(frame: Float32Array) {
     this.history.copyWithin(0, frame.length)
@@ -102,11 +105,11 @@ export class PlaybackReference {
     // independent voiced frames (measured 28-65% on real TTS double talk), and
     // a match zeroes the user's words. Echo comes back on a stable delay, so a
     // match must either be near-exact or repeat the previous frame's delay.
+    // Scan every second delay (same cost as the old 512 ms window at step 1),
+    // then refine around the peak so the score keeps single-sample precision.
     const h = this.history
-    let best = 0,
-      bestLag = -1,
-      bestOffset = -1
-    for (let offset = h.length - mic.length; offset >= 0; offset--) {
+    const top = h.length - mic.length
+    const score = (offset: number) => {
       let cross = 0,
         energy = 0
       for (let i = 0; i < mic.length; i += 4) {
@@ -114,15 +117,29 @@ export class PlaybackReference {
         cross += x * mic[i]!
         energy += x * x
       }
-      if (energy > 0.00001) {
-        const score = (cross * cross) / (power * energy)
-        if (score > best) {
-          best = score
-          bestLag = h.length - offset
-          bestOffset = offset
+      return energy > 0.00001 ? (cross * cross) / (power * energy) : 0
+    }
+    let best = 0,
+      bestOffset = -1
+    for (let offset = top; offset >= 0; offset -= 2) {
+      const s = score(offset)
+      if (s > best) {
+        best = s
+        bestOffset = offset
+      }
+    }
+    if (bestOffset >= 0) {
+      for (const offset of [bestOffset - 1, bestOffset + 1]) {
+        if (offset >= 0 && offset <= top) {
+          const s = score(offset)
+          if (s > best) {
+            best = s
+            bestOffset = offset
+          }
         }
       }
     }
+    const bestLag = bestOffset < 0 ? -1 : h.length - bestOffset
     const last = this.lags[stream]
     const steady = last > 0 && Math.abs(bestLag - last) <= 8
     this.lags[stream] = best > 0.32 ? bestLag : 0
