@@ -14,7 +14,7 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'teknium1/hermes-agent' && github.ref != 'refs/heads/main'
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -44,8 +44,9 @@ jobs:
             tests/desktop/test_windwalker_trace.py tests/desktop/test_windwalker_gap.py \
             tests/desktop/test_windwalker_mic_burst.py \
             tests/computer_use tests/tools/test_computer_use.py 2>&1 | tail -60
-          echo "pytest_exit=${PIPESTATUS[0]}"
-          exit "${PIPESTATUS[0]}"
+          rc=${PIPESTATUS[0]}
+          echo "pytest_exit=$rc"
+          exit "$rc"
 
       - name: Install pinned cua-driver (sha256 from pm/lock.json)
         if: always()
@@ -58,7 +59,7 @@ jobs:
               if isinstance(o, dict):
                   c = o.get("cua-driver")
                   if isinstance(c, dict) and "artifacts" in c:
-                      return c["artifacts"]["darwin-arm64"]
+                      return c["artifacts"]["darwin-x64"]
                   for v in o.values():
                       r = f(v)
                       if r:
