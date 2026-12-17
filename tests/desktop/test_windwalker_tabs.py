@@ -112,6 +112,9 @@ class SelectTab(unittest.TestCase):
 
     def test_alert_suffix_must_not_change_duplicate_order_or_identity(self):
         for suffix in ("Audio playing", "Network error", "Crashed", "Camera or microphone recording",
+                       "Audio muted", "Camera and microphone recording", "Microphone recording",
+                       "Camera recording", "Tab content shared", "Desktop content shared",
+                       "Video playing in picture-in-picture mode", "Permission requested, press F6 to respond",
                        "Audio playing - Memory usage - 32 MB", "Pinned", "High memory usage - 900 MB",
                        "Inactive tab - 175 MB freed up", "Pinned - Audio playing - High memory usage - 1.5 GB"):
             with self.subTest(suffix=suffix):

@@ -30,7 +30,7 @@ import threading
 import time
 from typing import Any, Callable, Iterable, NamedTuple, Optional, Sequence
 
-from .windwalker_atspi import GROUP_SUFFIX
+from .windwalker_atspi import GROUP_SUFFIX, without_tab_status
 
 
 class Tab(NamedTuple):
@@ -93,10 +93,7 @@ TAB_PRE_DISPATCH = frozenset({"Ambiguous tab", "Tab not found"})
 
 
 # ----- naming -----------------------------------------------------------------------------------
-_STATUS = re.compile(r"\s+[-–—]\s+(?:(?:high )?memory usage(?:\s*[-–—]|:)\s*[\d.,]+\s*[kmgt]?b|"
-                     r"(?:inactive tab\s+[-–—]\s+)?[\d.,]+\s*[kmgt]?b freed up|inactive tab)$")
-_PINNED = re.compile(r"\s+[-–—]\s+pinned$")
-_ALERT = re.compile(r"\s+[-–—]\s+(?:audio playing|network error|crashed|camera or microphone recording)$")
+
 _SEP = r"\s*(?:[-–—|:·•]|\(\d+\))"
 ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
             "eighth": 8, "ninth": 9, "tenth": 10, "last": -1}
@@ -112,7 +109,7 @@ def _with_group(label: str) -> str:
     text = re.sub(r"\s+", " ", str(label or "")).strip().casefold()
     # Chrome appends accessibility-only status to a tab's displayed title.
     # Use the same name for ordinal counting, resolution and selection proof.
-    return _PINNED.sub("", _ALERT.sub("", _STATUS.sub("", text))).strip()
+    return without_tab_status(text).strip()
 
 
 def norm(label: str) -> str:

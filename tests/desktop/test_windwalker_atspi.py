@@ -96,6 +96,10 @@ def test_tab_groups_keep_titles_twins_and_hidden_tabs():
     assert A.frame_named("Invoice 2026-03 Acme copy - Part of group Acme - Chromium", "Invoice 2026-03 Acme copy - Chromium")
     assert A.frame_named("Report - Q3 - Part of unnamed group - Chromium", "Report - Q3 - Chromium")
     assert not A.frame_named("Inbox - Mail - Chromium", "Inbox - Chromium")
+    assert A.frame_named("Inbox - Audio playing - Chromium", "Inbox - Chromium")
+    assert A.frame_named("Inbox - Pinned - Audio muted - Memory usage - 32 MB - Chromium", "Inbox - Chromium")
+    assert not A.frame_named("Inbox - Audio muted - Chromium", "inbox - Chromium")
+    assert not A.frame_named("Inbox - Audio muted - Chromium", "Inbox - Chrome")
 
 
 class FakeProc:

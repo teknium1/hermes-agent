@@ -33,18 +33,30 @@ MAX_NODES = 4000  # browser chrome only; web documents are never entered
 # Chromium appends tab-group membership to a grouped tab's accessible name and to its frame's name,
 # never to the X window title: "Inbox - Part of group Work", "Inbox - Part of unnamed group".
 GROUP_SUFFIX = re.compile(r"\s+[-–—]\s+part of (?:unnamed group|group\b.*)$", re.IGNORECASE | re.DOTALL)
+_STATUS = re.compile(r"\s+[-–—]\s+(?:(?:high )?memory usage(?:\s*[-–—]|:)\s*[\d.,]+\s*[kmgt]?b|"
+                     r"(?:inactive tab\s+[-–—]\s+)?[\d.,]+\s*[kmgt]?b freed up|inactive tab)$", re.IGNORECASE)
+_PINNED = re.compile(r"\s+[-–—]\s+pinned$", re.IGNORECASE)
+_ALERT = re.compile(
+    r"\s+[-–—]\s+(?:audio playing|audio muted|network error|crashed|"
+    r"(?:camera(?: (?:and|or) microphone)?|microphone) recording|(?:tab|desktop) content shared|"
+    r"video playing in picture-in-picture mode|permission requested, press F6 to respond)$", re.IGNORECASE)
+
+
+def without_tab_status(text: str) -> str:
+    """Remove Chrome's outer accessibility annotations in reverse order, preserving group and case."""
+    return _PINNED.sub("", _ALERT.sub("", _STATUS.sub("", text)))
 
 
 def frame_named(name: str, title: str) -> bool:
     """A frame's accessible name names the X window ``title``: equal, or equal once the active
-    tab's group membership is removed from the tab part (``Inbox - Part of group Work - App``)."""
+    tab's status and group membership are removed from the tab part (``Inbox - Part of group Work - App``)."""
     if name == title:
         return True
     head, sep, app = title.rpartition(" - ")
     if not sep or not name.endswith(sep + app):
         return False
-    inner = name[: -len(sep + app)]
-    return inner != head and GROUP_SUFFIX.sub("", inner) == head
+    inner = without_tab_status(name[: -len(sep + app)])
+    return inner == head or GROUP_SUFFIX.sub("", inner) == head
 
 
 # ----- helper side (host Python with gi + Atspi) ---------------------------------------------
