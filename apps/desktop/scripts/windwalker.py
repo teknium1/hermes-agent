@@ -870,7 +870,8 @@ class Session(DesktopScreen):
                       "note": "Wait for remaining tool results. Do not speak or repeat queued work."}
         # In fast Live mode a reply normally invites another model turn. Do
         # not start one for intermediate receipts or a suppressed duplicate.
-        silent = bool(result.get("pending") or result.get("duplicate")) and (
+        # A partial sentence needs more microphone input, not another model turn.
+        silent = bool(result.get("pending") or result.get("duplicate") or result.get("awaiting_speech")) and (
             os.getenv("HUD_WINDWALKER_THINKING") != "LOW"
         )
         if silent:
@@ -1163,6 +1164,7 @@ class Session(DesktopScreen):
             log("incomplete_blocked")
             return {
                 "delivered": 0,
+                "awaiting_speech": True,
                 "error": "Incomplete spoken instruction. Nothing was done.",
                 "hint": "Wait for the user to finish the request. Do not guess the rest.",
             }

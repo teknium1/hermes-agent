@@ -299,6 +299,9 @@ class CrossTurn(Base):
         self.speak("In the file manager, create a")
         r = await self.s.execute(call("a", [LABEL]))
         self.assertIn("Incomplete", r["error"])
+        with patch.dict(os.environ, {"HUD_WINDWALKER_THINKING": ""}):
+            await self.s.respond(call("a", [LABEL]), r)
+        self.assertEqual(self.responses()[0].get("scheduling"), "SILENT")
         self.assertFalse(self.s.used)
         self.assertEqual(self.s.authorized, [])
         self.s.show_label = lambda op: None
