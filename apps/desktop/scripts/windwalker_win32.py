@@ -382,6 +382,108 @@ def primary_scale():
     return _physical(user, probe)
 
 
+_SM_CXSCREEN, _SM_CYSCREEN = 0, 1
+_SRCCOPY, _CAPTUREBLT = 0x00CC0020, 0x40000000
+_DIB_RGB_COLORS = 0
+
+
+class _BitmapInfoHeader(c.Structure):
+    _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+                ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+                ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+                ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+
+def bgrx_image(raw, width, height, stride=None):
+    """RGB image from top-down 32-bit BGRX rows (a GDI DIB section). Copies the pixels."""
+    from PIL import Image
+
+    return Image.frombytes("RGB", (width, height), raw, "raw", "BGRX", stride or width * 4, 1)
+
+
+def _gdi():
+    gdi = c.WinDLL("gdi32", use_last_error=True)
+    gdi.CreateCompatibleDC.argtypes = [wt.HDC]
+    gdi.CreateCompatibleDC.restype = wt.HDC
+    gdi.CreateDIBSection.argtypes = [wt.HDC, c.c_void_p, wt.UINT, c.POINTER(c.c_void_p), wt.HANDLE, wt.DWORD]
+    gdi.CreateDIBSection.restype = wt.HBITMAP
+    gdi.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
+    gdi.SelectObject.restype = wt.HGDIOBJ
+    gdi.BitBlt.argtypes = [wt.HDC, c.c_int, c.c_int, c.c_int, c.c_int, wt.HDC, c.c_int, c.c_int, wt.DWORD]
+    gdi.BitBlt.restype = wt.BOOL
+    gdi.DeleteObject.argtypes = [wt.HGDIOBJ]
+    gdi.DeleteDC.argtypes = [wt.HDC]
+    return gdi
+
+
+def blit_image(gdi, src, x, y, width, height, rop=_SRCCOPY | _CAPTUREBLT):
+    """Copy ``width x height`` pixels at (x, y) of device context ``src`` into an RGB image.
+
+    One BitBlt into a top-down 32-bit DIB section, then one BGRX->RGB conversion:
+    no PNG encode/decode, no IPC. Raises OSError when GDI refuses (secure desktop,
+    disconnected session); the caller falls back to the driver."""
+    if width <= 0 or height <= 0:
+        raise OSError("Empty capture area")
+    header = _BitmapInfoHeader(c.sizeof(_BitmapInfoHeader), width, -height, 1, 32, 0)  # BI_RGB, top-down
+    bits = c.c_void_p()
+    mem = gdi.CreateCompatibleDC(src)
+    if not mem:
+        raise OSError("Capture context unavailable")
+    bitmap = old = None
+    try:
+        bitmap = gdi.CreateDIBSection(src, c.byref(header), _DIB_RGB_COLORS, c.byref(bits), None, 0)
+        if not bitmap or not bits.value:
+            raise OSError("Capture buffer unavailable")
+        old = gdi.SelectObject(mem, bitmap)
+        if not gdi.BitBlt(mem, 0, 0, width, height, src, x, y, rop):
+            raise OSError("Screen copy refused")
+        gdi.GdiFlush()
+        raw = (c.c_char * (width * height * 4)).from_address(bits.value)
+        return bgrx_image(raw, width, height)  # copied before the section is freed
+    finally:
+        if old:
+            gdi.SelectObject(mem, old)
+        if bitmap:
+            gdi.DeleteObject(bitmap)
+        gdi.DeleteDC(mem)
+
+
+def primary_size():
+    """Primary display size in physical pixels: the cua-driver ``get_screen_size`` space."""
+    if sys.platform != "win32":
+        raise OSError("Windows desktop required")
+    user = _user32()
+    size = _physical(user, lambda: (user.GetSystemMetrics(_SM_CXSCREEN), user.GetSystemMetrics(_SM_CYSCREEN)))
+    if size[0] <= 0 or size[1] <= 0:
+        raise OSError("Display size unavailable")
+    return size
+
+
+def primary_capture():
+    """Primary display pixels at physical resolution (the composited desktop, as PrtScn sees it).
+
+    Runs in a Per-Monitor V2 thread context so a 150% 4K display yields 3840x2160 and
+    not a virtualized 2560x1440 copy; the primary monitor's origin is (0, 0) by definition."""
+    if sys.platform != "win32":
+        raise OSError("Windows desktop required")
+    user, gdi = _user32(), _gdi()
+    user.GetDC.argtypes = [wt.HWND]
+    user.GetDC.restype = wt.HDC
+    user.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+
+    def grab():
+        width, height = user.GetSystemMetrics(_SM_CXSCREEN), user.GetSystemMetrics(_SM_CYSCREEN)
+        screen = user.GetDC(None)
+        if not screen:
+            raise OSError("Screen context unavailable")
+        try:
+            return blit_image(gdi, screen, 0, 0, width, height)
+        finally:
+            user.ReleaseDC(None, screen)
+
+    return _physical(user, grab)
+
+
 def point_owner(x, y):
     """What a physical-pixel click at (x, y) would hit, as the driver resolves it.
 

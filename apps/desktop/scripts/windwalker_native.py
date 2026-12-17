@@ -378,6 +378,23 @@ def _mac_window_origin(wid):
         cf.CFRelease(windows)
 
 
+def _fast_capture():
+    """Primary-display pixels without the driver round trip (Windows GDI), else None."""
+    if sys.platform != "win32":
+        return None
+    from .windwalker_win32 import primary_capture
+
+    return primary_capture()
+
+
+def _fast_size() -> Optional[tuple[int, int]]:
+    if sys.platform != "win32":
+        return None
+    from .windwalker_win32 import primary_size
+
+    return primary_size()
+
+
 class NativeScreen(DesktopScreen):
     """macOS/Windows (and opted-in native Wayland) overrides of DesktopScreen's X11 primitives."""
 
@@ -524,14 +541,53 @@ class NativeScreen(DesktopScreen):
             raise ValueError("Screen size unavailable")
         return size
 
+    def fast_pixels(self):
+        """``(image, size)`` from the OS primary-display fast path, or None to use the driver.
+
+        The driver's whole-screen capture PNG-encodes the full 4K frame, base64s it over IPC and is
+        decoded here again (500-700 ms on Windows). GDI hands over the same composited physical
+        pixels in one copy. Its size must equal the driver's ``get_screen_size`` (the click and
+        element space) once; any disagreement disables the fast path for this session."""
+        if getattr(self, "_fast_off", False) or os.environ.get("HUD_WINDWALKER_GDI_CAPTURE") == "0":
+            return None
+        try:
+            im = _fast_capture()
+        except (OSError, ValueError, AttributeError):
+            return None  # secure desktop, disconnected session: this frame comes from the driver
+        if im is None:
+            return None
+        if getattr(self, "_fast_verified", None) != im.size:
+            logical = self.screen_size()
+            if logical != im.size:
+                self._fast_off = True
+                return None
+            self._fast_verified = im.size
+        return im, im.size
+
+    def display_size(self) -> tuple[int, int]:
+        """Current display size in driver space; local and cheap once the fast path is verified."""
+        verified = getattr(self, "_fast_verified", None)
+        if verified is not None and not getattr(self, "_fast_off", False):
+            try:
+                size = _fast_size()
+            except (OSError, ValueError, AttributeError):
+                size = None
+            if size is not None:
+                return size
+        return self.screen_size()
+
     def grab(self) -> str:
         from PIL import Image
 
-        c = self.b.capture(mode="vision", app="screen")
-        if not c.png_b64:
-            raise ValueError("Capture unavailable")
-        im = Image.open(io.BytesIO(base64.b64decode(c.png_b64))).convert("RGB")
-        logical = self.screen_size()
+        fast = self.fast_pixels()
+        if fast is not None:
+            im, logical = fast
+        else:
+            c = self.b.capture(mode="vision", app="screen")
+            if not c.png_b64:
+                raise ValueError("Capture unavailable")
+            im = Image.open(io.BytesIO(base64.b64decode(c.png_b64))).convert("RGB")
+            logical = self.screen_size()
         if self.native_size is not None and logical != self.native_size:
             raise ValueError("Display changed")
         # HiDPI screenshots are allowed, but must keep the logical aspect ratio (else another display / layout).
@@ -551,8 +607,9 @@ class NativeScreen(DesktopScreen):
         im.save(buf, "JPEG", quality=90)
         return base64.b64encode(buf.getvalue()).decode()
 
-    # A full-screen capture costs 500-700 ms at 4K on Windows. refresh_target grabs right before
-    # every batch click, so the click reuses that grab when no input happened since.
+    # A driver full-screen capture costs 500-700 ms at 4K on Windows (the GDI fast path avoids
+    # most of it). refresh_target grabs right before every batch click, so the click reuses that
+    # grab when no input happened since.
     GRAB_REUSE_S = 1.5
 
     def recent_grab(self) -> None:
@@ -561,7 +618,7 @@ class NativeScreen(DesktopScreen):
         if at is None or at <= getattr(self, "acted_at", 0.0) or time.monotonic() - at > self.GRAB_REUSE_S:
             self.grab()
             return
-        if self.screen_size() != self.native_size:
+        if self.display_size() != self.native_size:
             raise ValueError("Display changed")
 
     def private_frame(self):
