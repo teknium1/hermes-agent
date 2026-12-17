@@ -559,6 +559,16 @@ class VisualTabClick(unittest.TestCase):
             self.assertFalse([c for c in s.calls if c[0] == "click"])
             self.assertFalse(s.points())
 
+    def test_spoken_group_overrides_a_wrong_twin_and_never_falls_back(self):
+        s = self.seeded(strip_elements("Docs", "Budget - Pinned", "Budget - Part of group Work",
+                                       "Budget - Part of group Home - Memory usage - 19 MB"))
+        for group in ("Home", "Missing", "First Team"):
+            s.turn_text = f"Go to the Budget tab in the {group} group. Set the project name."
+            expected = (f"budget - part of group {group.lower()}", 0)
+            self.assertEqual(s.tab_target(self.click("Budget tab", x=320)), expected)
+            self.assertEqual(tabs.tab_request(f"Budget tab in the {group} group"), expected)
+            self.assertIsNone(s.tab_target(self.click("button", x=320, y=650)))
+
     def test_spoken_duplicate_position_survives_a_model_target_without_it(self):
         s = self.seeded(strip_elements("Docs", "Maple Street Budget - Audio playing",
                                        "Maple Street Budget", "Maple Street Budget"))

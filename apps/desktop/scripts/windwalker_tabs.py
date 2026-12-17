@@ -119,6 +119,16 @@ def norm(label: str) -> str:
     return GROUP_SUFFIX.sub("", _with_group(label)).strip()
 
 
+def grouped_request(text: str) -> Optional[tuple[str, int]]:
+    # Keep the group literal: "First Team" isn't an ordinal for the tab.
+    m = re.fullmatch(r"(.+?) tab in (?:the )?(.+?) (?:tab )?group", text)
+    if m and not _NON_SWITCH.search(m[1]):
+        title = re.sub(r"^(?:click |select |switch to |go to )?(?:the )?", "", m[1])
+        if title:
+            return f"{title} - part of group {m[2]}", 0
+    return None
+
+
 def tab_request(target: str) -> Optional[tuple[str, int]]:
     """``(title, ordinal)`` when ``target`` asks to switch to a named tab, else None.
 
@@ -127,6 +137,8 @@ def tab_request(target: str) -> Optional[tuple[str, int]]:
     text = _with_group(target).strip(" .!?\"'")
     if not re.search(r"\btabs?\b", text) or _NON_SWITCH.search(text):
         return None
+    if grouped := grouped_request(text):
+        return grouped
     ordinal = 0
     m = re.search(r"\b(" + "|".join(ORDINALS) + r")\b", text)
     if m:

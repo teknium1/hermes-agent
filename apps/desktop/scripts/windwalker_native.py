@@ -927,8 +927,11 @@ class NativeScreen(DesktopScreen):
         title = match[1]
         if model and model[0] == title:
             return model
-        from .windwalker_tabs import candidates, norm
+        from .windwalker_tabs import candidates, grouped_request, norm
 
+        grouped = grouped_request(title)
+        if grouped and model:
+            return grouped
         wid, pid = self.current()
         reader = self.tab_reader() or SomTabReader(self)
         try:
@@ -937,6 +940,8 @@ class NativeScreen(DesktopScreen):
             return model
         x, y = self.native_point(op)
         if any(t.rect[0] <= x < t.rect[2] and t.rect[1] <= y < t.rect[3] for t in strip):
+            if grouped:
+                return grouped
             hits = candidates(strip, title)
             if hits and norm(hits[0].name) == title:
                 return title, 0
