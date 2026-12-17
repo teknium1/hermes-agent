@@ -76,7 +76,9 @@ class SpeechOrder(Base):
         s.new_turn()
         self.speak("Read the number on screen without changing anything.")
         complete = {"serverContent": {"turnComplete": True}}
-        await self.receive([speech("Old number"), speech("123"), complete, speech("123"), complete])
+        await self.receive([speech("Old number"), speech("123")])
+        self.assertEqual(s.ws.out, [])  # realtimeInput during speech cancels the question
+        await self.receive([complete, speech("123"), complete])
         self.assertEqual(self.kinds(), [])
         self.assertEqual(len(s.ws.out), 1)
         self.assertIn("observe", s.ws.out[0]["realtimeInput"]["text"])
@@ -89,6 +91,14 @@ class SpeechOrder(Base):
         await s.respond(call("fresh", []), {"read_only": True, "fresh_frame": True, "frame": s.frame})
         await self.receive([speech("New number"), complete])
         self.assertEqual(self.kinds(), ["audio-play"])
+
+    async def test_interrupted_readback_never_nudges_a_cancelled_question(self):
+        self.s.new_turn()
+        self.speak("Read the number on screen without changing anything.")
+        await self.receive([speech("Old number"), {"serverContent": {"interrupted": True}},
+                            {"serverContent": {"turnComplete": True}}])
+        self.assertEqual(self.s.ws.out, [])
+        self.assertFalse(self.s.turn_text)
 
     async def test_speech_then_call_cancels_speculative_audio_only(self):
         await self.receive([

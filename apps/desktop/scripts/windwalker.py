@@ -1608,7 +1608,7 @@ class Session(SpeechSettle, DesktopScreen):
             await self.enqueue_calls(obj.get("toolCall"))
             if self.paused:
                 continue
-            if self.speculative_reply(sc) or await live_transport.wait_for_readback(self, sc, SPEAK, emit, log):
+            if self.speculative_reply(sc) or live_transport.wait_for_readback(self, sc, SPEAK):
                 mt = None
             else:
                 self.record_reply(sc.get("outputTranscription"))
@@ -1641,6 +1641,7 @@ class Session(SpeechSettle, DesktopScreen):
                 log("complete")
                 self.quiet_epoch = self.spoke_epoch = None
                 self.turn_open = False
+                await live_transport.prompt_readback(self, sc, emit, log)
                 if await live_transport.prompt_empty_navigation(self, sc, FIRST_INPUT_WINDOW):
                     log("empty_navigation", frame=self.frame)
                 self.checkpoint.turn(self.pending_transcript)
