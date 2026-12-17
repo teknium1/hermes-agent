@@ -507,6 +507,7 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
 # each result, without the user repeating themselves. Bounded so a confused
 # model cannot loop: extra batches per spoken turn, total steps per turn, and
 # the longest pause between a delivered batch and its follow-up.
+FIRST_INPUT_WINDOW = 8.0
 FOLLOWUP_BATCHES = 4
 TURN_STEPS = 24
 FOLLOWUP_WINDOW = 20.0
@@ -529,6 +530,7 @@ class Session(DesktopScreen):
         self.epoch = 0
         self.stop = a.Event()
         self.sent = []
+        self.no_action_epoch = None
         self.last_call = 0.0
         self.used = True
         self.duplex = DuplexAudio(emit)
@@ -652,6 +654,7 @@ class Session(DesktopScreen):
         self.epoch += 1
         self.sent = []
         self.used = False
+        self.heard_at = 0.0
         self.turn_text = ""
         self.turn_open = True
         self.pending_transcript = ""
@@ -776,6 +779,15 @@ class Session(DesktopScreen):
         elif line:
             log("stdin_ignored")
 
+    def check_no_action(self, now):
+        # Live may finish a spoken reply well before sending the tool call.
+        # Do not invite the user to repeat while we can still act on this turn.
+        if (self.no_action_epoch == self.epoch and not self.turn_open and not self.used
+                and self.listening() and self.queue.empty() and self.executing_epoch is None
+                and now - self.heard_at >= FIRST_INPUT_WINDOW):
+            self.no_action_epoch = None
+            emit("action", "No action taken · try rephrasing")
+
     async def deadman(self):
         while not self.stop.is_set():
             if parent_lost or time.monotonic() - self.beat > 8:
@@ -783,6 +795,7 @@ class Session(DesktopScreen):
                 self.halt("deadman")
                 fail("Live HUD lost its desktop connection · stopped")
                 return
+            self.check_no_action(time.monotonic())
             await a.sleep(0.5)
 
     async def respond(self, call, result):
@@ -1048,7 +1061,7 @@ class Session(DesktopScreen):
         try:
             # Speech authorizes the first batch only while fresh; a follow-up
             # is authorized by the live chain checked in requested_steps().
-            fresh = followup or 0 < time.monotonic() - self.heard_at < 8
+            fresh = followup or 0 < time.monotonic() - self.heard_at < FIRST_INPUT_WINDOW
             budget = (
                 TURN_STEPS - len(self.sent)
                 if followup
@@ -1291,7 +1304,7 @@ class Session(DesktopScreen):
                     and not self.paused
                     and not SPEAK
                 ):
-                    emit("action", "No action taken · try rephrasing")
+                    self.no_action_epoch = self.epoch
 
     async def timer(self, budget):
         warn = budget - 15

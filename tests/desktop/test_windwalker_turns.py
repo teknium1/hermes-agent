@@ -317,6 +317,23 @@ class Receive(Base):
         await self.s.receive()
         self.assertEqual(self.events.count(("audio-play", "AAAA")), 1)
 
+    async def test_turn_complete_is_not_the_end_of_the_action_window(self):
+        self.s.live = True
+        self.speak()
+        await self.run_receive([{"serverContent": {"turnComplete": True}}])
+        notice = ("action", "No action taken · try rephrasing")
+        self.assertNotIn(notice, self.events)
+        self.s.show_label = lambda op: None
+        await self.s.handle_call(call("late", [LABEL]))
+        self.s.check_no_action(self.s.heard_at + 10)
+        self.assertNotIn(notice, self.events)
+        self.s.new_turn()
+        self.speak("put another label here")
+        await self.run_receive([{"serverContent": {"turnComplete": True}}])
+        for offset in (9, 10):
+            self.s.check_no_action(self.s.heard_at + offset)
+        self.assertEqual(self.events.count(notice), 1)
+
     async def test_cancel_during_batch(self):
         self.speak()
         gate = a.Event()
