@@ -1156,11 +1156,7 @@ class Session(DesktopScreen):
             # Speech authorizes the first batch only while fresh; a follow-up
             # is authorized by the live chain checked in requested_steps().
             fresh = followup or 0 < time.monotonic() - self.heard_at < FIRST_INPUT_WINDOW
-            budget = (
-                TURN_STEPS - len(self.sent)
-                if followup
-                else min(12, TURN_STEPS - len(self.sent))
-            )
+            budget = TURN_STEPS - len(self.sent)
             if not (
                 not self.paused
                 and self.turn_text.strip()
@@ -1249,23 +1245,26 @@ class Session(DesktopScreen):
             RuntimeError,
             sp.SubprocessError,
         ) as e:
-            reason = refusal_reason(e)
-            trace_input_error(call, e)
-            log("refused", reason=reason, delivered=n)
-            self.checkpoint.actions(steps[n:], 0, refused=reason)
-            emit("action", f"Action blocked · {reason}")
-            if chain is not None and chain.pop("unsent", False) and not chain.get("corrected"):
-                # Proven pre-dispatch: allow exactly one corrected batch.
-                log("correctable", reason=reason)
-                chain.update(correctable=True, corrected=True, at=time.monotonic())
-                return {
-                    "delivered": 0,
-                    "error": f"{reason}. Nothing was sent.",
-                    "hint": f"{REFUSAL_HINTS.get(reason, '')} You may send one corrected batch; do not repeat this one.".strip(),
-                }
-            # A refused batch ends the chain: no follow-up may build on it.
-            self.chain = None
-            return refusal(reason, n)
+            return self.failed_batch(call, steps, n, chain, e)
+
+    def failed_batch(self, call, steps, n, chain, e):
+        reason = refusal_reason(e)
+        trace_input_error(call, e)
+        log("refused", reason=reason, delivered=n)
+        self.checkpoint.actions(steps[n:], 0, refused=reason)
+        emit("action", f"Action blocked · {reason}")
+        if chain is not None and chain.pop("unsent", False) and not chain.get("corrected"):
+            # Proven pre-dispatch: allow exactly one corrected batch.
+            log("correctable", reason=reason)
+            chain.update(correctable=True, corrected=True, at=time.monotonic())
+            return {
+                "delivered": 0,
+                "error": f"{reason}. Nothing was sent.",
+                "hint": f"{REFUSAL_HINTS.get(reason, '')} You may send one corrected batch; do not repeat this one.".strip(),
+            }
+        # A refused batch ends the chain: no follow-up may build on it.
+        self.chain = None
+        return refusal(reason, n)
 
     def connection_update(self, obj):
         update = obj.get("sessionResumptionUpdate")
