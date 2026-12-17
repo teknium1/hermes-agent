@@ -23,13 +23,6 @@ export function formatLimit(totalSeconds: number): string {
   return `${minutes} minute${minutes === 1 ? '' : 's'}`
 }
 
-/** `$0.023` below ten cents (sub-cent pricing stays visible), else `$0.12`. */
-export function formatUsd(amount: number): string {
-  const digits = amount < 0.1 ? 3 : 2
-
-  return `$${amount.toFixed(digits)}`
-}
-
 /** Whole seconds since `startedAt`, ticking once a second; 0 when not started. */
 export function useElapsedSeconds(startedAt: number | null): number {
   const [now, setNow] = useState(() => Date.now())

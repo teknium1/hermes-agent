@@ -11,8 +11,7 @@ import {
   reduceLiveHudEvent,
   resetLiveHudForTests,
   startLiveHud,
-  stopLiveHud,
-  windwalkerCostUsd
+  stopLiveHud
 } from '@/store/live-hud'
 
 import { formatClock, formatLimit } from './live-hud-format'
@@ -87,7 +86,7 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect(container.innerHTML).toBe('')
   })
 
-  it('setup step discloses sharing, cost and cap, then continues to main', async () => {
+  it('setup step discloses Google, the API key, direct billing and cap, then continues to main', async () => {
     const { container } = render(<LiveHudPanel />)
     fireEvent.click(launchButton()!)
     const dialog = screen.getByRole('dialog', {
@@ -96,16 +95,16 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect(dialog).toBeTruthy()
     const text = container.textContent ?? ''
     expect(text).toMatch(/entire desktop and microphone audio/)
-    expect(text).not.toMatch(/Google|Gemini/i)
-    expect(text).toMatch(/\$0\.023\/min/)
-    expect(text).toMatch(/minimum 1 minute/)
+    expect(text).toMatch(/directly to Google's Gemini Live API/)
+    expect(text).toMatch(/Gemini API key configured for this Hermes profile/)
+    expect(text).toMatch(/billed by Google/)
+    expect(text).toMatch(/does not charge for it or estimate the cost/)
     expect(text).toMatch(/up to 2 hours/)
-    expect(text).toMatch(/about \$2\.76 for a full session/)
-    expect(text).toMatch(/renews automatically/)
-    expect(text).toMatch(/may drop for a moment/)
+    expect(text).not.toMatch(/\$|Nous|credits|per minute|\/min/i)
+    expect(text).toMatch(/may reconnect during a session and drop for a moment/)
     expect(text).toMatch(/not replayed/)
-    expect(text).toMatch(/billing continues/)
-    expect(text).toMatch(/paused when the connection is due to renew, the session ends/)
+    expect(text).toMatch(/Pause stops sharing your screen and microphone/)
+    expect(text).not.toMatch(/billing continues/i)
     expect(text).toMatch(/system dialog/)
     expect(text).not.toMatch(/Agree and start/)
     expect(container.querySelector('[data-windwalker-speak]')!.getAttribute('data-state')).toBe('unchecked')
@@ -120,8 +119,8 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect(launchButton()).toBeNull()
     await emit({ kind: 'status', text: 'Waiting for consent' })
     expect(container.textContent).toContain('Confirm sharing')
-    await emit({ kind: 'status', text: 'Checking Nous account…' })
-    expect(container.textContent).toContain('Checking Nous account…')
+    await emit({ kind: 'status', text: 'Checking Gemini API key…' })
+    expect(container.textContent).toContain('Checking Gemini API key…')
     expect(container.textContent).not.toContain('Confirm sharing')
   })
 
@@ -171,7 +170,7 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect($liveHud.get().phase).toBe('idle')
   })
 
-  it('an unconfirmed stop never silently claims billing ended', async () => {
+  it('a stop main never confirms eventually surfaces an error', async () => {
     vi.useFakeTimers()
     $liveHud.set(reduceLiveHudEvent({ ...$liveHud.get(), phase: 'starting' }, { kind: 'ready', text: '' }))
     stopLiveHud()
@@ -182,7 +181,7 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect($liveHud.get().phase).toBe('stopping')
     vi.advanceTimersByTime(12000)
     expect($liveHud.get().phase).toBe('error')
-    expect($liveHud.get().error).toMatch(/usage/i)
+    expect($liveHud.get().error).toBeTruthy()
   })
 
   it('late mount converges on the authoritative snapshot replay', () => {
@@ -200,7 +199,7 @@ describe('Hermes Windwalker (HUD host)', () => {
       speak: true
     })
     expect(container.querySelector('[data-live-phase="paused"]')).toBeTruthy()
-    expect(container.querySelector('[data-windwalker-paused]')!.textContent).toMatch(/Billing continues/)
+    expect(container.querySelector('[data-windwalker-paused]')!.textContent).toMatch(/not shared until you resume/)
   })
 
   it('idle snapshot clears; stale events after stop do not resurrect the strip', async () => {
@@ -214,7 +213,7 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect(launchButton()).toBeTruthy()
   })
 
-  it('live strip: transcript replaced, billing clock, pause notice, stop', async () => {
+  it('live strip: transcript replaced, elapsed clock without estimate, pause notice, stop', async () => {
     vi.useFakeTimers()
     replay = snapshot({ paused: false, phase: 'live', speak: false })
     const { container } = render(<LiveHudPanel />)
@@ -224,28 +223,31 @@ describe('Hermes Windwalker (HUD host)', () => {
     act(() => {
       vi.advanceTimersByTime(30_000)
     })
-    expect(container.querySelector('[data-windwalker-billing]')!.textContent).toMatch(
-      /0:30 of 2:00:00 max · about \$0\.023 so far/
+    expect(container.querySelector('[data-windwalker-elapsed]')!.textContent).toBe(
+      '0:30 of 2:00:00 max · billed by Google to your API key'
     )
+    expect(container.textContent).not.toMatch(/\$/)
 
     // Pause is a labelled button, not an icon-only control.
     const pauseBtn = container.querySelector('[data-windwalker-pause]')!
     expect(pauseBtn.textContent).toBe('Pause')
-    expect(pauseBtn.getAttribute('aria-label')).toBe('Pause sharing (billing continues)')
+    expect(pauseBtn.getAttribute('aria-label')).toBe('Pause sharing')
     fireEvent.click(pauseBtn)
     expect(pause).toHaveBeenCalledWith(true)
     expect(container.querySelector('[data-windwalker-paused]')!.textContent).toMatch(
-      /Billing continues; the session ends at the next renewal unless you resume/
+      /Screen and microphone are not shared until you resume/
     )
     expect(container.querySelector('[data-windwalker-pause]')!.textContent).toBe('Resume')
 
-    // Past an hour the clock reads h:mm:ss and the estimate keeps scaling.
+    // Past an hour the clock reads h:mm:ss; it never runs past the cap.
     act(() => {
       vi.advanceTimersByTime(3600_000)
     })
-    expect(container.querySelector('[data-windwalker-billing]')!.textContent).toMatch(
-      /1:00:30 of 2:00:00 max · about \$1\.39/
-    )
+    expect(container.querySelector('[data-windwalker-elapsed]')!.textContent).toMatch(/^1:00:30 of 2:00:00 max/)
+    act(() => {
+      vi.advanceTimersByTime(7200_000)
+    })
+    expect(container.querySelector('[data-windwalker-elapsed]')!.textContent).toMatch(/^2:00:00 of 2:00:00 max/)
 
     fireEvent.click(container.querySelector('[data-windwalker-stop]')!)
     expect(stop).toHaveBeenCalled()
@@ -263,18 +265,6 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect(screen.getByRole('alert').textContent).toBe('Quota exhausted')
     fireEvent.click(container.querySelector('[data-windwalker-dismiss]')!)
     expect($liveHud.get().phase).toBe('idle')
-  })
-
-  it('accounts for the new minimum as soon as a paid window is issued', () => {
-    const state = reduceLiveHudEvent($liveHud.get(), snapshot({ phase: 'live', minimumSeconds: 660 }))
-    expect(windwalkerCostUsd(617, state.minimumSeconds)).toBeCloseTo(0.253)
-    expect(windwalkerCostUsd(700, state.minimumSeconds)).toBeCloseTo(0.2683333)
-  })
-
-  it('cost is billed with a one-minute minimum', () => {
-    expect(windwalkerCostUsd(10)).toBeCloseTo(0.023)
-    expect(windwalkerCostUsd(135)).toBeCloseTo(0.05175)
-    expect(windwalkerCostUsd(7200)).toBeCloseTo(2.76)
   })
 
   it('formats long sessions and the limit', () => {
@@ -356,7 +346,7 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect($liveHud.get().phase).toBe('stopping')
   })
 
-  it('latches billable clock from billable event/snapshot and surfaces check-usage error during stopping', () => {
+  it('clock comes from the snapshot and missing-key errors surface verbatim', async () => {
     const starting = reduceLiveHudEvent(
       $liveHud.get(),
       snapshot({ phase: 'starting', startedAt: 1700000000000 }),
@@ -364,18 +354,9 @@ describe('Hermes Windwalker (HUD host)', () => {
     )
     expect(starting.startedAt).toBe(1700000000000)
 
-    const viaEvent = reduceLiveHudEvent(
-      { ...$liveHud.get(), phase: 'starting' },
-      { kind: 'billable', text: '' },
-      1700000001234
-    )
-    expect(viaEvent.startedAt).toBe(1700000001234)
-
-    const unconfirmed = reduceLiveHudEvent(
-      { ...$liveHud.get(), phase: 'stopping' },
-      { kind: 'error', text: 'Live session close not confirmed · check usage' }
-    )
-    expect(unconfirmed.phase).toBe('error')
-    expect(unconfirmed.error).toMatch(/check usage/)
+    render(<LiveHudPanel />)
+    const missing = 'Windwalker needs a Google Gemini API key. Add GEMINI_API_KEY to /h/.env and start again.'
+    await emit(snapshot({ error: missing, paused: false, phase: 'error', speak: false }))
+    expect(screen.getByRole('alert').textContent).toBe(missing)
   })
 })

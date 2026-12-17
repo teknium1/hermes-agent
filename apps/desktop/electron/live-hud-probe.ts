@@ -10,7 +10,7 @@ import { windwalkerLabels } from './windwalker-labels'
 const ARG = '--hermes-live-hud'
 const WORKER_FILE = ['apps', 'desktop', 'scripts', 'live_hud.py']
 export const LIVE_HUD_HEARTBEAT_MS = 2000
-// Stop lets the worker settle the gateway session (12 s HTTP timeout) before SIGTERM.
+// Stop gives the worker time to close the Live connection and its driver before SIGTERM.
 export const LIVE_HUD_TERM_MS = 15000
 export const LIVE_HUD_KILL_MS = 2000
 // Fallback wait after 'exit' if a descendant keeps stdio open so 'close' never fires.
@@ -184,10 +184,12 @@ function spawnErrorMessage(error: unknown): string {
   return detail ? `Windwalker could not start (${detail}).` : 'Windwalker could not start.'
 }
 
+export const missingKeyError = (envFile: string) =>
+  `Windwalker needs a Google Gemini API key. Add GEMINI_API_KEY to ${envFile} and start again.`
+
 function workerExitError(opts: {
   asked: boolean
-  billable: boolean
-  confirmed: boolean
+  envFile: string
   existingError: string
   phase: LiveHudPhase
   code: number | null
@@ -196,11 +198,9 @@ function workerExitError(opts: {
   if (opts.existingError) {
     return opts.existingError
   }
-  if (opts.billable && !opts.confirmed) {
-    return 'Live session close not confirmed · check usage'
-  }
+  // The worker's only admission check: GEMINI_API_KEY missing from the Hermes .env.
   if (opts.code === 42) {
-    return 'Windwalker needs a paid plan or usable Nous credits. Check the selected organization in Nous Portal.'
+    return missingKeyError(opts.envFile)
   }
   if (opts.code === 2) {
     return 'Windwalker cannot run on this display or desktop configuration.'
@@ -236,7 +236,7 @@ const supportedSeat = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) =>
 
 // Fail closed: internal packaged builds (flag baked into the bundle), dev builds explicitly
 // opted in, or a declared private QA seat (HUD_QA=1 + HUD_QA_SEAT naming the X display we
-// are actually on). No display is hard-coded. Entitlement is checked again by the worker.
+// are actually on). No display is hard-coded. The worker then requires GEMINI_API_KEY.
 export function liveHudEnabled(
   env: NodeJS.ProcessEnv = process.env,
   packaged = app.isPackaged,
@@ -271,10 +271,11 @@ export const isApprovalId = (id: unknown): id is string => typeof id === 'string
 export const LIVE_HUD_CONSENT_TITLE = 'Start Windwalker?'
 export const LIVE_HUD_CONSENT_MESSAGE = 'Share your full screen and microphone with Hermes Windwalker?'
 export const LIVE_HUD_CONSENT_DETAIL =
-  'Your screen and microphone audio stream to a third-party cloud service for live processing. ' +
+  "Your screen and microphone audio stream directly to Google's Gemini Live API for live processing, using the " +
+  'Gemini API key configured for this Hermes profile. ' +
   'All visible content is shared, including terminals, notifications and sign-in screens. Sharing does not pause automatically. Windwalker can click and type across apps, including this and other Hermes windows.\n\n' +
-  'Billing: $0.023 per minute from your Nous credits, 1 minute minimum per billing window, including early renewals. The session auto-renews for up to ' +
-  '2 hours. Pause keeps billing but does not auto-renew while paused. Stop ends the session.'
+  "Usage: billed by Google to the account behind your API key, under your Google terms. Hermes does not charge for it or estimate the cost. " +
+  'Each session runs up to 2 hours, then ends. Pause stops sharing; Stop ends the session.'
 export const LIVE_HUD_CONSENT_BUTTONS = ['Cancel', 'Share and start'] as const
 // Per-session opt-in, read only from the native consent checkbox; unchecked by default.
 export const LIVE_HUD_DIRECT_CHECKBOX = 'Direct control for this session'
@@ -403,7 +404,6 @@ export function registerLiveHud(
     packaged ? packagedRuntime().catch(() => null) : { python: devPython!, root, env: {} }
   const labels = windwalkerLabels()
   const state = {
-    minimumSeconds: 60,
     startedAt: 0,
     phase: 'idle' as LiveHudPhase,
     paused: false,
@@ -420,8 +420,6 @@ export function registerLiveHud(
     timers: ReturnType<typeof setTimeout>[]
     heartbeat?: ReturnType<typeof setInterval>
     approval?: AbortController
-    billable?: boolean
-    confirmed?: boolean
     approving: boolean
     // Set only from the native consent checkbox for this run; never from renderer input.
     direct: boolean
@@ -591,25 +589,17 @@ export function registerLiveHud(
     }
   }
 
+  // Usage is billed by Google to the user's key; no billing events exist or reach the renderer.
+  const IGNORED_KINDS = new Set(['billable', 'billing-floor'])
+
   function updateWorkerState(current: Run, kind: string, text: string) {
-    if (kind === 'billing-floor') {
-      const minimumSeconds = Number(text)
-      if (Number.isSafeInteger(minimumSeconds) && minimumSeconds >= state.minimumSeconds && minimumSeconds <= 7200) {
-        set({ minimumSeconds })
-      }
-      return
-    }
-    if (kind === 'billable') {
-      current.billable = true
-      set({ startedAt: state.startedAt || Date.now() })
-      send(kind, text)
+    if (IGNORED_KINDS.has(kind)) {
       return
     }
     if (kind === 'ready') {
       if (state.phase !== 'starting') {
         return
       }
-      current.billable = true
       set({ phase: 'live', startedAt: state.startedAt || Date.now(), status: text })
       current.settle()
       send(kind, text)
@@ -628,7 +618,6 @@ export function registerLiveHud(
       set({ error: text })
       current.settle(new Error(text))
     } else if (kind === 'closed') {
-      current.confirmed = true
       set({ status: text || 'Closed' })
     }
     send(kind, text)
@@ -716,6 +705,8 @@ export function registerLiveHud(
   function spawnWorker(current: Run, runtime: LiveHudRuntime, wantSpeak: boolean, onLock: () => void) {
     // Always explicit so an inherited HUD_WINDWALKER_DIRECT can never select direct mode.
     const direct = current.direct === true && run === current
+    const hermesHome = process.env.HUD_QA ? process.env.HUD_AUTH_HOME || home : home
+    const envFile = path.join(hermesHome, '.env')
     let child: ChildProcessWithoutNullStreams
     try {
       child = spawn(runtime.python, ['-u', '-m', 'apps.desktop.scripts.live_hud', '--desktop'], {
@@ -724,7 +715,7 @@ export function registerLiveHud(
           ...process.env,
           ...runtime.env,
           ...(packaged ? { HUD_WINDWALKER: '1' } : {}),
-          HERMES_HOME: process.env.HUD_QA ? process.env.HUD_AUTH_HOME || home : home,
+          HERMES_HOME: hermesHome,
           HUD_SPEAK: wantSpeak ? '1' : '0',
           HUD_WINDWALKER_DIRECT: direct ? '1' : '0',
 
@@ -740,7 +731,7 @@ export function registerLiveHud(
     }
     current.child = child
     current.stopLockWatch = watchLinuxScreenLock(onLock)
-    set({ status: 'Checking Nous account…', startedAt: 0 })
+    set({ status: 'Checking Gemini API key…', startedAt: 0 })
     // Bound the worker startup, never the user's time in the consent dialog.
     current.timers.push(
       setTimeout(() => {
@@ -769,8 +760,7 @@ export function registerLiveHud(
         current,
         workerExitError({
           asked: state.phase === 'stopping',
-          billable: current.billable === true,
-          confirmed: current.confirmed === true,
+          envFile,
           existingError: state.error,
           phase: state.phase,
           code,
@@ -778,7 +768,7 @@ export function registerLiveHud(
         })
       )
     }
-    // Wait for 'close' so buffered stdout lines (closed, error, billable) drain before teardown.
+    // Wait for 'close' so buffered stdout lines (closed, error) drain before teardown.
     child.once('close', (code, signal) => completeExit(code, signal))
     child.once('exit', (code, signal) => {
       if (run !== current || exitDrain) {
@@ -907,7 +897,6 @@ export function registerLiveHud(
     }
     current.detach = guard(e.sender, watched, gone, end)
     set({
-      minimumSeconds: 60,
       startedAt: 0,
       phase: 'starting',
       paused: false,
@@ -963,7 +952,7 @@ export function registerLiveHud(
       set({ paused })
     }
   })
-  // Suspend or lock ends the session (billing must not run unattended); it never auto-restarts.
+  // Suspend or lock ends the session (sharing must not run unattended); it never auto-restarts.
   void app.whenReady().then(() => {
     powerMonitor.on('suspend', stop)
     powerMonitor.on('lock-screen', stop)
@@ -990,10 +979,7 @@ export function registerLiveHud(
               } catch {
                 // already dead
               }
-              finish(
-                current,
-                current.billable && !current.confirmed ? 'Live session close not confirmed · check usage' : ''
-              )
+              finish(current)
             }
             resolve()
           },

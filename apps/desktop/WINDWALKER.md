@@ -1,10 +1,10 @@
 # Windwalker internal test guide
 
-Use a dedicated desktop with test documents and notifications off. Windwalker shares your **whole desktop**, not just the active app, and sends microphone audio and screen frames directly to a third-party cloud service for live processing. It can click, type, paste and switch apps without asking. Sensitive-window checks and approval prompts are not a guarantee. Keep credentials, real transactions and confidential work off the test desktop.
+Use a dedicated desktop with test documents and notifications off. Windwalker shares your **whole desktop**, not just the active app, and sends microphone audio and screen frames directly to Google's Gemini Live API for live processing, using your own Gemini API key. It can click, type, paste and switch apps without asking. Sensitive-window checks and approval prompts are not a guarantee. Keep credentials, real transactions and confidential work off the test desktop.
 
 **Before sharing:** Use the default local profile. Mute other audio and use headphones: speech from a video or someone nearby can be mistaken for a command. Sharing includes everything visible on the captured display. No application is minimized, masked or paused automatically. Hide anything you do not want to share. Use one display for initial tests.
 
-On Windows and macOS, use the primary display and an ordinary, non-elevated app. The native driver may hold sharing rather than blanking an individual window. Windows can click a visible point without a matching accessibility control on supported drivers. On macOS, use an app with accessible controls. On Linux, use an X11 test session with a window manager. Stop before locking or leaving the desktop: not all Linux screen lockers report that the session is locked.
+On Windows and macOS, use the primary display and an ordinary, non-elevated app. Windows can click a visible point without a matching accessibility control on supported drivers. On macOS, use an app with accessible controls. On Linux, use an X11 test session with a window manager. Stop before locking or leaving the desktop: not all Linux screen lockers report that the session is locked.
 
 ## Start from this branch
 
@@ -31,22 +31,28 @@ $env:HUD_WINDWALKER_DEV = '1'
 pnpm --dir apps/desktop run dev
 ```
 
-Select a personal or team organization with an active paid plan or usable credits approved by Nous Portal. `python -m apps.desktop.scripts.live_hud --check` checks entitlement from the activated checkout without starting a stream (0 eligible, 42 not verified). Use the same profile as Desktop.
+Windwalker connects directly to `gemini-live-1`. It needs no Nous account or credits. On Windows the worker also accepts a user-bound `windwalker-gemini.dpapi` file in the local profile when neither dotenv key is set. Put a Google Gemini API key in the Hermes `.env` of the profile Desktop uses (`HERMES_HOME/.env`, e.g. `~/.hermes/.env`):
+
+```bash
+GEMINI_API_KEY=your-key
+```
+
+Usage is billed by Google directly to the account behind that key, under your Google terms and rate limits. Hermes does not charge for it, track it or estimate the cost; check usage in your Google account. `python -m apps.desktop.scripts.live_hud --check` checks for the key from the activated checkout without starting a stream (0 key present, 42 `GEMINI_API_KEY` missing). If Desktop shows _Windwalker needs a Google Gemini API key_, the worker exited with 42: add the key to the path shown and start again. Use the same profile as Desktop.
 
 - Allow the microphone and screen/control permissions for the app. macOS needs Screen Recording and Accessibility; restart after changing permissions. Use non-elevated target apps on Windows. On Linux prefer X11 with `wmctrl`, `xdotool`, `xprop`, `xrandr` and the managed computer-use driver. Wayland is experimental and requires a supported driver and compositor.
 - Choose **HUD → Hermes Windwalker**, optionally enable **Speak back**, then **Continue → Share and start**. Ordinary HUD chat is separate. Start with a blank editor and Calculator.
 - **Hermes windows** are shared and controllable like other apps in both modes, including the Desktop instance running Windwalker.
 - **Direct control** is an optional checkbox in the native share confirmation, unchecked by default and asked again for every session. If you tick it and choose **Share and start**, that session skips individual action approvals and can operate terminals. Credential prompts still restrict input, and Stop and the emergency shortcut stay available. Cancel, closing the dialog, or Stop never turn it on, and nothing in the HUD or a model request can. Leave it unticked for standard mode, which keeps the app filters and per-action approvals. Desktop always sets `HUD_WINDWALKER_DIRECT` for the worker from the checkbox (`1` or `0`), so a value exported in your shell is ignored. Your Speak back choice is unaffected.
-- **Stop** ends the session. The emergency shortcut is **Ctrl+Alt+Esc** (**Ctrl+Option+Esc** on macOS); if unavailable, use the alternative shown in the confirmation dialog. Pause stops sharing, not billing. A pause or privacy hold at handoff ends the session instead of renewing it. Do not leave a running test unattended. If the app cannot confirm closure, check Nous usage before restarting.
-- Estimated cost: $0.023/min, one-minute minimum per issued billing window (including early renewals), about $1.38/hour, up to two hours per session. The gateway can decline a renewal. Expect a short interruption at handoff. If the provider loses the conversation, Windwalker can reissue access inside the current paid window and send a limited in-memory recap to the same provider. It does not open another billing session. The recap can include spoken requests, replies and recent action outcomes; it is not a recording or a complete history. Avoid speaking secrets. A context-reset notice means no recap was available. Check the current application before repeating unfinished instructions. After a reset, speak again to authorize new actions.
+- **Stop** ends the session. The emergency shortcut is **Ctrl+Alt+Esc** (**Ctrl+Option+Esc** on macOS); if unavailable, use the alternative shown in the confirmation dialog. Pause stops sharing your screen and microphone until you resume. Do not leave a running test unattended. Suspend, screen lock and quitting Desktop end the session.
+- Sessions run up to two hours, then end on their own; the HUD shows elapsed time against that limit, not a cost. Expect a short interruption when the Live connection is replaced mid-session. If the provider loses the conversation, Windwalker can reconnect and send a limited in-memory recap to the same provider. The recap can include spoken requests, replies and recent action outcomes; it is not a recording or a complete history. Avoid speaking secrets. A context-reset notice means no recap was available. Check the current application before repeating unfinished instructions. After a reset, speak again to authorize new actions.
 
 ## Test checklist
 
-1. Cancel native consent (with and without Direct control ticked) and confirm ordinary HUD still works and nothing starts. Start again; check elapsed time and the cost estimate. Run standard and Direct control sessions separately and report their results separately.
+1. Cancel native consent (with and without Direct control ticked) and confirm ordinary HUD still works and nothing starts. Remove `GEMINI_API_KEY` and confirm the missing-key error names the `.env` path; restore it. Start again; check elapsed time against the two-hour limit. Run standard and Direct control sessions separately and report their results separately.
 2. Ask for a floating label over a button, then clear it. Click a harmless control by name. Dictate text into a disposable document and verify the actual text. Ask for undo.
 3. With Speak back on, interrupt a long answer with a correction. Record separately whether the voice stopped and the correct operation happened.
-4. Ask Windwalker to remember a unique phrase. Check recall and a fresh operation after a renewal. Look for repeated clicks or queued edits. Check pause, resume, lock, emergency stop and billing settlement separately.
-5. Report the build SHA, OS, display layout, audio setup, approximate elapsed time, what you asked, what actually changed, and whether closure was confirmed. Use synthetic examples. Do not post private transcripts, screen captures, OAuth data, resumption handles or raw WebSocket URLs.
+4. Ask Windwalker to remember a unique phrase. Check recall and a fresh operation after a reconnect. Look for repeated clicks or queued edits. Check pause, resume, lock and emergency stop separately, and that the session ends (no further usage on your key).
+5. Report the build SHA, OS, display layout, audio setup, approximate elapsed time, what you asked, what actually changed, and whether closure was confirmed. Use synthetic examples. Do not post private transcripts, screen captures, API keys, resumption handles or raw WebSocket URLs.
 
 ## Checking action feedback
 

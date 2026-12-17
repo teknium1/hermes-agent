@@ -1,7 +1,7 @@
 /**
  * Hermes Windwalker — an opt-in full-desktop voice mode inside the regular
  * (model-agnostic) HUD. While a session runs, the microphone and the entire
- * desktop stream directly to Google (Gemini Live) using Nous credentials, and
+ * desktop stream directly to Google (Gemini Live) using your Gemini API key, and
  * Gemini may click/type across applications. Actions-only by default; "Speak
  * back" is an explicit opt-in.
  *
@@ -17,7 +17,7 @@ import { atom } from 'nanostores'
 import { $hudActive, canUseHud, openHud } from '@/store/hud'
 import { isHudWindow } from '@/store/windows'
 
-export type LiveHudEventKind = 'action' | 'billable' | 'error' | 'partial' | 'ready' | 'snapshot' | 'status' | 'stopped'
+export type LiveHudEventKind = 'action' | 'error' | 'partial' | 'ready' | 'snapshot' | 'status' | 'stopped'
 
 export interface LiveHudEvent {
   kind: LiveHudEventKind | string
@@ -47,23 +47,15 @@ export interface LiveHudState {
   /** Most recent desktop actions, newest last. */
   actions: string[]
   error: string
-  /** Epoch ms this window first saw the session live (billing clock). */
+  /** Epoch ms this window first saw the session live. */
   startedAt: number | null
-  minimumSeconds: number
 }
 
-/** Pricing and private-preview limits shown to the user (main enforces them). */
-export const WINDWALKER_USD_PER_MINUTE = 0.023
 /** Longest single session; the connection renews automatically within it. */
 export const WINDWALKER_CAP_SECONDS = 7200
 
-/** Minimum charge applies to each issued window, even before it starts. */
-export const windwalkerCostUsd = (elapsedSeconds: number, minimumSeconds = 60): number =>
-  (Math.max(minimumSeconds, elapsedSeconds) / 60) * WINDWALKER_USD_PER_MINUTE
-
 export const IDLE_LIVE_HUD: LiveHudState = Object.freeze({
   actions: [],
-  minimumSeconds: 60,
   error: '',
   paused: false,
   phase: 'idle',
@@ -99,13 +91,6 @@ interface LiveHudSnapshot {
   status?: unknown
   error?: unknown
   startedAt?: unknown
-  minimumSeconds?: unknown
-}
-
-function billingFloor(value: unknown, previous: number) {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 60 && value <= WINDWALKER_CAP_SECONDS
-    ? value
-    : previous
 }
 
 function resolveStartedAt(
@@ -152,7 +137,6 @@ function applySnapshot(state: LiveHudState, text: string, now: number): LiveHudS
     ...(fresh && phase !== 'error' ? IDLE_LIVE_HUD : state),
     error: phase === 'error' ? String(snap.error ?? '') || state.error : '',
     paused: phase === 'live' && snap.paused === true,
-    minimumSeconds: billingFloor(snap.minimumSeconds, state.minimumSeconds),
     phase,
     speak: snap.speak === true,
     startedAt: resolveStartedAt(phase, snapStartedAt, state.startedAt, now),
@@ -168,11 +152,9 @@ type EventReducer = (state: LiveHudState, text: string, now: number) => LiveHudS
 const EVENT_REDUCERS: Record<LiveHudEventKind, EventReducer> = {
   action: (state, text) =>
     sessionOpen(state.phase) ? { ...state, actions: [...state.actions, text].slice(-MAX_ACTIONS) } : state,
-  billable: (state, _text, now) => (sessionOpen(state.phase) ? { ...state, startedAt: state.startedAt ?? now } : state),
   error: (state, text) =>
     // A manual Stop tears the worker down; whatever it reports then is not a failure
-    // unless closure of a billable session could not be confirmed.
-    state.phase === 'idle' || (state.phase === 'stopping' && !text.includes('check usage'))
+    state.phase === 'idle' || state.phase === 'stopping'
       ? state
       : { ...state, error: text, paused: false, phase: 'error', startedAt: null },
   partial: (state, text) => (sessionOpen(state.phase) ? { ...state, transcript: text } : state),
@@ -381,7 +363,7 @@ export function stopLiveHud(): void {
     stopFallback = null
 
     if ($liveHud.get().phase === 'stopping') {
-      patch({ phase: 'error', error: 'Could not confirm the session ended. Check Nous usage before restarting.' })
+      patch({ phase: 'error', error: 'Could not confirm the session ended. Restart Desktop before trying again.' })
     }
   }, STOP_FALLBACK_MS)
 }

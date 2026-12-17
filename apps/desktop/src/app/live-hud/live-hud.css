@@ -126,7 +126,7 @@
   padding: 0 0.5rem;
 }
 
-.live-hud-billing {
+.live-hud-elapsed {
   margin: 0;
   font-variant-numeric: tabular-nums;
   opacity: 0.7;
@@ -208,7 +208,7 @@
   letter-spacing: 2px;
 }
 
-[data-hud-shell] .live-hud-billing,
+[data-hud-shell] .live-hud-elapsed,
 [data-hud-shell] .live-hud-paused {
   font-size: 13px;
 }

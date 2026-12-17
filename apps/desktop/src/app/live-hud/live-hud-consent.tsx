@@ -10,16 +10,14 @@ import {
   readWindwalkerPrefs,
   saveWindwalkerPrefs,
   startLiveHud,
-  WINDWALKER_CAP_SECONDS,
-  WINDWALKER_USD_PER_MINUTE,
-  windwalkerCostUsd
+  WINDWALKER_CAP_SECONDS
 } from '@/store/live-hud'
 
 import { useLiveHudCopy } from './live-hud-copy'
-import { formatLimit, formatUsd } from './live-hud-format'
+import { formatLimit } from './live-hud-format'
 
 /**
- * In-app setup before every launch: what is shared, with whom, what it costs,
+ * In-app setup before every launch: what is shared, with whom, whose key pays,
  * and the Speak back choice. This is not the consent itself — main shows the
  * native, authoritative consent dialog next, every time.
  */
@@ -44,11 +42,10 @@ export function WindwalkerDisclosure({
           <Codicon name="target" />
           <span>{copy.acts}</span>
         </li>
-        <li data-windwalker-cost="">
-          <Codicon name="credit-card" />
+        <li data-windwalker-key="">
+          <Codicon name="key" />
           <span>
-            {copy.cost(formatUsd(WINDWALKER_USD_PER_MINUTE), formatUsd(windwalkerCostUsd(WINDWALKER_CAP_SECONDS)))}{' '}
-            {copy.cap(formatLimit(WINDWALKER_CAP_SECONDS))}
+            {copy.apiKey} {copy.cap(formatLimit(WINDWALKER_CAP_SECONDS))}
           </span>
         </li>
         <li data-windwalker-renew="">

@@ -54,6 +54,7 @@ import {
   LIVE_HUD_TERM_MS,
   liveHudEnabled,
   liveHudRuntimeFrom,
+  missingKeyError,
   registerLiveHud
 } from './live-hud-probe'
 import { labelPoint } from './windwalker-labels'
@@ -95,13 +96,15 @@ test('packaged builds enable only when the internal flag was baked in, on suppor
   assert.equal(liveHudEnabled({ ...x11, ...seat }, true, 'linux', true), false) // QA rig env never on packaged
 })
 
-test('consent states the per-minute billing, renewal cap and paused billing', () => {
+test('consent discloses Google, the API key, direct billing and the 2 hour cap, with no estimate', () => {
   const detail = consentDetail(false)
-  assert.doesNotMatch(detail, /Google|Gemini/i)
-  assert.match(detail, /\$0\.023 per minute/)
-  assert.match(detail, /1 minute minimum/)
-  assert.match(detail, /auto-renews for up to 2 hours/)
-  assert.match(detail, /Pause keeps billing but does not auto-renew while paused/)
+  assert.match(detail, /directly to Google's Gemini Live API/)
+  assert.match(detail, /Gemini API key configured for this Hermes profile/)
+  assert.match(detail, /billed by Google to the account behind your API key/)
+  assert.match(detail, /does not charge for it or estimate the cost/)
+  assert.match(detail, /runs up to 2 hours/)
+  assert.match(detail, /Pause stops sharing; Stop ends the session/)
+  assert.doesNotMatch(detail, /\$|Nous|credits|per minute|billing window|auto-renew/i)
 })
 
 test('sharing never requires minimizing terminal windows', () => {
@@ -258,7 +261,7 @@ test('after consent, startup advances and a stalled worker stops with the last s
   const pending = h.handlers.get('hermes:live-hud:start')!(s.ev, true)
   const failed = assert.rejects(pending, /Starting microphone/)
   await flush()
-  assert.equal(s.snaps().at(-1).status, 'Checking Nous account…')
+  assert.equal(s.snaps().at(-1).status, 'Checking Gemini API key…')
   s.child.stdout.write(JSON.stringify({ kind: 'audio-open', text: '' }) + '\n')
   await flush()
   assert.equal(s.snaps().at(-1).status, 'Starting microphone…')
@@ -279,7 +282,6 @@ test('live run: replay, clear->cleared, approvals, pause, graceful stop escalati
   h.handlers.get('hermes:live-hud:subscribe')!(s.ev)
   assert.ok(s.snaps().at(-1).startedAt > 0)
   assert.deepEqual(s.snaps().at(-1), {
-    minimumSeconds: 60,
     startedAt: s.snaps().at(-1).startedAt,
     phase: 'live',
     paused: false,
@@ -288,10 +290,6 @@ test('live run: replay, clear->cleared, approvals, pause, graceful stop escalati
     error: ''
   })
 
-  s.child.stdout.write(JSON.stringify({ kind: 'billing-floor', text: '660' }) + '\n')
-  s.child.stdout.write(JSON.stringify({ kind: 'billing-floor', text: '60' }) + '\n')
-  await flush()
-  assert.equal(s.snaps().at(-1).minimumSeconds, 660)
   s.child.stdout.write(JSON.stringify({ kind: 'clear' }) + '\n')
   // An instantly-answered approval (e.g. injected click) is denied.
   h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
@@ -317,14 +315,15 @@ test('live run: replay, clear->cleared, approvals, pause, graceful stop escalati
   assert.equal(s.snaps().at(-1).phase, 'stopping')
   await assert.rejects(h.handlers.get('hermes:live-hud:start')!(s.ev, false), /still stopping/)
   vi.advanceTimersByTime(LIVE_HUD_TERM_MS - 1)
-  assert.equal(s.child.kill.mock.calls.length, 0) // gateway settlement (12 s HTTP) gets its window
+  assert.equal(s.child.kill.mock.calls.length, 0) // the worker gets its window to close the connection
   vi.advanceTimersByTime(1)
   assert.deepEqual(s.child.kill.mock.calls[0], ['SIGTERM'])
   vi.advanceTimersByTime(2000)
   assert.deepEqual(s.child.kill.mock.calls[1], ['SIGKILL'])
   s.child.emit('close', null, 'SIGKILL')
-  assert.equal(s.snaps().at(-1).phase, 'error')
-  assert.match(s.snaps().at(-1).error, /check usage/)
+  // A requested stop ends idle even when the worker had to be killed; Google bills the key, nothing to settle.
+  assert.equal(s.snaps().at(-1).phase, 'idle')
+  assert.equal(s.snaps().at(-1).error, '')
   assert.equal(h.shortcuts.size, 0)
 })
 
@@ -503,7 +502,7 @@ test('audio-open passes speak/silent mode and holds window unthrottled until clo
   s.child.emit('close', 0, null)
 })
 
-test('billable clock starts on billable event, not spawn; pre-billable stop ends idle', async () => {
+test('clock starts on ready, not spawn; billing events are never forwarded', async () => {
   const s = setup()
   h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
   const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
@@ -515,29 +514,31 @@ test('billable clock starts on billable event, not spawn; pre-billable stop ends
   await rejected
   assert.equal(s.snaps().at(-1).phase, 'idle')
 
-  // Emitting billable latches startedAt before ready.
   h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
   const p2 = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
   await flush()
-  assert.equal(s.snaps().at(-1).startedAt, 0)
+  const sentBefore = s.wc.send.mock.calls.length
   s.child.stdout.write(JSON.stringify({ kind: 'billable', text: '' }) + '\n')
+  s.child.stdout.write(JSON.stringify({ kind: 'billing-floor', text: '660' }) + '\n')
   await flush()
-  const billableAt = s.snaps().at(-1).startedAt
-  assert.ok(billableAt > 0)
+  assert.equal(s.wc.send.mock.calls.length, sentBefore) // no snapshot, no forwarded event
+  assert.equal(s.snaps().at(-1).startedAt, 0)
+  assert.equal('minimumSeconds' in s.snaps().at(-1), false)
   s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
   await p2
-  assert.equal(s.snaps().at(-1).startedAt, billableAt)
+  assert.ok(s.snaps().at(-1).startedAt > 0)
+  const kinds = s.wc.send.mock.calls.map((c: any) => c[1]?.kind)
+  assert.ok(!kinds.includes('billable') && !kinds.includes('billing-floor'))
   s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
   await flush()
   s.child.emit('close', 0, null)
 })
 
-test('worker close vs exit: waits for buffered closed line and catches silent numeric exits', async () => {
+test('worker close vs exit: waits for buffered closed line; a requested stop ends idle without closed', async () => {
   const s = setup()
   h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
   const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
   await flush()
-  s.child.stdout.write(JSON.stringify({ kind: 'billable', text: '' }) + '\n')
   s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
   await p
   h.handlers.get('hermes:live-hud:stop')!(s.ev)
@@ -547,32 +548,41 @@ test('worker close vs exit: waits for buffered closed line and catches silent nu
   await flush()
   s.child.emit('close', 0, null)
   assert.equal(s.snaps().at(-1).phase, 'idle')
+  assert.equal(s.snaps().at(-1).status, 'Live session closed')
 
-  // Silent numeric exit (code 0) after billable WITHOUT 'closed' surfaces unconfirmed close error.
+  // Stop then a silent exit (no 'closed'): no usage warning, the session just ends.
   h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
   const p2 = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
   await flush()
-  s.child.stdout.write(JSON.stringify({ kind: 'billable', text: '' }) + '\n')
   s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
   await p2
   h.handlers.get('hermes:live-hud:stop')!(s.ev)
   s.child.emit('close', 0, null)
+  assert.equal(s.snaps().at(-1).phase, 'idle')
+  assert.equal(s.snaps().at(-1).error, '')
+
+  // An unrequested exit while live is still an error.
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p3 = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  await flush()
+  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
+  await p3
+  s.child.emit('close', 1, null)
   assert.equal(s.snaps().at(-1).phase, 'error')
-  assert.match(s.snaps().at(-1).error, /check usage/)
+  assert.match(s.snaps().at(-1).error, /exited unexpectedly \(code 1\)/)
 
   // If 'exit' fires and 'close' never arrives, drain fallback completes teardown.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
-  const p3 = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  const p4 = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
   await flush()
-  s.child.stdout.write(JSON.stringify({ kind: 'billable', text: '' }) + '\n')
   s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
-  await p3
+  await p4
   h.handlers.get('hermes:live-hud:stop')!(s.ev)
   s.child.emit('exit', 1, null)
+  assert.equal(s.snaps().at(-1).phase, 'stopping')
   vi.advanceTimersByTime(LIVE_HUD_CLOSE_DRAIN_MS)
-  assert.equal(s.snaps().at(-1).phase, 'error')
-  assert.match(s.snaps().at(-1).error, /check usage/)
+  assert.equal(s.snaps().at(-1).phase, 'idle')
 })
 
 test('quit shutdown handle awaits confirmed worker settlement', async () => {
@@ -581,7 +591,6 @@ test('quit shutdown handle awaits confirmed worker settlement', async () => {
   h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
   const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
   await flush()
-  s.child.stdout.write(JSON.stringify({ kind: 'billable', text: '' }) + '\n')
   s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
   await p
   assert.equal(s.handle.hasActiveRun(), true)
@@ -751,6 +760,23 @@ test('specific errors for non-default profile, seat config exit 2, and missing P
   await rejected2
 })
 
+test('exit 42 means GEMINI_API_KEY is missing from the Hermes .env the worker was given', async () => {
+  const s = setup()
+  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  const p = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
+  const rejected = assert.rejects(p, /GEMINI_API_KEY/)
+  await flush()
+  const env = s.workerSpawns().at(-1)![2].env as NodeJS.ProcessEnv
+  s.child.emit('close', 42, null)
+  await rejected
+  const expected = missingKeyError(`${env.HERMES_HOME}${process.platform === 'win32' ? '\\' : '/'}.env`)
+  assert.equal(s.snaps().at(-1).phase, 'error')
+  assert.equal(s.snaps().at(-1).error, expected)
+  assert.match(expected, /Google Gemini API key/)
+  assert.doesNotMatch(expected, /Nous|credits|paid plan/i)
+  assert.equal(h.shortcuts.size, 0)
+})
+
 test('packaged runtime: payload python or source python, never a launcher or a payload without the worker', () => {
   const yes = () => true
   const base = { env: { A: '1' }, bootstrap: false }
@@ -786,7 +812,7 @@ test('packaged runtime: payload python or source python, never a launcher or a p
   assert.match(seen[0]!.replaceAll('\\', '/'), /agent-payload\/repo\/apps\/desktop\/scripts\/live_hud\.py$/)
 })
 
-test('consent and approval dialogs present Hermes Windwalker, never the upstream vendor', () => {
+test('consent and approval dialogs present Hermes Windwalker and disclose Google, never Nous billing', () => {
   const shown = [
     LIVE_HUD_CONSENT_TITLE,
     LIVE_HUD_CONSENT_MESSAGE,
@@ -795,7 +821,8 @@ test('consent and approval dialogs present Hermes Windwalker, never the upstream
     ...(['darwin', 'win32', 'linux'] as const).flatMap(p => [consentDetail(true, undefined, p), consentDetail(false, undefined, p)])
   ]
   assert.match(LIVE_HUD_CONSENT_MESSAGE, /Hermes Windwalker/)
-  assert.deepEqual(shown.filter(s => /gemini|google/i.test(s)), [])
+  assert.deepEqual(shown.filter(s => /nous|credits|\$/i.test(s)), [])
+  assert.ok(shown.filter(s => s.length > 200).every(s => /Google's Gemini Live API/.test(s)))
 })
 
 // --- Direct control: per-session opt-in from the native consent checkbox only ---

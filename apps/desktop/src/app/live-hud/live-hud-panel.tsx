@@ -12,19 +12,18 @@ import {
   connectLiveHud,
   setLiveHudPaused,
   stopLiveHud,
-  WINDWALKER_CAP_SECONDS,
-  windwalkerCostUsd
+  WINDWALKER_CAP_SECONDS
 } from '@/store/live-hud'
 
 import { useWindwalkerLaunch, WindwalkerSetupCard } from './live-hud-consent'
 import { useLiveHudCopy } from './live-hud-copy'
-import { formatClock, formatUsd, useElapsedSeconds } from './live-hud-format'
+import { formatClock, useElapsedSeconds } from './live-hud-format'
 
 /**
  * Hermes Windwalker inside the regular HUD. Idle: one small launcher chip, so
  * the HUD stays the plain model-agnostic chat. Launch: inline setup card, then
  * main's native consent dialog. Running: strip with status, elapsed time
- * against the private-preview cap and the billed estimate, the current
+ * against the session cap (usage is billed by Google; no estimate), the current
  * transcript, the last action, Pause/Resume and Stop (the regular HUD stays
  * open). Renders nothing unless main exposes the native liveHud bridge.
  */
@@ -109,12 +108,8 @@ export function LiveHudPanel({ host = 'hud' }: { host?: 'hud' | 'main' }) {
         </p>
       )}
       {live.phase === 'live' && (
-        <p className="live-hud-billing" data-windwalker-billing="">
-          {copy.billing(
-            formatClock(Math.min(elapsed, WINDWALKER_CAP_SECONDS)),
-            formatClock(WINDWALKER_CAP_SECONDS),
-            formatUsd(windwalkerCostUsd(elapsed, live.minimumSeconds))
-          )}
+        <p className="live-hud-elapsed" data-windwalker-elapsed="">
+          {copy.elapsed(formatClock(Math.min(elapsed, WINDWALKER_CAP_SECONDS)), formatClock(WINDWALKER_CAP_SECONDS))}
         </p>
       )}
       {live.transcript && live.phase !== 'error' && <p className="live-hud-transcript">{live.transcript}</p>}
