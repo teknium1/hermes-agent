@@ -23,7 +23,8 @@ function voice(seconds: number, f0: number, formants: [number, number], syllable
     let s = 0
     for (let h = 1; h * pitch < 3800; h++) {
       const f = h * pitch
-      const gain = Math.exp(-(((f - formants[0]) / 250) ** 2)) + 0.6 * Math.exp(-(((f - formants[1]) / 350) ** 2)) + 0.05
+      const gain =
+        Math.exp(-(((f - formants[0]) / 250) ** 2)) + 0.6 * Math.exp(-(((f - formants[1]) / 350) ** 2)) + 0.05
       s += (gain / h) * Math.sin(h * phase)
     }
     const env = Math.max(0, Math.sin(Math.PI * syllableHz * t + seed)) ** 0.6

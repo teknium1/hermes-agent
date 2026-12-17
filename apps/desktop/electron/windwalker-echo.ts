@@ -45,7 +45,8 @@ export class PlaybackReference {
     this.history.set(frame, this.history.length - frame.length)
     this.remaining = frame.some(x => Math.abs(x) > 0.001) ? this.history.length : this.remaining - frame.length
   }
-  echo(mic: Float32Array) {
+  // `stream` keeps the AEC mic and the raw tap on separate delay tracks.
+  echo(mic: Float32Array, stream: 0 | 1 = 0) {
     if (this.remaining <= 0) {
       return false
     }
@@ -79,9 +80,10 @@ export class PlaybackReference {
         }
       }
     }
-    const steady = this.lag > 0 && Math.abs(bestLag - this.lag) <= 8
-    this.lag = best > 0.32 ? bestLag : 0
+    const last = this.lags[stream]
+    const steady = last > 0 && Math.abs(bestLag - last) <= 8
+    this.lags[stream] = best > 0.32 ? bestLag : 0
     return best > 0.85 || (steady && best > 0.5)
   }
-  private lag = 0
+  private lags: [number, number] = [0, 0]
 }
