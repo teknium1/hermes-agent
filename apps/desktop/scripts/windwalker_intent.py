@@ -32,7 +32,7 @@ _RISKS = (
     ),
     (
         "Destructive change",
-        r"(?:delete|remove|trash) (?:every|everything|all|(?:these |those |my |the |this |selected )?(?:files?|folders?|directories|items?))|delete (?:forever|permanently|account|project|repository|workspace|the file|this file)|permanently delete|erase|wipe|empty (?:the )?trash|factory reset|revoke access|discard changes",
+        r"(?:delete|remove) (?:every|everything|all|(?:these |those |my |the |this |selected )?(?:files?|folders?|directories|items?))|trash (?:all|every|everything|these|those|the|selected)|delete (?:forever|permanently|account|project|repository|workspace|the file|this file)|permanently delete|erase|wipe|empty (?:the )?trash|factory reset|revoke access|discard changes",
     ),
     (
         "External action",
@@ -150,7 +150,10 @@ def approval_summary(steps, transcript):
             raise ValueError("App name required")
     if actions <= {"focus", "scroll"}:
         return None
-    reason = risk_reason(transcript)
+    # A negative purchase constraint is not a payment request. Actual control
+    # labels and proposed actions still undergo the ordinary consequence check.
+    spoken = re.sub(r"\b(?:do not|don't|don’t|never) (?:buy|purchase|pay for) anything\b", "", transcript, flags=re.IGNORECASE)
+    reason = risk_reason(spoken)
     for op in steps:
         if op["action"] in ("click", "double_click", "key"):
             reason = reason or control_risk(str(op.get("target", "")))

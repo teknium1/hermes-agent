@@ -193,6 +193,17 @@ class Native(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Ambiguous window"):
             s.act({"action": "focus", "text": "Calc"}, 0)
 
+    def test_optional_named_alignment_handles_lists_and_editable_combos(self):
+        s = Fake(self.apps)
+        s.native_size = LOGICAL
+        item = el(1, 50, 110, 100, 30)
+        item.role, item.label = "ListItem", "Preferences"
+        s.__dict__["_heard"] = "Go to preferences"
+        self.assertEqual(s.align_named_button({"target": "Preferences"}, [item], 90, 183), (100, 125))
+        item.role, item.label = "ComboBox", "Search the catalog"
+        self.assertEqual(s.align_named_button({"target": "Search box"}, [item], 153, 98), (100, 125))
+        self.assertEqual(s.align_named_button({"target": "Search box"}, [], 153, 98), (153, 98))
+
     def test_browser_focus_uses_app_and_tab_targets_do_not_close_tabs(self):
         s = Fake([win(10, 100, "Workspace", "browser.exe", 4), win(11, 101, "Chrome instructions", "Notes", 2)])
         s.act({"action": "focus", "text": "Browser"}, 0)

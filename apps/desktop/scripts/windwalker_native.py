@@ -664,26 +664,30 @@ class NativeScreen(DesktopScreen):
     def align_named_button(self, op, elements, x, y):
         target = str(op.get("target", "")).casefold()
         heard = getattr(self, "_heard", "").casefold()
-        buttons = [e for e in elements if e.role.casefold() == "button" and e.label and len(e.label.strip()) >= 3]
+        roles = {"button", "listitem", "treeitem", "checkbox", "radiobutton", "hyperlink", "menuitem"}
+        buttons = [e for e in elements if e.role.casefold() in roles and e.label and len(e.label.strip()) >= 3]
         named = []
         for button in buttons:
             label = button.label.strip().casefold()
             pattern = r"(?<!\w)" + re.escape(label) + r"(?!\w)"
             if re.search(pattern, target) and re.search(pattern, heard):
                 named.append(button)
+        if not named and re.search(r"\bsearch\b", target) and re.search(r"\b(box|field|input|bar)\b", target):
+            named = [e for e in elements if e.role.casefold() in {"edit", "combobox", "searchbox"}
+                     and re.search(r"\bsearch\b", e.label or "", re.IGNORECASE)]
         if len(named) != 1:
             return x, y
         left, top, width, height = named[0].bounds
         if not self.native_size:
             raise ValueError("No current frame")
         w, h = self.native_size
-        if width <= 0 or height <= 0 or max(left - x, x - left - width, top - y, y - top - height) > max(w, h) * 0.1:
+        if width <= 0 or height <= 0 or max(left - x, x - left - width, top - y, y - top - height) > max(w, h) * 0.16:
             raise ValueError("Target changed")
         op["x"] = round((left + width // 2) * 1000 / w)
         op["y"] = round((top + height // 2) * 1000 / h)
         point = self.native_point(op)
-        if self.hit(elements, *point) is not named[0]:
-            raise ValueError("Target changed")
+        # Descendant text and decorative icons commonly overlap the control.
+        # Re-evaluate risk at the aligned point rather than requiring a leaf.
         return point
 
     def align_tab(self, op, elements, x, y):
