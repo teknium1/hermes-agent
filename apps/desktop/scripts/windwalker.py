@@ -1207,6 +1207,19 @@ class Session(SpeechSettle, DesktopScreen):
             return self.readback_receipt(self.epoch)
         return await self.execute_plan(call)
 
+    def validate_turn(self, steps, followup):
+        # Speech authorizes the first batch only while fresh; a follow-up
+        # is authorized by the live chain checked in requested_steps().
+        fresh = followup or 0 < time.monotonic() - self.heard_at < FIRST_INPUT_WINDOW
+        budget = TURN_STEPS - len(self.sent)
+        if not (
+            not self.paused
+            and self.turn_text.strip()
+            and fresh
+            and 1 <= len(steps) <= min(12, budget)
+        ):
+            raise ValueError("Expired or invalid speech turn")
+
     async def execute_plan(self, call):
         epoch = self.epoch
         followup = self.used
@@ -1246,17 +1259,7 @@ class Session(SpeechSettle, DesktopScreen):
         self.uncertain_input = False
         self.input_started = False
         try:
-            # Speech authorizes the first batch only while fresh; a follow-up
-            # is authorized by the live chain checked in requested_steps().
-            fresh = followup or 0 < time.monotonic() - self.heard_at < FIRST_INPUT_WINDOW
-            budget = TURN_STEPS - len(self.sent)
-            if not (
-                not self.paused
-                and self.turn_text.strip()
-                and fresh
-                and 1 <= len(steps) <= min(12, budget)
-            ):
-                raise ValueError("Expired or invalid speech turn")
+            self.validate_turn(steps, followup)
             self.used = True
             if chain is None:
                 chain = self.chain = {"epoch": epoch, "batches": 0, "fps": [], "at": 0.0}
@@ -1323,29 +1326,41 @@ class Session(SpeechSettle, DesktopScreen):
                         self.last_batch = (fp, self.acted_at)
                     self.guard(epoch)
                     self.sent.append(action_identity(requested))
-                    emit("action", "Tab selected" if n in tab_steps else op.get("key") or op.get("text") or op["action"])
+                    emit("action", self.action_status(op, n in tab_steps))
                     await a.sleep(0.12)
             receipt = await self.batch_result(epoch, annotations, chain, n, delivered_steps, before)
-            if tab_steps:
-                receipt["verified_tab_steps"] = tab_steps
-                if receipt["outcome"] == "no_visible_effect":
-                    receipt["outcome"] = "unverified"
-                    receipt["note"] = self.result_note(bool(receipt["followups_left"]), True, n)
-                receipt["note"] = "Named tab selected at listed steps (1-based); no other effect confirmed. " + receipt["note"]
+            self.add_tab_evidence(receipt, tab_steps)
             return self.speaking_result(call, receipt)
         except INPUT_ERRORS as e:
             receipt = self.failed_batch(call, steps, n, chain, e)
-            # Wait outside the input lock. A partial result needs a current view,
-            # not permission to resend the batch or finish it on another surface.
-            observe = getattr(self, "observe_after_action", None)
-            if (receipt.get("attempted") and epoch == self.epoch and callable(observe)
-                    and not self.paused and not self.stop.is_set() and not annotations):
-                fresh = await observe(epoch)
-                receipt["fresh_frame"] = bool(fresh and epoch == self.epoch and not self.paused and not self.stop.is_set())
-                if receipt["fresh_frame"]:
-                    receipt["frame"] = self.frame
-                    receipt["hint"] += " Check the new view before reporting. Do not send more input."
-            return receipt
+            return await self.observe_failure(receipt, epoch, annotations)
+
+    @staticmethod
+    def action_status(op, tab_selected):
+        if tab_selected:
+            return "Tab selected"
+        return op.get("key") or op.get("text") or op["action"]
+
+    def add_tab_evidence(self, receipt, tab_steps):
+        if tab_steps:
+            receipt["verified_tab_steps"] = tab_steps
+            if receipt["outcome"] == "no_visible_effect":
+                receipt["outcome"] = "unverified"
+                receipt["note"] = self.result_note(bool(receipt["followups_left"]), True, receipt["delivered"])
+            receipt["note"] = "Named tab selected at listed steps (1-based); no other effect confirmed. " + receipt["note"]
+
+    async def observe_failure(self, receipt, epoch, annotations):
+        # Wait outside the input lock. A partial result needs a current view,
+        # not permission to resend the batch or finish it on another surface.
+        observe = getattr(self, "observe_after_action", None)
+        if (receipt.get("attempted") and epoch == self.epoch and callable(observe)
+                and not self.paused and not self.stop.is_set() and not annotations):
+            fresh = await observe(epoch)
+            receipt["fresh_frame"] = bool(fresh and epoch == self.epoch and not self.paused and not self.stop.is_set())
+            if receipt["fresh_frame"]:
+                receipt["frame"] = self.frame
+                receipt["hint"] += " Check the new view before reporting. Do not send more input."
+        return receipt
 
     async def dispatch_step(self, call, op, epoch, n, chain):
         marked = getattr(self, "acted_at", 0.0)
