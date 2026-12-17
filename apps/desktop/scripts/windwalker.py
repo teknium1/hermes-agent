@@ -1956,9 +1956,6 @@ def run(start_driver):
     session = LiveSession()
     try:
         emit("status", "Starting desktop control…")
-        if sys.platform == "win32" and os.getenv("HUD_WINDWALKER_MINIMIZE_TERMINAL") == "1":
-            from .windwalker_win32 import minimize_background_terminals
-            minimize_background_terminals()
         session.b = start_driver()
     except (OSError, RuntimeError, ValueError, ImportError, sp.SubprocessError) as e:
         from .live_hud import driver_failure
@@ -1967,7 +1964,10 @@ def run(start_driver):
         if logfile:
             logfile.close()
         return 1
+    from .windwalker_win32 import minimize_background_terminals
+    restore = None
     try:
+        restore = minimize_background_terminals()
         a.run(session.run())
         return 0
     except (
@@ -1986,15 +1986,15 @@ def run(start_driver):
         log(
             "failure",
             type=type(e).__name__,
-            lines=[
-                (x.name, x.lineno) for x in traceback.extract_tb(e.__traceback__)[-5:]
-            ],
+            lines=[(x.name, x.lineno) for x in traceback.extract_tb(e.__traceback__)[-5:]],
         )
         return 1
     finally:
         try:
             session.b.stop()
         finally:
+            if restore:
+                restore()
             trace.close()
             if logfile:
                 logfile.close()

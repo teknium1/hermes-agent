@@ -105,7 +105,7 @@ test('consent states the per-minute billing, renewal cap and paused billing', ()
 })
 
 test('minimizing Windows Terminal is a separate standard mode choice', () => {
-  assert.match(consentDetail(false, undefined, 'win32'), /Windows Terminal.*stay minimized/)
+  assert.match(consentDetail(false, undefined, 'win32'), /Windows Terminal.*restore.*sharing ends/)
   assert.doesNotMatch(consentDetail(false, undefined, 'linux'), /Windows Terminal/)
   assert.equal(consentGrantsDirect({ response: 2, checkboxChecked: true }), false)
 })

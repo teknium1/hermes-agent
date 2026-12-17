@@ -292,20 +292,55 @@ def launch(app):
 
 
 def _minimize_terminals(user, rows):
+    import time
+    import uuid
+
+    # Properties die with the HWND, even when the same process reuses its number.
+    key = "Windwalker." + uuid.uuid4().hex
+    pending, confirmed = [], []
     for row in rows:
         if row["app_name"].casefold() != "windowsterminal.exe" or not row["can_focus"]:
             continue
         h = wt.HWND(row["window_id"])
         if _window_pid(user, h) == row["pid"] and not user.IsIconic(h) and user.GetForegroundWindow() != h.value:
-            user.ShowWindowAsync(h, 7)  # SW_SHOWMINNOACTIVE: leave the user's target focused
+            if not user.SetPropW(h, key, wt.HANDLE(1)):
+                continue
+            if user.ShowWindowAsync(h, 7):  # SW_SHOWMINNOACTIVE
+                pending.append((h, row["pid"]))
+            else:
+                user.RemovePropW(h, key)
+    deadline = time.monotonic() + 1
+    while pending:
+        for h, pid in pending.copy():
+            if user.IsIconic(h):
+                confirmed.append((h, pid))
+                pending.remove((h, pid))
+        if not pending or time.monotonic() >= deadline:
+            break
+        time.sleep(0.03)
+    for h, _ in pending:
+        user.RemovePropW(h, key)
+
+    def restore():
+        while confirmed:
+            h, pid = confirmed.pop()
+            if user.RemovePropW(h, key) == 1 and user.IsIconic(h) and _window_pid(user, h) == pid:
+                user.ShowWindowAsync(h, 4)  # SW_SHOWNOACTIVATE
+
+    return restore
 
 
 def minimize_background_terminals():
-    """One explicit start-dialog choice. Preflight still independently checks every window."""
-    import time
+    """Best effort only: preflight still independently checks every window."""
+    import os
+    from .windwalker_intent import direct_mode
 
-    _minimize_terminals(_user32(), desktop_windows())
-    time.sleep(0.35)  # let the minimize animation finish before the first capture
+    if sys.platform != "win32" or direct_mode() or os.getenv("HUD_WINDWALKER_MINIMIZE_TERMINAL") != "1":
+        return None
+    try:
+        return _minimize_terminals(_user32(), desktop_windows())
+    except OSError:
+        return None
 
 
 def restore_app(app, guard):

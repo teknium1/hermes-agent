@@ -297,7 +297,7 @@ export const consentDetail = (
     ? `${primary} is in use by another app. Stop at any time with ${shortcut.label} instead.`
     : `Stop at any time with ${shortcut?.label ?? primary}.`
   const terminal = platform === 'win32'
-    ? '\n\nMinimize Terminal and share: background Windows Terminal windows stay minimized until you reopen them. This option always uses standard controls.'
+    ? '\n\nMinimize Terminal and share: Windwalker minimizes background Windows Terminal windows and tries to restore them when sharing ends. Reopening one pauses sharing. This button uses standard controls even if Direct control is checked.'
     : ''
   return `${LIVE_HUD_CONSENT_DETAIL}${terminal}\n\n${LIVE_HUD_DIRECT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n${stopLine}`
 }
