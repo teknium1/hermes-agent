@@ -609,6 +609,10 @@ class Session(DesktopScreen):
                 await a.sleep(0.02)
                 continue
             data = await self.duplex.next_frame()
+            if self.duplex.dropped:
+                # Lost microphone audio is otherwise invisible in traces.
+                log("audio-drop", frames=self.duplex.dropped)
+                self.duplex.dropped = 0
             if self.listening():
                 if self.await_speech:
                     # A resumed stream may repeat a transcription before we

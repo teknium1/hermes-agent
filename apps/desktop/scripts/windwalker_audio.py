@@ -10,6 +10,12 @@ from collections import deque
 # tail of an instruction without its head can ask for something else.
 GAP_SECONDS = 8.0
 GAP_FRAMES = 250  # 8 s of 32 ms frames, ~340 KB of base64
+# Live frames wait here while the event loop is busy (model turn, screenshot,
+# tool dispatch). Stdin is read in 4 KB bursts, so a short stall arrives as a
+# burst of frames; a few-frame queue evicted the middle of the user's words.
+# Hold ~2 s and send it in order: late audio is still the user's instruction.
+LIVE_FRAMES = 64
+LIVE_MAX_AGE = 2.0
 
 
 def loud(data):
@@ -21,7 +27,9 @@ def loud(data):
 class DuplexAudio:
     def __init__(self, emit):
         self.emit = emit
-        self.frames = asyncio.Queue(maxsize=6)
+        self.frames = asyncio.Queue(maxsize=LIVE_FRAMES)
+        # Live frames lost to overflow or age; traced by the worker.
+        self.dropped = 0
         self.last = 0.0
         self.last_speech = 0.0
         # Open from begin_gap until the replacement stream drains it.
@@ -50,6 +58,7 @@ class DuplexAudio:
         elif listening:
             if self.frames.full():
                 self.frames.get_nowait()
+                self.dropped += 1
             self.frames.put_nowait((self.last, data))
         else:
             return
@@ -122,8 +131,9 @@ class DuplexAudio:
         while True:
             try:
                 at, data = await asyncio.wait_for(self.frames.get(), 2)
-                if time.monotonic() - at < 0.25:
+                if time.monotonic() - at < LIVE_MAX_AGE:
                     return data
+                self.dropped += 1
             except TimeoutError:
                 if time.monotonic() - self.last > 3:
                     raise RuntimeError("Microphone stopped") from None
