@@ -165,6 +165,17 @@ class Native(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Frontmost window unknown"):
             s.current()
 
+    def test_puzzle_title_is_not_a_sudo_prompt(self):
+        from apps.desktop.scripts.windwalker_screen import SENSITIVE
+        title = "Sudoku - Free Online Puzzles - Google Chrome"
+        s = Fake([win(10, 100, title, app="chrome.exe", z=5)])
+        self.assertIsNotNone(s.private_frame())
+        self.assertEqual(s.current(), (10, 100))
+        self.assertFalse(SENSITIVE.search(title))
+        for prompt in ("sudo apt update", "sudoedit", "gksudo", "sudo.exe"):
+            self.assertTrue(SENSITIVE.search(prompt))
+            self.assertIsNone(Fake([win(10, 100, prompt, z=5)]).private_frame())
+
     def test_sensitive_window_holds_frame(self):
         for title, app in [
             ("Unlock Keychain", "SecurityAgent"),

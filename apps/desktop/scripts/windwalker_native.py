@@ -40,7 +40,7 @@ from .windwalker_screen import DesktopScreen, terminal_control
 PROTECTED = re.compile(
     r"terminal|xterm|konsole|iterm|warp|alacritty|kitty|wezterm|powershell|pwsh|cmd\.exe|"
     r"command prompt|windowsterminal|conhost|password|passwort|polkit|authentication|keyring|"
-    r"pinentry|sudo|keychain|1password|bitwarden|lastpass|dashlane|keepass|securityagent|"
+    r"pinentry|sudo(?:edit|ers|askpass)?(?![a-z])|keychain|1password|bitwarden|lastpass|dashlane|keepass|securityagent|"
     r"coreautha|loginwindow|consent\.exe|credentialuibroker|logonui|user account control|"
     r"windows security|system settings|system preferences",
     re.IGNORECASE,

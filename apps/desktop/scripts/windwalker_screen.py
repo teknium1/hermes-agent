@@ -29,7 +29,7 @@ from .windwalker_tabs import SelectedTabWindow
 LABEL_W, LABEL_H, LABEL_TTL = 352, 172, 20.0
 FRAME_MAX_AGE = 3.0
 SENSITIVE = re.compile(
-    r"password|passphrase|polkit|authenticat|keyring|pinentry|sudo|askpass|gcr-prompter|unlock|credential|1password|bitwarden|keepass|dashlane|lastpass|one-time code|2fa|keychain",
+    r"password|passphrase|polkit|authenticat|keyring|pinentry|sudo(?:edit|ers|askpass)?(?![a-z])|askpass|gcr-prompter|unlock|credential|1password|bitwarden|keepass|dashlane|lastpass|one-time code|2fa|keychain",
     re.IGNORECASE,
 )
 PROTECTED = re.compile(

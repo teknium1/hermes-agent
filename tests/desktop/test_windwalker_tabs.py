@@ -110,6 +110,17 @@ class SelectTab(unittest.TestCase):
         self.run_select(reader)
         self.assertNotIn(("tabs", 10, True), reader.calls)  # strip hit: page content never walked
 
+    def test_alert_suffix_must_not_change_duplicate_order_or_identity(self):
+        for suffix in ("Audio playing", "Network error", "Crashed", "Camera or microphone recording",
+                       "Audio playing - Memory usage - 32 MB"):
+            with self.subTest(suffix=suffix):
+                strip = [tab("Bills" + extra, key=str(i), rect=(100*i, 0, 100*i+90, 30))
+                         for i, extra in enumerate((" - " + suffix, "", ""))]
+                with self.assertRaises(TabError):
+                    tabs.resolve(strip, "Bills")
+                self.assertEqual(tabs.resolve(strip, "Bills", ordinal=2).key, "1")
+                self.assertEqual(len(tabs.twins(strip, strip[0])), 3)
+
     def test_already_selected_tab_is_not_reselected(self):
         reader = Reader({10: ([tab("Travel", selected=True)], [])})
         result, events = self.run_select(reader)

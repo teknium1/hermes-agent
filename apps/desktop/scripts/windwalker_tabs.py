@@ -94,6 +94,7 @@ TAB_PRE_DISPATCH = frozenset({"Ambiguous tab", "Tab not found"})
 
 # ----- naming -----------------------------------------------------------------------------------
 _STATUS = re.compile(r"\s+[-–—]\s+memory usage(?:\s*[-–—]|:)\s*[\d.,]+\s*[kmgt]?b$")
+_ALERT = re.compile(r"\s+[-–—]\s+(?:audio playing|network error|crashed|camera or microphone recording)$")
 _SEP = r"\s*(?:[-–—|:·•]|\(\d+\))"
 ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
             "eighth": 8, "ninth": 9, "tenth": 10, "last": -1}
@@ -107,7 +108,10 @@ _FILLER = re.compile(r"\b(?:switch|go|change|move|jump|back)\s+to\b|\b(?:click|o
 
 def norm(label: str) -> str:
     text = re.sub(r"\s+", " ", str(label or "")).strip().casefold()
-    return GROUP_SUFFIX.sub("", _STATUS.sub("", text).strip()).strip()
+    # Chrome appends accessibility-only status to a tab's displayed title.
+    # Use the same name for ordinal counting, resolution and selection proof.
+    text = GROUP_SUFFIX.sub("", _STATUS.sub("", text).strip()).strip()
+    return _ALERT.sub("", text).strip()
 
 
 def tab_request(target: str) -> Optional[tuple[str, int]]:
