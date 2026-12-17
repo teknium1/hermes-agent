@@ -12,7 +12,7 @@ import { RICH_INPUT_SLOT } from '../chat/composer/rich-editor'
 import { WiredPane } from '../contrib/wiring'
 import { LiveHudPanel } from '../live-hud/live-hud-panel'
 
-import { useHudClickThrough } from './click-through'
+import { useHudClickThrough, useHudInputShape } from './click-through'
 import { useHudGameOverlay } from './game-overlay'
 import { useHudGlass } from './glass'
 import { useHudGoto, useReportHudSession } from './handoff'
@@ -292,6 +292,7 @@ export function HudShell() {
 
   useHudGlass(rootRef, filled)
   useHudClickThrough(rootRef)
+  useHudInputShape(rootRef)
   useHudThreadFocus(rootRef)
 
   // Edge/corner resize frame. The window is created non-resizable so dragging can

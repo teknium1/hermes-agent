@@ -157,3 +157,121 @@ export function useHudClickThrough(rootRef: RefObject<HTMLElement | null>): void
     }
   }, [rootRef])
 }
+
+interface ShapeRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * The X11 HUD's input shape: the rects of every hit-testable island in the
+ * shell, or `[]` for "the whole window".
+ *
+ * Same source of truth as `hudIgnoresMouse` — the stylesheet's
+ * `pointer-events` — read structurally instead of under a cursor, because X11
+ * gets no cursor feed. An island is an element that takes pointer events
+ * under a parent that does not. Anything that pins the window solid on the
+ * other platforms (a grab, focus beside the shell) answers `[]` here too, as
+ * does a shell that is itself hit-testable: the shape only ever removes area
+ * the page would have ignored anyway.
+ */
+export function hudInputShapeRects(root: Element, active: Element | null, windowFocused: boolean): ShapeRect[] {
+  if (root.querySelector('[data-hud-grabbing]') !== null) {
+    return []
+  }
+
+  if (windowFocused && active !== null && !root.contains(active) && !active.contains(root)) {
+    return []
+  }
+
+  const takesPointer = (el: Element) => getComputedStyle(el).pointerEvents !== 'none'
+
+  if (takesPointer(root)) {
+    return []
+  }
+
+  const rects: ShapeRect[] = []
+
+  for (const el of root.querySelectorAll('*')) {
+    const parent = el.parentElement
+
+    if (!parent || !takesPointer(el) || takesPointer(parent)) {
+      continue
+    }
+
+    const box = el.getBoundingClientRect()
+
+    if (box.width > 0 && box.height > 0) {
+      rects.push({ x: box.left, y: box.top, width: box.width, height: box.height })
+    }
+  }
+
+  return rects
+}
+
+/**
+ * Linux X11 only (`windowing.solid`): keep the window's X input shape equal to
+ * the islands above, so a transparent part of the HUD stops eating clicks
+ * meant for the app below. Recomputed whenever layout, attributes or focus
+ * change; identical answers are not re-sent.
+ */
+export function useHudInputShape(rootRef: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const root = rootRef.current
+    const hud = window.hermesDesktop?.hud
+    const setInputShape = hud?.setInputShape
+
+    if (!root || !setInputShape || !hud?.windowing?.solid) {
+      return
+    }
+
+    let sent = ''
+    let frame = 0
+
+    const apply = () => {
+      frame = 0
+      const rects = hudInputShapeRects(root, document.activeElement, document.hasFocus())
+      const signature = JSON.stringify(rects)
+
+      if (signature !== sent) {
+        sent = signature
+        setInputShape(rects)
+      }
+    }
+
+    const schedule = () => {
+      if (!frame) {
+        frame = requestAnimationFrame(apply)
+      }
+    }
+
+    const resize = new ResizeObserver(schedule)
+    resize.observe(root)
+    const mutations = new MutationObserver(schedule)
+    mutations.observe(root, { attributes: true, childList: true, subtree: true })
+    mutations.observe(document.body, { childList: true })
+    const events = ['focusin', 'focusout', 'transitionend', 'animationend'] as const
+
+    for (const name of events) {
+      document.addEventListener(name, schedule, true)
+    }
+
+    window.addEventListener('resize', schedule)
+    apply()
+
+    return () => {
+      cancelAnimationFrame(frame)
+      resize.disconnect()
+      mutations.disconnect()
+
+      for (const name of events) {
+        document.removeEventListener(name, schedule, true)
+      }
+
+      window.removeEventListener('resize', schedule)
+      setInputShape([])
+    }
+  }, [rootRef])
+}

@@ -253,6 +253,22 @@ def action_evidence(before, after, steps):
     return ev
 
 
+
+def x11_input_shape(wid):
+    # A disappearing HUD must not take down the worker via Xlib's fatal error handler.
+    probe = os.path.join(os.path.dirname(__file__), "windwalker_shape.py")
+    try:
+        out = sp.check_output([sys.executable, "-I", probe, str(int(wid))], stderr=sp.DEVNULL, timeout=0.4)
+        return json.loads(out)
+    except (OSError, ValueError, sp.SubprocessError):
+        return None  # unknown shape: the entire HUD stays protected
+
+
+def shape_contains(shapes, x, y):
+    """Point (window-local) inside both the bounding and input shapes."""
+    return all(any(rx <= x < rx + rw and ry <= y < ry + rh for rx, ry, rw, rh in rects) for rects in shapes)
+
+
 class DesktopScreen:
     if TYPE_CHECKING:
 
@@ -389,6 +405,11 @@ class DesktopScreen:
         for w in self.visible():
             left, top, width, height = map(int, w[3:7])
             if left <= x < left + width and top <= y < top + height:
+                # A shaped overlay (the HUD) only owns the pixels it paints;
+                # elsewhere the X server delivers the click to the window below.
+                shapes = x11_input_shape(int(w[0], 16)) if w[2] == self.owner() else None
+                if shapes is not None and not shape_contains(shapes, x - left, y - top):
+                    continue
                 return w
         return None
 

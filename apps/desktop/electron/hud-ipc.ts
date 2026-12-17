@@ -6,7 +6,7 @@ import { type BrowserWindow, ipcMain, screen } from 'electron'
 
 import { createHudDragSession } from './hud-drag'
 import { normalizeHudResizeBounds } from './hud-geometry'
-import { hudWindowingView, resolveHudWindowing } from './hud-windowing'
+import { hudWindowingView, normalizeHudInputShape, resolveHudWindowing } from './hud-windowing'
 import { hudFrostFor, type TranslucencyState } from './translucency'
 
 function hudWindowing() {
@@ -171,6 +171,27 @@ export function registerHudIpc({
     }
 
     hudWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true })
+  })
+
+  // X11's stand-in for ignore-mouse: an X Shape that covers only what the HUD
+  // paints and hit-tests. Outside it the window does not exist to the X server,
+  // so clicks (xdotool, XTEST, a real mouse) reach the app below while the bar
+  // and its controls stay solid. Unlike setIgnoreMouseEvents it restores
+  // cleanly: an empty list is the full rectangle again.
+  ipcMain.on('hermes:hud:input-shape', (event, rects) => {
+    const hudWindow = getHudWindow()
+
+    if (
+      !hudWindow ||
+      hudWindow.isDestroyed() ||
+      event.sender !== hudWindow.webContents ||
+      hudWindowing().input !== 'solid' ||
+      typeof hudWindow.setShape !== 'function'
+    ) {
+      return
+    }
+
+    hudWindow.setShape(normalizeHudInputShape(rects, hudWindow.webContents.getZoomFactor()))
   })
 
   ipcMain.on('hermes:hud:begin-move', event => {

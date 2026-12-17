@@ -134,3 +134,53 @@ export function hudWindowingView(windowing: HudWindowing): HudWindowingView {
     workspaceTransfer: windowing.workspaceTransfer
   }
 }
+
+export interface HudShapeRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** Most rectangles the renderer may hand to the X Shape request. */
+export const HUD_INPUT_SHAPE_MAX_RECTS = 64
+
+/**
+ * Renderer CSS-pixel rects → window DIP rects for `BrowserWindow.setShape`.
+ *
+ * Anything malformed, empty, or over the cap returns `[]`, which Electron
+ * treats as "the whole window" — failing solid, never failing click-through,
+ * so a bad message can only leave the HUD as it was before the shape existed.
+ */
+export function normalizeHudInputShape(rects: unknown, zoomFactor: number): HudShapeRect[] {
+  if (!Array.isArray(rects) || rects.length === 0 || rects.length > HUD_INPUT_SHAPE_MAX_RECTS) {
+    return []
+  }
+
+  const scale = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1
+  const out: HudShapeRect[] = []
+
+  for (const rect of rects) {
+    const values = [rect?.x, rect?.y, rect?.width, rect?.height]
+
+    if (!values.every(Number.isFinite)) {
+      return []
+    }
+
+    const [x, y, width, height] = values
+    // Round outward so a control's edge pixel never falls outside the shape.
+    const left = Math.floor(x * scale)
+    const top = Math.floor(y * scale)
+    const right = Math.ceil((x + width) * scale)
+    const bottom = Math.ceil((y + height) * scale)
+
+    const clippedX = Math.max(0, left)
+    const clippedY = Math.max(0, top)
+    if (width <= 0 || height <= 0 || right <= clippedX || bottom <= clippedY || right > 32767 || bottom > 32767) {
+      return []
+    }
+    out.push({ x: clippedX, y: clippedY, width: right - clippedX, height: bottom - clippedY })
+  }
+
+  return out
+}
