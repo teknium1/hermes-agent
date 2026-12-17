@@ -41,6 +41,7 @@ class FastPath(Base):
         "End this session.",
         "Okay, stop sharing.",
         "We're done here, stop now.",
+        "Stop now.",
     ]
     NOT_STOPS = [
         "Type the words you can stop now.",
