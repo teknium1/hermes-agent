@@ -196,7 +196,7 @@ NATIVE_CLICKS = " Click only visible controls in the focused window."
 # Copying is not observing: the model never receives clipboard contents, so a
 # copy batch gets a one-off note instead of always-on prompt text.
 COPY_KEYS = frozenset({"ctrl+c", "ctrl+x", "ctrl+insert"})
-CLIPBOARD_NOTE = " Copied text is in the clipboard, which you cannot see. Read text only from the newest screen."
+CLIPBOARD_NOTE = " You cannot see the clipboard. Read only the newest screen; if unclear, say so."
 # Model-facing refusal reasons: fixed strings only, never screen text.
 REFUSAL_HINTS = {
     "Ambiguous window": "No unique window matched; ask which window.",
