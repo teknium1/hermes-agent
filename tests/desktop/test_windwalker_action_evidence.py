@@ -109,9 +109,11 @@ class BatchResult(Base):
                   "evidence": {"regions": [[390, 766, 610, 850], [550, 766, 610, 783], [85, 116, 205, 125]]}}
         await self.s.respond(call("edit", []), result)
         receipt = self.responses()[0]
-        detail = Image.open(io.BytesIO(base64.b64decode(receipt["parts"][0]["inlineData"]["data"])))
-        self.assertEqual(detail.size, (960, 200))
-        self.assertGreater(detail.getpixel((460, 100))[0], 200)
+        # The thin edited line is in a magnified tile (bright run wider than its 192 source px).
+        tiles = self.parts(receipt)
+        runs = [max(sum(1 for x in range(t.width) if t.getpixel((x, y))[0] > 200) for y in range(t.height))
+                for t in tiles]
+        self.assertGreater(max(runs), 192 * 1.4)
         self.assertNotIn("parts", result)
         for attr, value in [("held", True), ("paused", True), ("frame", 16), ("epoch", self.s.epoch + 1)]:
             old = getattr(self.s, attr, False)
@@ -119,6 +121,97 @@ class BatchResult(Base):
             await self.s.respond(call(attr, []), result)
             self.assertNotIn("parts", self.responses()[-1])
             setattr(self.s, attr, old)
+
+    def share(self, image, frame=15, meta=None):
+        import base64
+        import io
+
+        buf = io.BytesIO()
+        image.save(buf, "JPEG", quality=90)
+        self.s.live = True
+        self.s.frame = frame
+        self.s._shared_jpeg = (self.s.epoch, frame, base64.b64encode(buf.getvalue()).decode(), meta)
+        return image
+
+    def parts(self, receipt):
+        import base64
+        import io
+
+        return [Image.open(io.BytesIO(base64.b64decode(p["inlineData"]["data"]))).convert("RGB")
+                for p in receipt.get("parts", ())]
+
+    async def test_observe_attaches_magnified_tiles_of_focused_window(self):
+        image = canvas()
+        # A thin text-like strip inside the focused window, no change evidence at all.
+        ImageDraw.Draw(image).rectangle((300, 200, 700, 400), fill=(250, 250, 250))
+        ImageDraw.Draw(image).rectangle((320, 220, 420, 228), fill=(0, 0, 0))
+        self.share(image, meta={"focus": [180, 200, 450, 450], "protected": False})
+        result = {"delivered": 0, "steps": [], "frame": 15, "fresh_frame": True, "screen": "little_change"}
+        await self.s.respond(call("look", [{"action": "observe"}]), result)
+        receipt = self.responses()[0]
+        tiles = self.parts(receipt)
+        self.assertTrue(1 <= len(tiles) <= WS.DETAIL_PER_REPLY, receipt.get("detail"))
+        for t in tiles:
+            self.assertLessEqual(max(t.size), 768)
+        # Magnified: the 400 px wide white panel spans more than 400 px in some tile.
+        widest = max(sum(1 for x in range(t.width) if t.getpixel((x, t.height // 2))[0] > 230) for t in tiles)
+        self.assertGreater(widest, 400)
+        detail = receipt["response"]["detail"]
+        self.assertEqual(detail["images"], len(tiles))
+        self.assertNotIn("data", json.dumps(receipt["response"]))
+        self.assertNotIn("detail", result)
+
+    async def test_whole_window_change_after_typing_attaches_detail(self):
+        image = canvas()
+        ImageDraw.Draw(image).rectangle((100, 100, 1500, 800), fill=(245, 245, 245))
+        self.share(image, meta={"focus": [62, 111, 937, 888], "protected": False})
+        result = {"delivered": 2, "steps": ["click", "type"], "frame": 15, "fresh_frame": True,
+                  "screen": "window_changed", "evidence": {"changed_pct": 70, "regions": [[62, 111, 937, 888]]}}
+        await self.s.respond(call("edit", []), result)
+        self.assertTrue(self.parts(self.responses()[0]))
+
+    async def test_click_only_receipt_has_no_detail(self):
+        self.share(canvas(), meta={"focus": [0, 0, 1000, 1000], "protected": False})
+        result = {"delivered": 1, "steps": ["click"], "frame": 15, "fresh_frame": True, "screen": "little_change"}
+        await self.s.respond(call("click", []), result)
+        self.assertNotIn("parts", self.responses()[0])
+
+    async def test_detail_budget_per_turn(self):
+        image = self.share(canvas(), meta={"focus": [0, 0, 1000, 1000], "protected": False})
+        result = {"delivered": 0, "steps": [], "frame": 15, "fresh_frame": True, "screen": "little_change"}
+        for i in range(4):
+            await self.s.respond(call(f"look{i}", [{"action": "observe"}]), result)
+        total = sum(len(r.get("parts", ())) for r in self.responses())
+        self.assertEqual(total, WS.DETAIL_PER_TURN)
+        self.s.epoch += 1
+        self.share(image, meta={"focus": [0, 0, 1000, 1000], "protected": False})
+        await self.s.respond(call("next", [{"action": "observe"}]), result)
+        self.assertTrue(self.responses()[-1].get("parts"))
+
+    async def test_no_detail_when_held_paused_protected_or_stale(self):
+        result = {"delivered": 0, "steps": [], "frame": 15, "fresh_frame": True, "screen": "little_change"}
+        ok = {"focus": [0, 0, 1000, 1000], "protected": False}
+        cases = [("held", True, ok), ("paused", True, ok), ("frame", 16, ok), ("epoch", self.s.epoch + 1, ok),
+                 ("live", True, {"focus": [0, 0, 1000, 1000], "protected": True})]
+        for attr, value, meta in cases:
+            self.share(canvas(), meta=meta)
+            old = getattr(self.s, attr, False)
+            setattr(self.s, attr, value)
+            await self.s.respond(call(attr, [{"action": "observe"}]), result)
+            self.assertNotIn("parts", self.responses()[-1], attr)
+            setattr(self.s, attr, old)
+        self.share(canvas(), meta=ok)
+        await self.s.respond(call("fresh_false", []), {**result, "fresh_frame": False})
+        self.assertNotIn("parts", self.responses()[-1])
+
+    def test_focus_box_from_x11_rows(self):
+        self.s.size = (2000, 1000)
+        self.s._privacy_rows = [["0x0a", "0", "77", "200", "100", "800", "500", "x", "Editor.Editor", "notes.txt"]]
+        self.s.owner = lambda: "1"
+        self.assertEqual(self.s.frame_focus("10"), {"focus": [100, 100, 500, 600], "protected": False})
+        self.s.owner = lambda: "77"  # the HUD itself has focus
+        self.assertTrue(self.s.frame_focus("10")["protected"])
+        self.assertTrue(self.s.frame_focus(None)["protected"])
 
     async def test_batch_result_carries_evidence_even_when_window_changed(self):
         self.s.show_label = lambda op: None

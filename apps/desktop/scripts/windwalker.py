@@ -891,6 +891,11 @@ class Session(DesktopScreen):
         )
         if silent:
             log("silent_receipt", frame=self.frame)
+        # Read/verify receipts carry magnified tiles of the frame just sent.
+        detail = None if silent or result.get("error") else self.read_detail(result)
+        if detail:
+            result = {**result, "detail": detail[1]}
+            log("detail_tiles", n=detail[1]["images"], of=detail[1]["of_tiles"], frame=self.frame)
         trace.model("send", result, call_id=cid, epoch=self.epoch, frame=self.frame)
         await self.send(
             toolResponse={
@@ -899,7 +904,7 @@ class Session(DesktopScreen):
                         "id": cid,
                         "name": call.get("name") or "desktop",
                         "response": result,
-                        **({} if silent or result.get("error") else self.edit_detail(result)),
+                        **({"parts": detail[0]} if detail else {}),
                         **({"scheduling": "SILENT"} if silent else {}),
                     }
                 ]

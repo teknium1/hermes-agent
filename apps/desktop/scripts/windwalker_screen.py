@@ -293,6 +293,101 @@ def action_evidence(before, after, steps):
 
 
 
+DETAIL_TILE = (512, 320)  # source px of the sent JPEG per attached image
+DETAIL_SCALE = 1.5  # -> 768x480: one model image tile, small text legible
+DETAIL_PER_REPLY = 2
+DETAIL_PER_TURN = 4
+DETAIL_STEPS = frozenset({"type", "key"})
+
+
+def norm_box(x, y, w, h, size):
+    """Pixel rect -> [l, t, r, b] in 0-1000 of *size*, or None if degenerate."""
+    if not size or w <= 0 or h <= 0:
+        return None
+    W, H = size
+
+    def c(v):
+        return max(0, min(1000, v))
+
+    box = [c(x * 1000 // W), c(y * 1000 // H), c(-(-(x + w) * 1000 // W)), c(-(-(y + h) * 1000 // H))]
+    return box if box[2] > box[0] and box[3] > box[1] else None
+
+
+def detail_boxes(im, focus, regions, limit):
+    """Up to *limit* tile boxes (pixels of *im*) worth magnifying, and the
+    tile count of the whole area. Area: the focused window, narrowed to the
+    changed regions when they fit the budget; tiles that overlap changes come
+    first, then non-blank tiles in reading order."""
+    W, H = im.size
+    tw, th = min(DETAIL_TILE[0], W), min(DETAIL_TILE[1], H)
+
+    def px(b):
+        try:
+            l, t, r, bt = (int(v) for v in b[:4])
+        except (TypeError, ValueError):
+            return None
+        box = (max(0, l * W // 1000), max(0, t * H // 1000), min(W, -(-r * W // 1000)), min(H, -(-bt * H // 1000)))
+        return box if box[2] > box[0] and box[3] > box[1] else None
+
+    def clip(b, to):
+        box = (max(b[0], to[0]), max(b[1], to[1]), min(b[2], to[2]), min(b[3], to[3]))
+        return box if box[2] > box[0] and box[3] > box[1] else None
+
+    def tiles(area):
+        aw, ah = area[2] - area[0], area[3] - area[1]
+        return -(-aw // tw), -(-ah // th)
+
+    area = (px(focus) if focus else None) or (0, 0, W, H)
+    changed_fit = False
+    changed = [c for c in (clip(b, area) for b in map(px, regions) if b) if c]
+    if changed:
+        pad = 24
+        union = clip((min(c[0] for c in changed) - pad, min(c[1] for c in changed) - pad,
+                      max(c[2] for c in changed) + pad, max(c[3] for c in changed) + pad), area)
+        cols, rows = tiles(union)
+        if union and cols * rows <= limit:
+            area, changed_fit = union, True
+    cols, rows = tiles(area)
+    aw, ah = area[2] - area[0], area[3] - area[1]
+    boxes = []
+    for j in range(rows):
+        for i in range(cols):
+            cx = area[0] + aw * (2 * i + 1) // (2 * cols)
+            cy = area[1] + ah * (2 * j + 1) // (2 * rows)
+            left = max(0, min(W - tw, cx - tw // 2))
+            top = max(0, min(H - th, cy - th // 2))
+            boxes.append((left, top, left + tw, top + th))
+
+    def overlap(b):
+        return sum((x[2] - x[0]) * (x[3] - x[1]) for x in (clip(c, b) for c in changed) if x)
+
+    gray = im.convert("L")
+
+    def blank(b):
+        lo, hi = gray.crop(b).resize((64, 40), Image.Resampling.BOX).getextrema()
+        return hi - lo < 24
+
+    def centred(c):
+        cx, cy = (c[0] + c[2]) // 2, (c[1] + c[3]) // 2
+        left, top = max(0, min(W - tw, cx - tw // 2)), max(0, min(H - th, cy - th // 2))
+        return (left, top, left + tw, top + th)
+
+    def linelike(c):  # an edited text line, not a caret blink or animated panel
+        w, h = c[2] - c[0], c[3] - c[1]
+        return h <= 60 and w >= 2 * h
+
+    # One tile per change, text-line changes first, then the rest of the area.
+    picks = [] if changed_fit else [centred(c) for c in sorted(changed, key=lambda c: (not linelike(c), -(c[2] - c[0]) * (c[3] - c[1])))]
+    picks += [boxes[k] for k in sorted(range(len(boxes)), key=lambda k: (-overlap(boxes[k]), blank(boxes[k]), k))]
+    chosen = []
+    for b in picks:
+        if len(chosen) >= limit:
+            break
+        if all(not (x := clip(b, o)) or (x[2] - x[0]) * (x[3] - x[1]) < tw * th // 2 for o in chosen):
+            chosen.append(b)
+    return chosen, len(boxes)
+
+
 def x11_input_shape(wid):
     # A disappearing HUD must not take down the worker via Xlib's fatal error handler.
     probe = os.path.join(os.path.dirname(__file__), "windwalker_shape.py")
@@ -675,7 +770,9 @@ class DesktopScreen:
 
     def privacy_regions(self):
         regions = []
-        for row in self.visible():
+        rows = self.visible()
+        self._privacy_rows = rows  # same snapshot names the focused window's bounds
+        for row in rows:
             if self.sensitive(row):
                 return None
             if PROTECTED.search(row[7]):
@@ -731,32 +828,77 @@ class DesktopScreen:
         changed = sum(ImageChops.difference(old, new).histogram()[20:])
         return "large_change" if changed > 800 else "little_change"
 
-    def edit_detail(self, result):
-        # Only reuse the JPEG actually sent for this receipt, never a native
-        # capture or an unmasked image. Keep pixels outside the JSON trace.
+    def frame_focus(self, active):
+        """Focused-window box (0-1000) for the frame just captured, from the
+        same window list the privacy mask used. Unknown or protected focus is
+        reported as protected: no detail crops are taken from such a frame."""
+        if active is None:
+            return {"focus": None, "protected": True}
+        try:
+            wid = int(str(active), 0)
+        except ValueError:
+            return {"focus": None, "protected": True}
+        size = getattr(self, "size", None)
+        for row in getattr(self, "_privacy_rows", None) or ():
+            try:
+                if int(row[0], 16) != wid:
+                    continue
+                protected = self.blocked(row)
+            except (ValueError, IndexError):
+                return {"focus": None, "protected": True}
+            return {"focus": norm_box(*map(int, row[3:7]), size), "protected": protected}
+        return {"focus": None, "protected": False}  # root/desktop: no window bounds
+
+    def read_detail(self, result):
+        """Magnified tiles for a read/verify receipt, or None.
+
+        Live video reaches the model at a few hundred image tokens, so small
+        text is read stale or wrong. When the model observes, or verifies an
+        edit, attach a few legible crops cut ONLY from the exact JPEG already
+        sent as that frame (already privacy-masked); never a new capture.
+        Returns ``(parts, meta)``; pixels stay out of the JSON response/trace.
+        """
         shared = getattr(self, "_shared_jpeg", None)
-        if not shared or not self.listening() or shared[:2] != (self.epoch, result.get("frame")):
-            return {}
-        if not result.get("fresh_frame") or self.frame != result["frame"] or result.get("screen") != "little_change":
-            return {}
-        if "type" not in result.get("steps", ()) or not self.recent:
-            return {}
-        regions = result.get("evidence", {}).get("regions", ())
-        # Prefer a thin horizontal change over a blinking caret or animated panel.
-        lines = [r for r in regions if 0 < r[3] - r[1] <= 50 and r[2] - r[0] >= 2 * (r[3] - r[1])]
-        if not lines:
-            return {}
-        x, y, right, bottom = max(lines, key=lambda r: (r[2] - r[0]) / (r[3] - r[1]))
+        if (not shared or not self.listening() or getattr(self, "held", False) or self.paused
+                or result.get("error") or not result.get("fresh_frame")):
+            return None
+        frame = result.get("frame")
+        if shared[0] != self.epoch or shared[1] != frame or self.frame != frame:
+            return None
+        meta = shared[3] if len(shared) > 3 and isinstance(shared[3], dict) else {}
+        if meta.get("protected"):
+            return None
+        steps = result.get("steps") or ()
+        observe = not steps and not result.get("delivered")
+        if not observe and not any(s in DETAIL_STEPS for s in steps):
+            return None
+        spent = getattr(self, "_detail_spent", (None, 0))
+        used = spent[1] if spent[0] == self.epoch else 0
+        limit = min(DETAIL_PER_REPLY, DETAIL_PER_TURN - used)
+        if limit <= 0:
+            return None
+        regions = (result.get("evidence") or {}).get("regions") or ()
         try:
             with Image.open(io.BytesIO(base64.b64decode(shared[2]))) as im:
-                left = max(0, min(im.width - 480, (x + right) * im.width // 2000 - 240))
-                top = max(0, min(im.height - 100, (y + bottom) * im.height // 2000 - 50))
-                crop = im.crop((left, top, min(im.width, left + 480), min(im.height, top + 100)))
-                buf = io.BytesIO()
-                crop.resize((960, 200), Image.Resampling.LANCZOS).save(buf, "JPEG", quality=92)
+                im = im.convert("RGB")
+                boxes, total = detail_boxes(im, meta.get("focus"), regions, limit)
+                parts, shown = [], []
+                for box in boxes:
+                    crop = im.crop(box)
+                    size = (round(crop.width * DETAIL_SCALE), round(crop.height * DETAIL_SCALE))
+                    buf = io.BytesIO()
+                    crop.resize(size, Image.Resampling.LANCZOS).save(buf, "JPEG", quality=90)
+                    parts.append({"inlineData": {"mimeType": "image/jpeg",
+                                                 "data": base64.b64encode(buf.getvalue()).decode()}})
+                    shown.append([box[0] * 1000 // im.width, box[1] * 1000 // im.height,
+                                  -(-box[2] * 1000 // im.width), -(-box[3] * 1000 // im.height)])
         except (ValueError, OSError):
-            return {}
-        return {"parts": [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(buf.getvalue()).decode()}}]}
+            return None
+        if not parts:
+            return None
+        self._detail_spent = (self.epoch, used + len(parts))
+        return parts, {"images": len(parts), "of_tiles": total, "boxes": shown,
+                       "note": "Attached images magnify these boxes of the current frame; read text from them."}
 
     def change_evidence(self, before, steps):
         """Text-free before/after evidence local to the batch's own targets."""
@@ -832,6 +974,7 @@ class DesktopScreen:
                     return
                 # Hold sharing (not pause): drop frames the model could act on.
                 self.shots, self.recent, self.active = [], [], None
+                self._shared_jpeg = None
                 if not getattr(self, "held", False):
                     self.held = True
                     self.interrupt()
@@ -852,7 +995,11 @@ class DesktopScreen:
                 realtimeInput={"video": {"mimeType": "image/jpeg", "data": data}}
             )
             self.frame += 1
-            self._shared_jpeg = (epoch, self.frame, data) if epoch == self.epoch and not self.paused else None
+            try:
+                focus = self.frame_focus(self.active)
+            except (ValueError, TypeError, OSError, sp.SubprocessError):
+                focus = {"focus": None, "protected": True}
+            self._shared_jpeg = (epoch, self.frame, data, focus) if epoch == self.epoch and not self.paused else None
             self._sent_capture_at = started
             self._frame_sent.set()
             tracer = getattr(rt, "trace", None)

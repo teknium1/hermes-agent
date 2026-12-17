@@ -529,6 +529,17 @@ class NativeScreen(DesktopScreen):
         return data, self.last, active
 
 
+    def frame_focus(self, active):
+        """Focused-window box (0-1000) where the OS layer recorded one for this frame."""
+        if active is None:
+            return {"focus": None, "protected": True}  # protected or unknown focus
+        from .windwalker_screen import norm_box
+
+        geom = getattr(self, "_frame_geom", {}).get(id(getattr(self, "last", None)))
+        if geom and str(geom[0]) == str(active):
+            return {"focus": norm_box(*geom[1], getattr(self, "size", None)), "protected": False}
+        return {"focus": None, "protected": False}
+
     # ----- input ----------------------------------------------------------
     def settle(self, wid, timeout=1.0, need=2):
         end, hits = time.monotonic() + timeout, 0
