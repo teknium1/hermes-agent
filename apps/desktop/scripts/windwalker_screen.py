@@ -18,6 +18,7 @@ import os
 import re
 import subprocess as sp
 import sys
+import threading
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,7 @@ from PIL import Image, ImageChops
 
 LABEL_W, LABEL_H, LABEL_TTL = 352, 172, 20.0
 FRAME_MAX_AGE = 3.0
+_acting = threading.local()  # epoch of the act() running in this worker thread
 SENSITIVE = re.compile(
     r"password|passphrase|polkit|authenticat|keyring|pinentry|sudo|askpass|gcr-prompter|unlock|credential|1password|bitwarden|keepass|dashlane|lastpass|one-time code|2fa|keychain",
     re.IGNORECASE,
@@ -785,7 +787,14 @@ class DesktopScreen:
         return [s for s in getattr(self, "shots", []) if id(s[1]) in ids]
 
     def mark(self):
-        """Called immediately before any input is dispatched: every seen frame is now stale."""
+        """Called immediately before any input is dispatched: every seen frame is now stale.
+
+        Also the last stop gate. A pause or cancellation that lands while the worker
+        thread runs the (slow) frontmost re-check must still refuse this input.
+        """
+        epoch = getattr(_acting, "epoch", None)
+        if epoch is not None:
+            self.guard(epoch)
         self.acted_at = time.monotonic()
 
     def invalidate_frames(self):
@@ -933,6 +942,7 @@ class DesktopScreen:
         front = getattr(self.b, "bring_to_front", None)
         r = front(pid=pid, window_id=wid) if front else None
         if r is None or not getattr(r, "ok", False):
+            self.guard(epoch)  # a slow driver raise may straddle a pause
             self.rt().xd("windowactivate", "--sync", wid)
         self.settle(wid)
         if self.current()[0] != wid:
@@ -990,9 +1000,9 @@ class DesktopScreen:
 
             if replace_selection(wid, pid, text, lambda: self.guard(epoch)):
                 return type("Sent", (), {"ok": True})()
-            self.guard(epoch)
             if self.current() != (wid, pid):
                 raise ValueError("Focus changed")
+            self.guard(epoch)  # after the slow re-check, immediately before input
         return self.b.type_text(text, **fg)
 
     def press(self, key, fg):
@@ -1005,6 +1015,14 @@ class DesktopScreen:
         return self.b.key(key, **fg)
 
     def act(self, op, epoch):
+        # Every mark() in this worker thread re-checks this epoch before input.
+        _acting.epoch = epoch
+        try:
+            return self._act(op, epoch)
+        finally:
+            _acting.epoch = None
+
+    def _act(self, op, epoch):
         rt = self.rt()
         self.guard(epoch)
         self.validate(op)
