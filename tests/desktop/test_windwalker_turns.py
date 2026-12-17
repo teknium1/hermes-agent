@@ -293,6 +293,17 @@ class Receive(Base):
         await self.s.handle_call(request)
         self.assertFalse(delivered.is_set())
 
+    async def test_parallel_calls_do_not_report_final_success_mid_queue(self):
+        self.speak()
+        self.s.show_label = lambda op: None
+        await self.s.enqueue_calls({"functionCalls": [call("a", [label("one")]), call("b", [label("two")])]})
+        for _ in range(2):
+            await self.s.handle_call(self.s.queue.get_nowait())
+        first, last = [item["response"] for item in self.responses()]
+        self.assertEqual(first.get("pending"), 1)
+        self.assertIn("Wait", first["note"])
+        self.assertNotIn("pending", last)
+
     async def test_cancel_during_batch(self):
         self.speak()
         gate = a.Event()
@@ -380,7 +391,7 @@ class Followups(Base):
         await self.s.execute(call("b", [label("two")]))
         r = await self.s.execute(call("c", [label("one")]))
         self.assertEqual(r["delivered"], 0)
-        self.assertIn("Already done", r["error"])
+        self.assertIn("Repeated input skipped", r["error"])
 
     async def test_resent_prefix_is_trimmed(self):
         self.speak()
@@ -437,6 +448,42 @@ class Followups(Base):
         )
         await self.s.receive()
         self.assertEqual(self.s.queue.qsize(), 1)
+
+    async def test_delivery_is_not_success_and_observe_never_resends_input(self):
+        from PIL import Image
+
+        self.speak("Open a new window")
+        self.s.recent = [Image.new("RGB", (320, 240), "black")]
+        self.s.active = "1"
+        delivered = []
+
+        async def step(op, epoch):
+            delivered.append(op)
+
+        async def observe(epoch):
+            self.s.frame += 1
+            if self.s.frame == 2:
+                self.s.active = "2"
+                self.s.recent = [Image.new("RGB", (320, 240), "white")]
+            return self.s.frame < 3
+
+        self.s.step = step
+        self.s.observe_after_action = observe
+        key = {"action": "key", "key": "ctrl+n"}
+        first = await self.s.execute(call("a", [key]))
+        self.assertNotIn("Done", first["note"])
+        self.assertEqual(first["screen"], "little_change")
+        look = [{"action": "observe"}]
+        second = await self.s.execute(call("b", look))
+        self.assertEqual((second["delivered"], second["screen"]), (0, "window_changed"))
+        third = await self.s.execute(call("c", look))
+        self.assertEqual(third["screen"], "unavailable")
+        self.assertNotIn("Done", third["note"])
+        stale = await self.s.execute(call("d", [{"action": "key", "key": "return"}]))
+        self.assertEqual(stale["delivered"], 0)
+        self.assertEqual(delivered, [key])
+        self.assertEqual(len(self.s.authorized), 1)
+        self.assertEqual(self.s.sent, [key])
 
     async def test_observes_after_input_only(self):
         self.speak()

@@ -21,7 +21,7 @@ import sys
 import time
 from typing import TYPE_CHECKING, Any
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 LABEL_W, LABEL_H, LABEL_TTL = 352, 172, 20.0
 FRAME_MAX_AGE = 3.0
@@ -514,6 +514,21 @@ class DesktopScreen:
             image.save(buf, "JPEG", quality=90)
             data = base64.b64encode(buf.getvalue()).decode()
         return data, image, active
+
+    def screen_change(self, before, active):
+        """A coarse visual cue, never proof that the intended effect occurred."""
+        if not self.recent:
+            return "unavailable"
+        if active is not None and self.active is not None and str(active) != str(self.active):
+            return "window_changed"
+        after = self.recent[-1]
+        if not isinstance(before, Image.Image) or not isinstance(after, Image.Image):
+            return "unknown"
+        size = (160, 100)
+        old = before.resize(size, Image.Resampling.BOX).convert("L")
+        new = after.resize(size, Image.Resampling.BOX).convert("L")
+        changed = sum(ImageChops.difference(old, new).histogram()[20:])
+        return "large_change" if changed > 800 else "little_change"
 
     async def observe_after_action(self, epoch: int) -> bool:
         """Wait for the video pump to send an observation captured after input."""

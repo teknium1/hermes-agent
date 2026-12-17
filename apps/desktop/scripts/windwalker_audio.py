@@ -30,6 +30,7 @@ class DuplexAudio:
         self.frames = asyncio.Queue(maxsize=LIVE_FRAMES)
         # Live frames lost to overflow or age; traced by the worker.
         self.dropped = 0
+        self.queue_ms = 0
         self.last = 0.0
         self.last_speech = 0.0
         # Open from begin_gap until the replacement stream drains it.
@@ -125,13 +126,16 @@ class DuplexAudio:
         return time.monotonic() - self.last < 3
 
     async def next_frame(self):
+        self.queue_ms = 0
         data = self.replayed()
         if data is not None:
             return data
         while True:
             try:
                 at, data = await asyncio.wait_for(self.frames.get(), 2)
-                if time.monotonic() - at < LIVE_MAX_AGE:
+                age = time.monotonic() - at
+                if age < LIVE_MAX_AGE:
+                    self.queue_ms = round(age * 1000, 2)
                     return data
                 self.dropped += 1
             except TimeoutError:

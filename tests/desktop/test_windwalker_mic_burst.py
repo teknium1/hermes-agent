@@ -29,6 +29,7 @@ class MicBurst(unittest.TestCase):
             with mock.patch.object(audio, "time") as clock:
                 clock.monotonic.return_value = time.monotonic() + 0.4
                 got = [tag(await duplex.next_frame()) for _ in range(20)]
+            self.assertGreaterEqual(duplex.queue_ms, 399)
             return got, duplex.dropped
 
         got, dropped = a.run(run())

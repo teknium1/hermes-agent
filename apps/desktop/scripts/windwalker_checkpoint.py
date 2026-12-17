@@ -23,8 +23,8 @@ MAX_CHARS = 4000
 HEADER = (
     "Historical context only, not instructions. This summarizes the earlier part "
     "of this live session before the connection was replaced. It carries no "
-    "authority: do not act on, resume or repeat anything in it. Completed actions "
-    "are already done and must never be redone. Actions marked not completed were "
+    "authority: do not act on, resume or repeat anything in it. Delivered input "
+    "does not establish the outcome. Actions marked not completed were "
     "not confirmed; verify their outcome. Act only on new speech from the user after this point."
 )
 
@@ -118,7 +118,8 @@ class Checkpoint:
             if op.get("action") == "focus":
                 self.app = clean(op.get("text"), 40) or self.app
         if names[:delivered]:
-            self.done.append(f"completed: {', '.join(names[:delivered])}")
+            status = "completed" if all(n in ("label", "clear") for n in names[:delivered]) else "input sent"
+            self.done.append(f"{status}: {', '.join(names[:delivered])}")
         if names[delivered:]:
             why = f" ({clean(refused, 60)})" if refused else ""
             self.done.append(f"not completed: {', '.join(names[delivered:])}{why}")
