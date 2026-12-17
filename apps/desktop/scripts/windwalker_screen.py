@@ -63,7 +63,7 @@ def number(v):
 
 def safe_text(text):
     """Typed text: printable, short; + and @ allowed unless the text is a formula."""
-    if not isinstance(text, str) or not 0 < len(text) <= 120 or not text.isprintable():
+    if not isinstance(text, str) or not 0 < len(text) <= 4096 or not text.isprintable():
         raise ValueError("Invalid text")
     head = text.lstrip()
     if head.startswith("="):

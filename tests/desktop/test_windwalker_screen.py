@@ -218,6 +218,7 @@ class Screen(unittest.TestCase):
             "-5+3*2",
             "2+2",
             "C++ notes",
+            "A complete sentence. " * 20,
         ):
             self.assertEqual(safe_text(ok), ok)
         for bad in (
@@ -229,7 +230,7 @@ class Screen(unittest.TestCase):
             "+Sheet2!A1",
             "a\nb",
             "",
-            "x" * 121,
+            "x" * 4097,
         ):
             self.assertRaises(ValueError, safe_text, bad)
 
