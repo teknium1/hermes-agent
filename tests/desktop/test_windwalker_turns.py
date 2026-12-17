@@ -320,6 +320,18 @@ class Receive(Base):
         self.s.line(packet)
         self.assertTrue(self.s.duplex.frames.empty())
 
+    async def test_wire_boundary_precedes_pause_filter_without_transcript_content(self):
+        self.s.paused = True
+        self.s.ws = FakeWS([{"serverContent": {
+            "inputTranscription": {"text": "private words"}, "turnComplete": True,
+        }}])
+        with patch.object(W, "log") as record, patch.object(W.trace, "transcript") as transcript:
+            await self.s.receive()
+        transcript.assert_not_called()
+        record.assert_any_call("wire_turn", input_text=True, complete=True, interrupted=False,
+                               paused=True, held=False, awaiting=self.s.await_speech, stopped=False)
+        self.assertNotIn("private words", str(record.call_args_list))
+
     async def test_interruption_discards_old_instruction_and_audio(self):
         self.speak("Click the green button")
         self.s.ws = FakeWS(
