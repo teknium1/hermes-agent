@@ -1352,7 +1352,12 @@ class DesktopScreen:
             return None
         started = time.monotonic()
         try:
-            found = atspi.strip_tabs(reader.read(pid, self.window_title(wid)), int(wid), int(pid), row[3:7])
+            from .windwalker_tabs import title_tabs
+
+            title = self.window_title(wid)
+            found = atspi.strip_tabs(reader.read(pid, title), int(wid), int(pid), row[3:7])
+            if found and (not title_tabs(title, found) or self.window_title(wid) != title):
+                found = None
         except (OSError, ValueError, TypeError, KeyError, sp.SubprocessError):
             found = None
         self.rt().log("tab_read", source="atspi", ms=round(1000 * (time.monotonic() - started), 1),
@@ -1498,7 +1503,9 @@ class DesktopScreen:
         self.raise_window(wid, pid, epoch)
         # Re-read after raising a background window: raising can move or redraw its strip.
         strip = mine if was_front else self.strip_tabs(pid, wid)
-        now = tabs.match(strip, tab)
+        from .windwalker_atspi import after_raise
+
+        now = after_raise(strip, tab, mine)
         if len(now) != 1:
             raise ValueError("Target changed")
         point = tabs.clear_point(now[0], strip)

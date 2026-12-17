@@ -42,6 +42,19 @@ def test_duplicate_titles_stay_ambiguous_and_ordinals_follow_order():
     assert T.resolve(got, "Inbox", 2, scope="strip").rect[0] == 205
 
 
+def test_partial_strip_and_cross_reader_identity():
+    raw = reply(("Inbox", [10, 5, 200, 30], []), ("Draft", [215, 5, 200, 30], []))
+    got = A.strip_tabs(raw, 7, 42, GEO)
+    assert got
+    first, second = got
+    fresh = first._replace(strip="som", key="som/5")
+    assert A.after_raise([fresh], first, [first, second]) == [fresh]
+    assert not A.after_raise([fresh._replace(pid=43)], first, [first, second])
+    assert not A.after_raise([fresh], first, [first, second._replace(name="Inbox")])
+    raw["tabs"][0]["showing"] = False
+    assert A.strip_tabs(raw, 7, 42, GEO) is None
+
+
 class FakeProc:
     """In-process stand-in for the helper: real pipes, a thread playing the helper's side."""
 
@@ -60,11 +73,10 @@ class FakeProc:
 
         def run():
             try:
-                script(say, reader)
+                with writer:
+                    script(say, reader)
             except (OSError, ValueError):
                 pass
-            finally:
-                writer.close()
 
         threading.Thread(target=run, daemon=True).start()
 

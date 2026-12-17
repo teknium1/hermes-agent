@@ -59,9 +59,9 @@ def _serve() -> None:  # pragma: no cover - runs in the host interpreter
         if len(frames) != 1:
             return {"frames": len(frames)}
         frame = frames[0]
-        tabs, seen, stack = [], 0, [frame]
+        tabs, seen, stack = [], 0, [(frame, False)]
         while stack:
-            node = stack.pop()
+            node, in_strip = stack.pop()
             seen += 1
             if seen > MAX_NODES:
                 return {"error": "too_large"}
@@ -69,10 +69,12 @@ def _serve() -> None:  # pragma: no cover - runs in the host interpreter
             if role in SKIP:
                 continue
             kids = [node.get_child_at_index(i) for i in range(node.get_child_count())]
-            kids = [k for k in kids if k is not None]
-            if role == R.PAGE_TAB_LIST:
-                for k in kids:
+            if any(k is None for k in kids):
+                return {"error": "partial_tree"}
+            if in_strip or role == R.PAGE_TAB_LIST:
+                for k in reversed(kids):
                     if k.get_role() != R.PAGE_TAB:
+                        stack.append((k, True))
                         continue
                     states = k.get_state_set()
                     buttons = []
@@ -92,7 +94,8 @@ def _serve() -> None:  # pragma: no cover - runs in the host interpreter
                     if len(tabs) > MAX_TABS:
                         return {"error": "too_many"}
                 continue
-            stack.extend(reversed(kids))
+            stack.extend((k, False) for k in reversed(kids))
+        tabs.sort(key=lambda tab: tab["rect"][0])
         return {"frames": 1, "frame": ext(frame), "tabs": tabs, "nodes": seen}
 
     out = sys.stdout
@@ -193,6 +196,17 @@ class StripReader:
             return reply
 
 
+def after_raise(strip, target, basis):
+    """Snapshot keys are reader-local. Only a unique title can cross readers."""
+    from . import windwalker_tabs as tabs
+
+    if not strip or strip[0].strip == target.strip:
+        return tabs.match(strip, target, basis)
+    if {strip[0].strip, target.strip} != {"som", "atspi"} or len(tabs.twins(basis, target)) != 1:
+        return []
+    return [t for t in tabs.twins(strip, target._replace(strip=strip[0].strip)) if t.pid == target.pid]
+
+
 def strip_tabs(reply: Optional[dict], hwnd: int, pid: int, geometry: Sequence[int]) -> Optional[list]:
     """``Tab`` list from a helper reply, or ``None`` when the reply does not prove it is
     this window's strip: tabs must sit inside the X window's own geometry ``(x, y, w, h)``."""
@@ -206,7 +220,7 @@ def strip_tabs(reply: Optional[dict], hwnd: int, pid: int, geometry: Sequence[in
     for i, t in enumerate(reply["tabs"]):
         x, y, w, h = (int(v) for v in t["rect"])
         if w <= 0 or h <= 0 or not t.get("showing", True):
-            continue
+            return None  # dropping even one tab changes ambiguity and ordinal positions
         if not (gx - slack <= x and x + w <= gx + gw + slack and gy - slack <= y and y + h <= gy + gh + slack):
             return None  # coordinates do not belong to this window: never aim with them
         blockers = tuple((bx, by, bx + bw, by + bh) for bx, by, bw, bh in (tuple(int(v) for v in b) for b in t.get("buttons", ()))
