@@ -529,7 +529,9 @@ class VisualTabClick(unittest.TestCase):
 
     def test_spoken_switch_overrides_near_match_only_on_strip(self):
         for words in ("Actually, no. Go to the Maple Street Budget tab instead.",
-                      "Switch to the Maple Street Budget."):
+                      "Switch to the Maple Street Budget.",
+                      "Switch to the Maple Street Budget tab and tell me the number you see on the page.",
+                      "Actually, switch to the Street Budget instead. What's the number there?"):
             s = self.seeded(strip_elements("Docs", "Maple Street Budget", "Maple Street Budgets"),
                             retitle="Maple Street Budget - Browser")
             s.wins[0]["title"] = "Docs - Browser"

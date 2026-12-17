@@ -823,6 +823,10 @@ class NativeScreen(DesktopScreen):
             return model
         # Live can omit "tab" in transcription or label a point with the adjacent
         # plural title. Prefer an explicit spoken switch only on a real tab strip.
+        # A request to read the destination isn't part of its name. Don't split
+        # arbitrary conjunctions: they may be part of a title or a second action.
+        spoken = re.split(r"(?:[.!?]\s+|,?\s+and\s+)(?:tell me|read me|what['’]s|what is|what do you see)\b",
+                          spoken, maxsplit=1)[0]
         match = re.fullmatch(r"(?:(?:actually|no|please|okay|now)[., ]+)*(?:switch|go|jump) to "
                              r"(?:the )?(.+?)(?: tab)?(?: instead)?[.!?]*", spoken)
         if not match:
@@ -830,7 +834,7 @@ class NativeScreen(DesktopScreen):
         title = match[1]
         if model and model[0] == title:
             return model
-        from .windwalker_tabs import norm
+        from .windwalker_tabs import candidates, norm
 
         wid, pid = self.current()
         reader = self.tab_reader() or SomTabReader(self)
@@ -839,10 +843,12 @@ class NativeScreen(DesktopScreen):
         except (OSError, RuntimeError, TimeoutError):
             return model
         x, y = self.native_point(op)
-        if any(norm(t.name) == title for t in strip) and any(
-            t.rect[0] <= x < t.rect[2] and t.rect[1] <= y < t.rect[3] for t in strip
-        ):
-            return title, 0
+        if any(t.rect[0] <= x < t.rect[2] and t.rect[1] <= y < t.rect[3] for t in strip):
+            hits = candidates(strip, title)
+            if hits and norm(hits[0].name) == title:
+                return title, 0
+            if len(hits) == 1 and len(title.split()) >= 2 and re.search(r"\b(?:tab|instead)\b", spoken):
+                return norm(hits[0].name), 0
         return model
 
     def visual_tab_click(self, op, epoch, wid, pid, geometry, request):
