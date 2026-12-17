@@ -484,10 +484,11 @@ class Screen(unittest.TestCase):
 
             s.private_frame, s.send = grab, send
             await s.lock.acquire()  # the batch holds the lock across its steps
-            s.mark(s.epoch)  # first step (click) goes out
+            s.acted_at = time.monotonic() - 1  # first step (click) already settled
             video = asyncio.create_task(s.video())
             try:
-                await asyncio.sleep(POST_INPUT_SETTLE + 0.05)  # pump now waits on the lock
+                for _ in range(5):  # let the pump pass its settle check and queue on the lock
+                    await asyncio.sleep(0)
                 self.assertEqual(captured, [])
                 s.mark(s.epoch)  # second step (type) goes out, then the batch fails
                 s.lock.release()
