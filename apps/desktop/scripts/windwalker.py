@@ -1212,18 +1212,7 @@ class Session(DesktopScreen):
                             await check_target(op, epoch)
                         if op["action"] in ("click", "double_click"):
                             await self.refresh_target(op, epoch)
-                        marked = getattr(self, "acted_at", 0.0)
-                        try:
-                            with trace.span("input", call_id=call.get("id"), index=n, action=op["action"],
-                                            shortcut=op.get("key"), x=op.get("x"), y=op.get("y"),
-                                            expected=self.expected, frame=self.frame):
-                                await self.step(op, epoch)
-                        except (a.CancelledError, ValueError) as e:
-                            if self.pre_dispatch(e, n, marked):
-                                chain["unsent"] = True
-                            elif self.inflight is not None:
-                                self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
-                            raise
+                        await self.dispatch_step(call, op, epoch, n, chain)
                     n += 1
                     delivered_steps.append(op)
                     self.checkpoint.actions([requested], 1)
@@ -1246,6 +1235,20 @@ class Session(DesktopScreen):
             sp.SubprocessError,
         ) as e:
             return self.failed_batch(call, steps, n, chain, e)
+
+    async def dispatch_step(self, call, op, epoch, n, chain):
+        marked = getattr(self, "acted_at", 0.0)
+        try:
+            with trace.span("input", call_id=call.get("id"), index=n, action=op["action"],
+                            shortcut=op.get("key"), x=op.get("x"), y=op.get("y"),
+                            expected=self.expected, frame=self.frame):
+                await self.step(op, epoch)
+        except (a.CancelledError, ValueError) as e:
+            if self.pre_dispatch(e, n, marked):
+                chain["unsent"] = True
+            elif self.inflight is not None:
+                self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
+            raise
 
     def failed_batch(self, call, steps, n, chain, e):
         reason = refusal_reason(e)
