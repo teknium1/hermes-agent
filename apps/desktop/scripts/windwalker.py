@@ -409,6 +409,8 @@ def canonical_key(raw):
 
 
 def canonical_step(op):
+    if isinstance(op.get("action"), str):
+        op = {**op, "action": op["action"].strip()}
     # Normalize before policy, replay detection and delivery. Malformed keys
     # are left as sent so validation refuses them; nothing is forwarded raw.
     if op.get("action") in ("focus", "open_app") and not op.get("text") and isinstance(op.get("target"), str):

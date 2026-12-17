@@ -788,6 +788,9 @@ class Parent(Base):
         await a.to_thread(self.s.read_commands, loop, r)  # read raises, as on Windows
         await a.wait_for(self.s.stop.wait(), 2)
 
+    def test_action_whitespace_does_not_discard_valid_batch(self):
+        self.assertEqual(W.canonical_step({"action": " key", "key": "Enter"}), {"action": "key", "key": "return"})
+
     def test_batch_decision_does_not_shadow_window_guard(self):
         self.s.requested_steps(call("a", [{"action": "click", "x": 600, "y": 300}]))
         self.assertTrue(callable(self.s.blocked))
