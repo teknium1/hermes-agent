@@ -554,7 +554,7 @@ class NativeScreen(DesktopScreen):
             if self.blocked(rows[0]):
                 raise ValueError("Protected window")
             return self.activate_window(rows[0], epoch)
-        self.mark()
+        self.mark(epoch)
         if not restore_app(app, lambda: self.guard(epoch)):
             launch(app)
         deadline = time.monotonic() + 5
@@ -636,7 +636,7 @@ class NativeScreen(DesktopScreen):
     def activate_window(self, row, epoch):
         wid, pid = int(row["window_id"]), int(row["pid"])
         self.guard(epoch)
-        self.mark()
+        self.mark(epoch)
         r = self.b.bring_to_front(pid=pid, window_id=wid)
         if not getattr(r, "ok", False):
             raise ValueError("Focus unavailable")
@@ -857,7 +857,7 @@ class NativeScreen(DesktopScreen):
         if self.current() != (wid, pid):
             raise ValueError("Focus changed")
         self.point_guard(wid, pid, x, y, seen_geometry)  # last check, immediately before input
-        self.mark()
+        self.mark(epoch)
         try:
             # No pid/window_id: x, y are true physical screen pixels (get_screen_size space).
             r = self.b.call_tool(
@@ -925,7 +925,7 @@ class NativeScreen(DesktopScreen):
         self.guard(epoch)
         if self.current() != (wid, pid):
             raise ValueError("Focus changed")
-        self.mark()
+        self.mark(epoch)
         r = self.b.click(
             **target,
             click_count=2 if name == "double_click" else 1,

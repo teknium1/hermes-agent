@@ -18,7 +18,6 @@ import os
 import re
 import subprocess as sp
 import sys
-import threading
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -26,7 +25,6 @@ from PIL import Image, ImageChops
 
 LABEL_W, LABEL_H, LABEL_TTL = 352, 172, 20.0
 FRAME_MAX_AGE = 3.0
-_acting = threading.local()  # epoch of the act() running in this worker thread
 SENSITIVE = re.compile(
     r"password|passphrase|polkit|authenticat|keyring|pinentry|sudo|askpass|gcr-prompter|unlock|credential|1password|bitwarden|keepass|dashlane|lastpass|one-time code|2fa|keychain",
     re.IGNORECASE,
@@ -786,15 +784,13 @@ class DesktopScreen:
         ids = {id(r) for r in self.recent}
         return [s for s in getattr(self, "shots", []) if id(s[1]) in ids]
 
-    def mark(self):
+    def mark(self, epoch):
         """Called immediately before any input is dispatched: every seen frame is now stale.
 
         Also the last stop gate. A pause or cancellation that lands while the worker
         thread runs the (slow) frontmost re-check must still refuse this input.
         """
-        epoch = getattr(_acting, "epoch", None)
-        if epoch is not None:
-            self.guard(epoch)
+        self.guard(epoch)
         self.acted_at = time.monotonic()
 
     def invalidate_frames(self):
@@ -938,7 +934,7 @@ class DesktopScreen:
             raise ValueError("Ambiguous window")
         wid, pid = int(matches[0][0], 16), int(matches[0][2])
         self.guard(epoch)
-        self.mark()
+        self.mark(epoch)
         front = getattr(self.b, "bring_to_front", None)
         r = front(pid=pid, window_id=wid) if front else None
         if r is None or not getattr(r, "ok", False):
@@ -968,7 +964,7 @@ class DesktopScreen:
         if self.display_layout() != self.layout:
             raise ValueError("Display changed")
         self.guard(epoch)
-        self.mark()
+        self.mark(epoch)
         self.rt().xd(
             "mousemove",
             x,
@@ -1015,14 +1011,6 @@ class DesktopScreen:
         return self.b.key(key, **fg)
 
     def act(self, op, epoch):
-        # Every mark() in this worker thread re-checks this epoch before input.
-        _acting.epoch = epoch
-        try:
-            return self._act(op, epoch)
-        finally:
-            _acting.epoch = None
-
-    def _act(self, op, epoch):
         rt = self.rt()
         self.guard(epoch)
         self.validate(op)
@@ -1052,7 +1040,7 @@ class DesktopScreen:
             if self.current() != (wid, pid):
                 raise ValueError("Focus changed")
             fg = {"delivery_mode": "foreground"}
-            self.mark()
+            self.mark(epoch)
             if name == "type":
                 r = self.type_input(op["text"], fg, wid, pid, epoch)
             elif name == "key":
