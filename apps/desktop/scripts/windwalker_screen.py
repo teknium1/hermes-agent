@@ -878,6 +878,36 @@ class DesktopScreen:
                 r = self.press(op["key"], fg)
             else:
                 r = self.b.scroll(direction=op["direction"], amount=3, **fg)
-            if not getattr(r, "ok", False):
+            if not getattr(r, "ok", False) and not (
+                name == "key" and self.opened_own_dialog(r, wid, pid)
+            ):
                 raise ValueError("Input unavailable")
         rt.log("dispatch", action=name, ms=round(1000 * (time.monotonic() - t), 1))
+
+    def opened_own_dialog(self, r, wid, pid, timeout=0.5):
+        """A shortcut that opened the target's own dialog was delivered, not failed.
+
+        The driver reports the chord as sent but fails because it could not hand focus
+        back to the target: a dialog owned by that window (Ctrl+Shift+N "New Folder",
+        Ctrl+H "Replace") took it. Accept only that exact report, and only when the new
+        active window is an unprotected transient of the target in the same process.
+        """
+        message = str(getattr(r, "message", "") or "").casefold()
+        if callable(getattr(self, "frontmost", None)) or not (
+            "input was sent" in message and "focus could not be restored" in message
+        ):
+            return False  # X11 window model only; native backends keep the plain failure
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                active = int(self.rt().xd("getactivewindow"))
+                owner = self.transient_for(active)
+            except (ValueError, OSError, sp.SubprocessError):
+                active = owner = None
+            if active is not None and active != wid and owner == wid:
+                break
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.05)
+        # Re-check through current(): protected or cross-process dialogs still refuse.
+        return self.current() == (active, pid)
