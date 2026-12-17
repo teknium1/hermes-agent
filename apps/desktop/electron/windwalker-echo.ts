@@ -37,6 +37,11 @@ export class BargeDetector {
 // Secondary residual-echo check after Chromium AEC. Use rendered audio,
 // never future network chunks. Compare at every delay up to 480 ms, sampling
 // one point in four for a bounded cost. A loud independent voice breaks the match.
+// RMS left after subtracting the matched reply that still counts as speech.
+const RESIDUAL_FLOOR = 0.004
+// Leftover power below this share of the removed bleed is subtraction error.
+const RESIDUAL_SHARE = 0.01
+
 export class PlaybackReference {
   private history = new Float32Array(8192)
   private remaining = 0
@@ -47,15 +52,51 @@ export class PlaybackReference {
   }
   // `stream` keeps the AEC mic and the raw tap on separate delay tracks.
   echo(mic: Float32Array, stream: 0 | 1 = 0) {
-    if (this.remaining <= 0) {
+    return this.match(mic, stream) >= 0
+  }
+  // Removes the matched reply from the AEC mic in place. Zeroing the whole
+  // frame on a match erased a quiet user talking over loud bleed (60-74% of
+  // their frames in the Chromium rig), so subtract the best-fit reference at
+  // the matched delay and keep whatever independent voice is left. Returns
+  // true when the frame matched the reply, so callers never treat it as a
+  // local barge (subtraction across resamplers leaves a few % of the bleed).
+  cancel(mic: Float32Array) {
+    const offset = this.match(mic, 0)
+    if (offset < 0) {
       return false
+    }
+    const h = this.history
+    let cross = 0,
+      energy = 0
+    for (let i = 0; i < mic.length; i++) {
+      cross += h[offset + i]! * mic[i]!
+      energy += h[offset + i]! ** 2
+    }
+    const gain = energy > 0 ? Math.max(0, cross / energy) : 0
+    const removed = gain * gain * energy
+    let left = 0
+    for (let i = 0; i < mic.length; i++) {
+      mic[i] = mic[i]! - gain * h[offset + i]!
+      left += mic[i]! ** 2
+    }
+    // Leftover below a voice floor, or small next to the bleed removed, is
+    // uncancelled echo texture rather than words.
+    if (Math.sqrt(left / mic.length) < RESIDUAL_FLOOR || left < RESIDUAL_SHARE * removed) {
+      mic.fill(0)
+    }
+    return true
+  }
+  // History offset of the echoed reply, or -1 when the frame is not echo.
+  private match(mic: Float32Array, stream: 0 | 1) {
+    if (this.remaining <= 0) {
+      return -1
     }
     let power = 0
     for (let i = 0; i < mic.length; i += 4) {
       power += mic[i]! ** 2
     }
     if (power < 1e-7) {
-      return false
+      return -1
     }
     // Searching 7680 delays with 128 points finds a chance match for most
     // independent voiced frames (measured 28-65% on real TTS double talk), and
@@ -63,7 +104,8 @@ export class PlaybackReference {
     // match must either be near-exact or repeat the previous frame's delay.
     const h = this.history
     let best = 0,
-      bestLag = -1
+      bestLag = -1,
+      bestOffset = -1
     for (let offset = h.length - mic.length; offset >= 0; offset--) {
       let cross = 0,
         energy = 0
@@ -77,13 +119,14 @@ export class PlaybackReference {
         if (score > best) {
           best = score
           bestLag = h.length - offset
+          bestOffset = offset
         }
       }
     }
     const last = this.lags[stream]
     const steady = last > 0 && Math.abs(bestLag - last) <= 8
     this.lags[stream] = best > 0.32 ? bestLag : 0
-    return best > 0.85 || (steady && best > 0.5)
+    return best > 0.85 || (steady && best > 0.5) ? bestOffset : -1
   }
   private lags: [number, number] = [0, 0]
 }

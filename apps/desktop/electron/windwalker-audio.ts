@@ -86,12 +86,10 @@ class Duplex {
         return
       }
       this.reference.append(e.inputBuffer.getChannelData(1))
-      if (this.reference.echo(mic)) {
-        mic.fill(0)
-      }
+      const echoed = this.reference.cancel(mic)
       const tap = e.inputBuffer.getChannelData(2)
       const near = this.detector && ctx.currentTime < this.until && !this.reference.echo(tap, 1) ? tap : undefined
-      this.capture(mic, near)
+      this.capture(mic, near, echoed)
     }
     if (this.detector) {
       const tapSource = ctx.createMediaStreamSource(this.detector)
@@ -148,7 +146,7 @@ class Duplex {
     }
   }
 
-  private capture(samples: Float32Array, near?: Float32Array) {
+  private capture(samples: Float32Array, near?: Float32Array, echoed = false) {
     if (this.closed || !this.ctx) {
       return
     }
@@ -167,7 +165,9 @@ class Duplex {
     const playing = this.ctx.currentTime < this.until
     // Silence queued speech locally, without waiting for a round trip. The
     // original audio (including the first syllable) already went to Live.
-    if (this.barge.frame(playing, level, Math.sqrt(localPower / samples.length))) {
+    // A frame that matched the reply is sent (minus the bleed) but never counts
+    // toward a local barge, exactly like the old zeroed frame.
+    if (this.barge.frame(playing, echoed ? 0 : level, Math.sqrt(localPower / samples.length))) {
       this.flush()
       this.send(this.id, 'barge')
     }
