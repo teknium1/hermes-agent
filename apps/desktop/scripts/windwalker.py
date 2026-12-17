@@ -335,7 +335,11 @@ def action_identity(op):
 
 
 def session_spec():
+    # Trial only: reasoning affects latency and can add spoken filler. The
+    # gateway locks generation settings when it mints the live session token.
+    level = os.getenv("HUD_WINDWALKER_THINKING", "")
     return {
+        **({"thinking_level": level} if level in ("LOW", "MINIMAL") else {}),
         "model": "gemini-4-live",
         "input_audio_transcription": True,
         "output_audio_transcription": True,

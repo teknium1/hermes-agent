@@ -646,6 +646,12 @@ class Parent(Base):
         await a.to_thread(self.s.read_commands, loop, r)  # read raises, as on Windows
         await a.wait_for(self.s.stop.wait(), 2)
 
+    def test_reasoning_trial_changes_create_body_only_when_requested(self):
+        for level in ("", "garbage", "LOW", "MINIMAL"):
+            with patch.dict(os.environ, {"HUD_WINDWALKER_THINKING": level}):
+                spec = W.session_spec()
+                self.assertEqual(spec.get("thinking_level"), level if level in ("LOW", "MINIMAL") else None)
+
     def test_prompt_names_the_host_platform(self):
         def prompt(platform, wayland=""):
             with (
