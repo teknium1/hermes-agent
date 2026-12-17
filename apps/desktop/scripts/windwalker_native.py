@@ -725,7 +725,9 @@ class NativeScreen(DesktopScreen):
     def focus_tab(self, rows, want, epoch):
         # Inactive tabs have no top-level window title: resolve the spoken title against the tabs of
         # visible app windows (chrome tabs before page tabs), select exactly one, verify its state.
-        return self.select_tab(want, epoch, rows=rows).hwnd
+        from .windwalker_tabs import SelectedTabWindow
+        result = self.select_tab(want, epoch, rows=rows)
+        return SelectedTabWindow(result.hwnd) if result.verified else result.hwnd
 
     def tab_target(self, op):
         """``(title, ordinal)`` when a click names a tab to switch to (Windows), else None."""
@@ -787,7 +789,7 @@ class NativeScreen(DesktopScreen):
                 raise ValueError("Tab not confirmed") from exc
             raise ValueError(str(exc)) from exc
         self.rt().log("tab_select", method=result.method, document=result.in_document, verified=result.verified)
-        return wid
+        return tabs.SelectedTabWindow(wid) if result.verified else wid
 
     def physical_click(self, x, y, count):
         try:

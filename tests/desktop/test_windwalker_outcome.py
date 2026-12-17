@@ -69,6 +69,29 @@ class Outcome(Base):
         self.assertEqual(r["outcome"], "unverified")
         self.assert_no_success_claim(r)
 
+    async def test_tab_selection_proof_is_step_local_not_task_success(self):
+        from tests.desktop.test_windwalker_tabs import NativeIntegration, Reader, tab
+        from unittest.mock import patch
+        import os
+        import sys
+        self.enterContext(patch.dict(os.environ, {"HUD_OWNER_PID": "998877"}))
+
+        reader = Reader({10: ([tab("Work", selected=True), tab("Travel")], [])})
+        screen = NativeIntegration().native(reader)
+        self.speak("Focus Travel and then scroll down")
+        self.frames(self.before)
+        async def step(op, epoch):
+            if op["action"] == "focus":
+                with patch.object(sys, "platform", "win32"):
+                    return screen.act(op, 0)
+        self.s.step = step
+        r = await self.s.execute(call("a", [{"action": "focus", "text": "Travel"},
+                                           {"action": "scroll", "direction": "down"}]))
+        self.assertEqual(r.get("verified_tab_steps"), [1], r)
+        self.assertFalse(r["verified"])
+        self.assertNotIn("Travel", json.dumps(r))
+        self.assertNotEqual(r["outcome"], "no_visible_effect")
+
     async def test_no_fresh_frame_leaves_outcome_unknown(self):
         self.speak("Save the file")
         self.frames(None)

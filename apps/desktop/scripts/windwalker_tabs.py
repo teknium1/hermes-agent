@@ -45,6 +45,10 @@ class Tab(NamedTuple):
     index: int = 0  # driver SOM element index when the source is the SOM snapshot
 
 
+class SelectedTabWindow(int):
+    """Window id returned only after checking the requested tab is selected."""
+
+
 class TabResult(NamedTuple):
     hwnd: int
     pid: int

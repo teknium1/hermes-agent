@@ -1465,12 +1465,15 @@ class DesktopScreen:
             raise ValueError("Approval pending")
         if name != "focus" and self.sensitive_visible():
             raise ValueError("Sensitive window open")
+        selected = None
         if name in ("focus", "open_app"):
             self.expected_parent = None
-            self.expected = str(self.focus(op, epoch))
+            selected = self.focus(op, epoch)
+            self.expected = str(selected)
         elif name in ("click", "double_click"):
             self.expected_parent = None
-            self.expected = str(self.click(op, epoch, name))
+            selected = self.click(op, epoch, name)
+            self.expected = str(selected)
         else:
             wid, pid = self.current()
             self.accept_active(wid)
@@ -1495,6 +1498,7 @@ class DesktopScreen:
             ):
                 raise ValueError("Input unavailable")
         rt.log("dispatch", action=name, ms=round(1000 * (time.monotonic() - t), 1))
+        return selected
 
     def opened_own_dialog(self, r, wid, pid, timeout=0.5):
         """A shortcut that opened the target's own dialog was delivered, not failed.

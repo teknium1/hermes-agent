@@ -18,6 +18,7 @@ from urllib3.exceptions import NewConnectionError
 from .windwalker_screen import DesktopScreen, typing_timeout
 from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
+from .windwalker_tabs import SelectedTabWindow
 from .windwalker_feedback import (
     NO_EFFECT_NOTE, PRE_DISPATCH_REASONS, REFUSAL_HINTS, batch_outcome, failure_status, refusal, refusal_reason,
 )
@@ -435,7 +436,7 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
                                     "action": {"type": "STRING", "enum": ops},
                                     "target": {
                                         "type": "STRING",
-                                        "description": "Name the visible control for clicks or the effect of an activating key.",
+                                        "description": "Name the visible control or key effect. To switch tabs, give the title followed by “tab”; include any requested ordinal.",
                                     },
                                     "x": {"type": "INTEGER"},
                                     "y": {"type": "INTEGER"},
@@ -975,7 +976,7 @@ class Session(SpeechSettle, DesktopScreen):
             if sys.platform.startswith("linux") and op.get("action") == "type" and not callable(getattr(self, "frontmost", None)):
                 # A 4K Unicode send alone can take 21s, before waiting for the app to drain.
                 timeout = typing_timeout(op.get("text", ""))
-            await a.wait_for(a.shield(fut), timeout)
+            return await a.wait_for(a.shield(fut), timeout)
         except TimeoutError:
             self.epoch += 1
             emit("action", "Action timed out · check the desktop")
@@ -1260,7 +1261,7 @@ class Session(SpeechSettle, DesktopScreen):
             annotations = self.validate_batch(steps)
             if conflicting_history(steps):
                 log("conflicting_batch_blocked")
-                emit("action", "Mixed edits and undo blocked · repeat one request")
+                emit("action", "Nothing sent · ask for undo or edits separately")
                 self.chain = None
                 return refusal("Mixed edits and undo")
             fp = json.dumps(
@@ -1287,6 +1288,7 @@ class Session(SpeechSettle, DesktopScreen):
                     raise ValueError("No current frame")
                 before = (self.recent[-1], self.active)
                 delivered_steps = []
+                tab_steps = []
                 for requested in steps:
                     op = (
                         requested.copy()
@@ -1306,7 +1308,9 @@ class Session(SpeechSettle, DesktopScreen):
                             await check_target(op, epoch)
                         if op["action"] in ("click", "double_click"):
                             await self.refresh_target(op, epoch)
-                        await self.dispatch_step(call, op, epoch, n, chain)
+                        result = await self.dispatch_step(call, op, epoch, n, chain)
+                        if isinstance(result, SelectedTabWindow):
+                            tab_steps.append(n + 1)
                     n += 1
                     delivered_steps.append(op)
                     self.checkpoint.actions([requested], 1)
@@ -1315,9 +1319,16 @@ class Session(SpeechSettle, DesktopScreen):
                         self.last_batch = (fp, self.acted_at)
                     self.guard(epoch)
                     self.sent.append(action_identity(requested))
-                    emit("action", op.get("key") or op.get("text") or op["action"])
+                    emit("action", "Tab selected" if n in tab_steps else op.get("key") or op.get("text") or op["action"])
                     await a.sleep(0.12)
-            return self.speaking_result(call, await self.batch_result(epoch, annotations, chain, n, delivered_steps, before))
+            receipt = await self.batch_result(epoch, annotations, chain, n, delivered_steps, before)
+            if tab_steps:
+                receipt["verified_tab_steps"] = tab_steps
+                if receipt["outcome"] == "no_visible_effect":
+                    receipt["outcome"] = "unverified"
+                    receipt["note"] = self.result_note(bool(receipt["followups_left"]), True, n)
+                receipt["note"] = "Named tab selected at listed steps (1-based); no other effect confirmed. " + receipt["note"]
+            return self.speaking_result(call, receipt)
         except (
             ValueError,
             AssertionError,
@@ -1338,7 +1349,7 @@ class Session(SpeechSettle, DesktopScreen):
             with trace.span("input", call_id=call.get("id"), index=n, action=op["action"],
                             shortcut=op.get("key"), x=op.get("x"), y=op.get("y"),
                             expected=self.expected, frame=self.frame):
-                await self.step(op, epoch)
+                return await self.step(op, epoch)
         except (a.CancelledError, ValueError) as e:
             if self.pre_dispatch(e, n, marked):
                 chain["unsent"] = True
