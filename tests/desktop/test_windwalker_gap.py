@@ -31,16 +31,17 @@ def sent_tags(ws):
 
 class Gap(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.addCleanup(setattr, W, "logfile", W.logfile)
+        self.addCleanup(setattr, W, "emit", W.emit)
         W.logfile = io.StringIO()
-        self._emit = W.emit
+        self.reset_session()
+
+    def reset_session(self):
         W.emit = lambda kind, text: None
         self.s = S()
         self.s.duplex.emit = lambda kind, text: None
         self.s.ws = FakeWS()
         self.s.live = True
-
-    def tearDown(self):
-        W.emit = self._emit
 
     def mic(self, *tags, loud=True):
         for t in tags:
@@ -135,7 +136,7 @@ class Gap(unittest.IsolatedAsyncioTestCase):
             lambda: self.s.line("stop"),
         ):
             with self.subTest(change=change):
-                self.setUp()
+                self.reset_session()
                 self.reconnect_gap()
                 self.mic(3, 4)
                 change()
