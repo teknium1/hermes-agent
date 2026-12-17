@@ -57,6 +57,17 @@ class Evidence(unittest.TestCase):
         self.assertEqual(ev["input_effect"], "elsewhere")
         self.assertNotIn("secret", json.dumps(ev))
 
+    def test_click_is_not_the_typing_target_after_keyboard_navigation(self):
+        before = canvas()
+        after = before.copy()
+        ImageDraw.Draw(after).rectangle((120, 50, 340, 80), fill="white")
+        for shortcut in ("ctrl+a", "ctrl+end", "shift+home", "tab"):
+            steps = [click(500, 500), {"action": "key", "key": shortcut},
+                     {"action": "type", "text": "new"}, {"action": "key", "key": "ctrl+s"}]
+            ev = WS.action_evidence(before, after, steps)
+            self.assertEqual(ev["input_effect"], "visible")
+            self.assertEqual(ev["targets"][0]["near"], "unchanged")
+
     def test_unused_focus_coordinates_are_not_caret_evidence(self):
         before = canvas()
         after = before.copy()

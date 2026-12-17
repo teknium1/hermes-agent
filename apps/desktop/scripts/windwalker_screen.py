@@ -237,6 +237,11 @@ def action_evidence(before, after, steps):
     ev = {"changed_pct": round(100 * sum(mask) / len(mask)), "regions": regions}
     if targets:
         ev["targets"] = targets
+    # A click is only a useful caret proxy for direct typing. An intervening
+    # shortcut can move the caret, replace the selection or switch controls.
+    last_click = max((i for i, op in enumerate(steps) if op.get("action") in ("click", "double_click")), default=-1)
+    if last_click < 0 or last_click + 1 >= len(steps) or steps[last_click + 1].get("action") != "type":
+        point = None
     if any(op.get("action") in ("type", "key") for op in steps):
         if not comps:
             effect = "none"
