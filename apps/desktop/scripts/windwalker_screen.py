@@ -1411,9 +1411,17 @@ class DesktopScreen:
         from .windwalker_tabs import tab_request
 
         request = tab_request(str(op.get("target", "") or ""))
+        if any(step.get("action") not in ("label", "clear") for step in getattr(self, "sent", ())):
+            return (*request, False) if request else None
+        heard = str(getattr(self, "_heard", "") or "")
+        # A spoken group narrows the initial switch even if Live drops it.
+        match = re.match(r"(?:please )?((?:go to|switch to|select|click) .+? tab in (?:the )?.+? group)"
+                         r"(?:[.,;!?]| and | then |$)", heard, re.IGNORECASE)
+        if match and (grouped := tab_request(match[1])):
+            return (*grouped, request is None)
         if request:
             return (*request, False)
-        request = tab_request(str(getattr(self, "_heard", "") or ""))
+        request = tab_request(heard)
         return (*request, True) if request else None
 
     def native_strip(self, pid, wid):
@@ -1503,6 +1511,8 @@ class DesktopScreen:
             return x, y, None, ()
         found = self.strip_tabs(pid, wid)
         if not found:
+            if tabs.GROUP_SUFFIX.search(title):
+                raise ValueError("Tab not found")
             return x, y, None, ()  # no accessible tab strip: the plain point click
         if spoken and not any(t.rect[0] - 12 <= x < t.rect[2] + 12 and t.rect[1] - 12 <= y < t.rect[3] + 12
                               for t in found):
@@ -1511,7 +1521,7 @@ class DesktopScreen:
             tab = tabs.resolve(found, title, ordinal, scope="strip")
         except tabs.TabError as exc:
             self.rt().log("tab_resolve", code=exc.code, matches=exc.matches, tabs=len(found))
-            if spoken:
+            if spoken and not tabs.GROUP_SUFFIX.search(title):
                 return x, y, None, ()
             raise ValueError("Ambiguous tab" if exc.code == "ambiguous_tab" else "Tab not found") from exc
         point = tabs.clear_point(tab, found)

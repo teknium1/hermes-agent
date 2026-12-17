@@ -134,6 +134,21 @@ class NamedTabClick(unittest.TestCase):
             s.act(click_at(100, 20, target="Delta tab"), 0)
         self.assertEqual(s.clicks(), [])
 
+    def test_spoken_group_survives_shortened_target_and_missing_group_never_clicks_twin(self):
+        names = ["Alpha", "Inbox - Part of group Home", "Inbox - Part of group Work"]
+        for target in ("", "Inbox tab"):
+            s = TabFake(strip(names))
+            s._heard = "Go to the Inbox tab in the Work group. Set the name to Blue Orchard."
+            s.see()
+            op = click_at(260, 20, target=target)
+            self.assertEqual(s.plan_tab_click(op, 260, 20, s.target(260, 20))[2].name, names[2])
+            s._heard = "Go to the Inbox tab in the Sales group."
+            with self.assertRaisesRegex(ValueError, "Tab not found"):
+                s.act(op, 0)
+            self.assertEqual(s.clicks(), [])
+            s.__dict__["sent"] = [{"action": "click"}]
+            self.assertIsNone(s.tab_request_for(click_at(260, 20)))
+
     def test_spoken_name_without_match_keeps_the_models_point(self):
         s = self.fake("switch to the Delta tab")
         s.act(click_at(100, 20), 0)
