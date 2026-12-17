@@ -145,6 +145,14 @@ class Stdin(Base):
 
 
 class Turns(Base):
+    def test_conversational_stop_prefix_split_across_packets(self):
+        self.speak("Okay, please type stop sharing my screen.")
+        self.assertFalse(self.s.stop.is_set())
+        self.s.new_turn()
+        self.speak("Okay,")
+        self.speak(" stop sharing my screen.")
+        self.assertTrue(self.s.stop.is_set())
+
     def test_stop_sharing_not_dictated_text(self):
         self.speak("Type the words stop sharing.")
         self.assertFalse(self.s.stop.is_set())

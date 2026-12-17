@@ -718,7 +718,8 @@ class Session(DesktopScreen):
         if len(re.findall(r"\w", self.turn_text)) >= 2:
             self.heard_at = now
         if re.fullmatch(
-            r"(?:please )?(?:shar(?:e in|ing) (?:my |the )?screen|stop (?:wind ?walker|shar(?:e|ing)(?: (?:my |the )?screen)?)|end (?:the |this )?(?:live |wind ?walker )?session)[.!?]*",
+            r"(?:ok(?:ay)?[,.!]?\s+)?(?:please[,.!]?\s+)?"
+            r"(?:shar(?:e in|ing) (?:my |the )?screen|stop (?:wind ?walker|shar(?:e|ing)(?: (?:my |the )?screen)?)|end (?:the |this )?(?:live |wind ?walker )?session)[.!?]*",
             self.turn_text.strip(),
             re.IGNORECASE,
         ):
