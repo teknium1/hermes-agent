@@ -658,7 +658,34 @@ class NativeScreen(DesktopScreen):
             raise ValueError("Ambiguous target")
         return hits[0]
 
+    def align_named_button(self, op, elements, x, y):
+        target = str(op.get("target", "")).casefold()
+        heard = getattr(self, "_heard", "").casefold()
+        buttons = [e for e in elements if e.role.casefold() == "button" and e.label and len(e.label.strip()) >= 3]
+        named = []
+        for button in buttons:
+            label = button.label.strip().casefold()
+            pattern = r"(?<!\w)" + re.escape(label) + r"(?!\w)"
+            if re.search(pattern, target) and re.search(pattern, heard):
+                named.append(button)
+        if len(named) != 1:
+            return x, y
+        left, top, width, height = named[0].bounds
+        w, h = self.native_size
+        if width <= 0 or height <= 0 or max(left - x, x - left - width, top - y, y - top - height) > max(w, h) * 0.1:
+            raise ValueError("Target changed")
+        op["x"] = round((left + width // 2) * 1000 / w)
+        op["y"] = round((top + height // 2) * 1000 / h)
+        point = self.native_point(op)
+        if self.hit(elements, *point) is not named[0]:
+            raise ValueError("Target changed")
+        return point
+
     def align_tab(self, op, elements, x, y):
+        # Resolve a named control against the current tree before risk checks.
+        # Never substitute a differently named button after a page change.
+        if sys.platform == "win32" and self.native_size:
+            x, y = self.align_named_button(op, elements, x, y)
         # Windows UIA tab rectangles overlap neighbouring tabs and their Close buttons.
         target = str(op.get("target", "")).casefold()
         if not re.search(r"\btab\b", target) or re.search(r"\b(?:close|remove|new|add|mute)\b", target):

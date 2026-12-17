@@ -299,6 +299,8 @@ keys = [
 def canonical_step(op):
     # Normalize before policy, replay detection and delivery. Unknown chords
     # still go through the same allowlist; never forward arbitrary keystrokes.
+    if op.get("action") in ("focus", "open_app") and not op.get("text") and isinstance(op.get("target"), str):
+        return {**op, "text": op["target"]}
     if op.get("action") != "key" or not isinstance(op.get("key"), str):
         return op
     key = op["key"].strip().lower().replace("control+", "ctrl+")
@@ -362,11 +364,11 @@ Require explicit requests for consequential actions. Hermes handles approvals. R
                                     "action": {"type": "STRING", "enum": ops},
                                     "target": {
                                         "type": "STRING",
-                                        "description": "Visible control name and consequence, e.g. Allow microphone access or Sign in.",
+                                        "description": "For clicks use the exact visible control name, then the consequence. Only click controls you see.",
                                     },
                                     "x": {"type": "INTEGER"},
                                     "y": {"type": "INTEGER"},
-                                    "text": {"type": "STRING"},
+                                    "text": {"type": "STRING", "description": "Required for focus (exact window or tab title), open_app (app name), type and label."},
                                     "key": {"type": "STRING", "enum": keys},
                                     "direction": {
                                         "type": "STRING",
