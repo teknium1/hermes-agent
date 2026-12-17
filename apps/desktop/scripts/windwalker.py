@@ -1154,7 +1154,7 @@ class Session(SpeechSettle, DesktopScreen):
         if fresh is None:
             return "Overlay updated. If unfinished, send ONLY the next steps."
         if not delivered:
-            return "New view, no input. Use what is visible now. Do not poll again."
+            return "New view, no input. Answer now from visible evidence unless still pending and observations remain."
         return "Input sent. Verify the specific effect on screen. Continue unfinished work; do not replay."
 
     async def look_again(self, epoch):

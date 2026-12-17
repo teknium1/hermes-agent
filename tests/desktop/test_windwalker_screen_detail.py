@@ -133,6 +133,19 @@ class NativeDetail(unittest.TestCase):
         s.epoch += 1
         self.assertIsNone(s.read_detail(result))
 
+    def test_delayed_form_observations_keep_the_status_in_view(self):
+        s = big_fake((1600, 1000))
+        asyncio.run(one_frame(s))
+        s._detail_spent = (s.epoch, 2)  # tab and initial submission
+        s.sent = [{"action": "type"}, {"action": "click"}]
+        for left in (1, 0):
+            receipt = {"frame": s.frame, "fresh_frame": True, "steps": [], "delivered": 0,
+                       "observations_left": left, "outcome": "unverified"}
+            parts, meta = s.read_detail(receipt)
+            self.assertEqual(meta["boxes"], [[0, 0, 1000, 1000]])
+            self.assertEqual(parts[0]["inlineData"]["data"], s._shared_jpeg[2])
+        self.assertIsNone(s.read_detail(receipt))
+
     def test_form_result_includes_status_outside_the_edited_fields(self):
         s = big_fake((3200, 2000))
         asyncio.run(one_frame(s))

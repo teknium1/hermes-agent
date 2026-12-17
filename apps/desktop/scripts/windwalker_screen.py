@@ -894,6 +894,10 @@ class DesktopScreen:
             return {"focus": norm_box(*map(int, row[3:7]), size), "protected": protected}
         return {"focus": None, "protected": False}  # root/desktop: no window bounds
 
+    def checking_form(self):
+        sent = getattr(self, "sent", ())
+        return len(sent) >= 2 and sent[-2].get("action") == "type" and sent[-1].get("action") == "click"
+
     def read_detail(self, result):
         """Magnified tiles for a read/verify receipt, or None.
 
@@ -921,11 +925,14 @@ class DesktopScreen:
         # A status line below the button can fall outside both detail crops.
         form = (result.get("outcome") == "unverified" and "type" in steps and steps[-1] == "click"
                 and result.get("delivered") == len(steps))
+        if not steps and "observations_left" in result and self.checking_form():
+            form = True  # one whole frame per look, not two arbitrary tiles from the top left
         if (tab or form) and used < DETAIL_PER_TURN:
             note = ("This is the new tab. For a requested readback, answer from this image only, "
                     "never earlier frames. If unreadable, say so. Do not send keys to read a page."
-                    if tab else "Check the result below or outside the controls in this image. Report any error "
-                    "or confirmation now. If unclear, say unverified. Do not repeat the submission.")
+                    if tab else "Read the latest status in this image. Report the confirmation or error now. "
+                    "If explicitly pending and observations remain, use observe only. Otherwise report what is "
+                    "visible now. Never click or resubmit to check a result.")
             self._detail_spent = (self.epoch, used + 1)
             return [{"inlineData": {"mimeType": "image/jpeg", "data": shared[2]}}], {
                 "images": 1, "of_tiles": 1, "boxes": [[0, 0, 1000, 1000]],
