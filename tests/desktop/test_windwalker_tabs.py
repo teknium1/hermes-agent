@@ -131,14 +131,79 @@ class SelectTab(unittest.TestCase):
         with self.assertRaisesRegex(TabError, "Focus unavailable"):
             self.run_select(reader)
 
-    def test_unknown_state_uses_window_title_evidence(self):
-        strip = [tab("Travel", selected=None)]
+    def test_unknown_state_uses_window_title_transition_as_evidence(self):
+        # Old contract: any title naming the tab was evidence, even one unchanged by the input.
+        strip = [tab("Work", selected=None), tab("Travel", selected=None)]
         reader = Reader({10: (strip, [])}, flip=False)
-        result, _ = self.run_select(reader, title_says=lambda hwnd, name: name == "Travel")
-        self.assertTrue(result.verified)
+        title = ["Work - App"]
+        reader.select = lambda t: title.__setitem__(0, "Travel - App") or True
+        result, _ = self.run_select(reader, title_says=tabs.WindowTitles(lambda hwnd: title[0]))
+        self.assertEqual((result.method, result.verified), ("select", True))
         with self.assertRaisesRegex(TabError, "Focus unavailable"):
             self.run_select(Reader({10: ([tab("Travel", selected=None)], [])}, flip=False),
                             title_says=lambda hwnd, name: False)
+
+    def test_unchanged_or_neighbour_title_is_not_evidence(self):
+        for title, names in (("My Travel plans", ("Work", "Travel")),          # loose, unchanged
+                             ("Travel Maps - App", ("Travel Maps", "Travel"))):  # a neighbour's title
+            with self.subTest(title=title):
+                reader = Reader({10: ([tab(n, selected=None) for n in names], [])}, flip=False)
+                with self.assertRaises(TabError) as ctx:
+                    self.run_select(reader, title_says=tabs.WindowTitles(lambda hwnd: title))
+                self.assertEqual(ctx.exception.code, "not_selected")
+                self.assertEqual(sum(c[0] == "select" for c in reader.calls), 1)  # one input, no retry
+
+    def test_title_that_is_the_unique_tab_needs_no_input(self):
+        reader = Reader({10: ([tab("Work", selected=None), tab("Travel", selected=None)], [])})
+        result, events = self.run_select(reader, title_says=tabs.WindowTitles(lambda hwnd: "Travel - App"))
+        self.assertEqual(result.method, "already")
+        self.assertFalse(any(c[0] == "select" for c in reader.calls))
+        self.assertNotIn("mark", events)
+
+    def test_duplicate_title_without_state_or_title_change_is_not_confirmed(self):
+        strip = [tab("Inbox", key="a", selected=None, rect=(0, 0, 100, 30)),
+                 tab("Inbox", key="b", selected=None, rect=(100, 0, 200, 30))]
+        reader = Reader({10: (strip, [])}, flip=False)
+        with self.assertRaises(TabError) as ctx:
+            self.run_select(reader, title="inbox", ordinal=2, title_says=tabs.WindowTitles(lambda hwnd: "Inbox - App"))
+        self.assertEqual(ctx.exception.code, "not_selected")
+        self.assertEqual([c for c in reader.calls if c[0] == "select"], [("select", "b")])
+
+    def test_positively_selected_sibling_contradicts_unknown_target(self):
+        strip = [tab("Inbox", key="a", selected=True, rect=(0, 0, 100, 30)),
+                 tab("Inbox", key="b", selected=None, rect=(100, 0, 200, 30))]
+        self.assertFalse(tabs.state(strip, strip[1], strip))
+        self.assertIsNone(tabs.state([strip[0]._replace(selected=None), strip[1]], strip[1], strip))
+
+    def test_identity_is_title_and_position_never_a_recycled_key(self):
+        inbox, docs = tab("Inbox", key="som/1"), tab("Docs", key="som/3", rect=(200, 0, 400, 30))
+        # Inbox closed and Docs now reports index 1: the key is reused by another tab.
+        self.assertEqual(tabs.match([tab("Docs", key="som/1"), tab("Other", key="som/3")], inbox, [inbox, docs]), [])
+        # Unique title whose key shifted: still that tab (title is its identity).
+        moved = tab("Inbox", key="som/5")
+        self.assertEqual(tabs.match([docs, moved], inbox, [inbox, docs]), [moved])
+        # Duplicates: second Inbox closed, first remains -> ordinal vanished; a new twin -> ambiguous.
+        left, right = tab("Inbox", key="L"), tab("Inbox", key="R", rect=(200, 0, 400, 30))
+        self.assertEqual(tabs.match([left], right, [left, right]), [])
+        self.assertEqual(len(tabs.match([left, right, tab("Inbox", key="N", rect=(400, 0, 600, 30))],
+                                        right, [left, right])), 3)
+        # Same count but the key at that position changed: recycled, refuse.
+        self.assertEqual(tabs.match([left, tab("Inbox", key="X", rect=(200, 0, 400, 30))], right, [left, right]), [])
+        self.assertEqual(tabs.match([left, right], right, [left, right]), [right])
+
+    def test_closed_ordinal_target_refuses_before_input(self):
+        left = tab("Inbox", key="L", selected=True, rect=(0, 0, 100, 30))
+        right = tab("Inbox", key="R", rect=(100, 0, 200, 30))
+        reader = Reader({10: ([left, right], [])})
+
+        def activate(row):
+            reader.tree[10] = ([left], [])  # the second Inbox closed meanwhile
+            return 10
+
+        with self.assertRaises(TabError) as ctx:
+            self.run_select(reader, title="inbox", ordinal=2, activate=activate)
+        self.assertEqual(ctx.exception.code, "target_changed")
+        self.assertFalse(any(c[0] == "select" for c in reader.calls))
 
     def test_pattern_unavailable_clicks_clear_of_close_button(self):
         strip = [tab("Work", selected=True), tab("Travel", rect=(200, 0, 400, 30), blockers=[(370, 5, 390, 25)])]
@@ -342,6 +407,45 @@ class VisualTabClick(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^Tab not confirmed$"):
             s.act(self.click("Twitter tab"), 0)
         self.assertEqual(len(s.points()), 1)
+
+    def test_no_op_click_on_a_duplicate_or_neighbour_title_is_not_confirmed(self):
+        cases = [("Google - Browser", ("Google", "Google"), "second Google tab", None),
+                 ("Google - Browser", ("Google", "Google"), "second Google tab", True),  # first positively selected
+                 ("Google Maps - Browser", ("Google Maps", "Google"), "Google tab", None)]
+        for title, names, target, first_selected in cases:
+            with self.subTest(title=title, target=target, first_selected=first_selected):
+                self.apps[0]["title"] = title
+                s = self.seeded(strip_elements(*names))
+                if first_selected:
+                    s.elements[0].attributes = {"selected": True}
+                with self.assertRaisesRegex(ValueError, "^Tab not confirmed$"):
+                    s.act(self.click(target), 0)
+                self.assertEqual(len(s.points()), 1)  # one input, never replayed
+
+    def test_recycled_snapshot_index_never_retargets_another_tab(self):
+        s = self.seeded(strip_elements("Inbox", "Docs"), retitle="Docs - Browser")
+        capture = s.b.capture
+
+        def read(mode, **kwargs):
+            out = capture(mode, **kwargs)
+            if mode == "som":  # Inbox closes after resolution; Docs takes its element index
+                s.elements = strip_elements("Docs", "Other")
+            return out
+
+        s.b.capture = read
+        with self.assertRaisesRegex(ValueError, "^Target changed$"):
+            s.act(self.click("Inbox tab"), 0)
+        self.assertFalse(s.points())
+
+    def test_closed_duplicate_never_counts_its_selected_twin(self):
+        left = tab("Inbox", key="L", selected=True)
+        right = tab("Inbox", key="R", rect=(200, 0, 400, 30))
+        reader = Reader({})
+        reader.tabs = mock.Mock(side_effect=[[left, right], [left]])
+        s = self.seeded([], reader=reader)
+        with self.assertRaisesRegex(ValueError, "^Target changed$"):
+            s.act(self.click("second Inbox tab"), 0)
+        self.assertFalse(s.points())
 
     def test_uia_selection_needs_no_pixel_and_verifies_state(self):
         reader = Reader({10: ([tab("Docs", selected=True), tab("Twitter"),

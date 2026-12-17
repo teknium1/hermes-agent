@@ -692,11 +692,21 @@ class NativeScreen(DesktopScreen):
 
         return uia_reader()
 
-    def title_names_tab(self, wid, name):
-        live = next((w for w in self.visible() if w.get("window_id") == wid), None)
-        from .windwalker_tabs import title_names
+    def tab_window_title(self, wid):
+        """The live title of window ``wid`` (re-enumerated, never a cached row); None when gone."""
+        live = next((w for w in self.visible() if str(w.get("window_id")) == str(wid)), None)
+        return None if live is None else str(live.get("title", ""))
 
-        return bool(live) and title_names(str(live.get("title", "")), name)
+    def title_names_tab(self, wid, name):
+        """``windwalker_tabs.title_names`` level of the live window title for ``name`` (0 when gone)."""
+        from .windwalker_tabs import WindowTitles
+
+        return WindowTitles(self.tab_window_title)(wid, name)
+
+    def tab_title_evidence(self):
+        from .windwalker_tabs import WindowTitles
+
+        return WindowTitles(self.tab_window_title)
 
     def tab_windows(self, rows):
         return [r for r in rows if r.get("can_focus", True) and r.get("title") and not self.blocked(r)
@@ -720,7 +730,7 @@ class NativeScreen(DesktopScreen):
                 title, rows, reader, ordinal=ordinal, scope=scope, timeout=0.6,
                 guard=lambda: self.guard(epoch), mark=lambda: self.mark(epoch),
                 activate=lambda row: self.activate_tab_window(row, epoch),
-                title_says=self.title_names_tab, ready=self.tab_focus_ready,
+                title_says=self.tab_title_evidence(), ready=self.tab_focus_ready,
             )
         except tabs.TabError as exc:
             raise ValueError(str(exc)) from exc
@@ -794,9 +804,9 @@ class NativeScreen(DesktopScreen):
 
         try:
             result = tabs.select_tab(
-                target.name, [row], reader, pinned=target, timeout=0.8,
+                target.name, [row], reader, pinned=target, basis=found, timeout=0.8,
                 guard=lambda: self.guard(epoch), mark=lambda: self.mark(epoch), activate=same_window,
-                click=click if geometry is not None else None, title_says=self.title_names_tab, ready=self.tab_focus_ready,
+                click=click if geometry is not None else None, title_says=self.tab_title_evidence(), ready=self.tab_focus_ready,
             )
         except tabs.TabError as exc:
             self.rt().log("tab_select", code=exc.code)

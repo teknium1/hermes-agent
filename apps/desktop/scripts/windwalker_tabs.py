@@ -217,29 +217,102 @@ def som_tabs(elements: Sequence[Any], hwnd: int, pid: int) -> list[Tab]:
 
 # ----- verification -----------------------------------------------------------------------------
 def same(a: Tab, b: Tab) -> bool:
-    return a.key == b.key or (a.strip == b.strip and norm(a.name) == norm(b.name) and a.in_document == b.in_document)
+    """Same strip, same kind and same title: the only facts that survive a re-read. A bare key is not
+    identity (snapshot keys are element indexes and are reused for a different tab)."""
+    return a.strip == b.strip and a.in_document == b.in_document and norm(a.name) == norm(b.name)
 
 
-def match(tabs: Sequence[Tab], target: Tab) -> list[Tab]:
-    """``target`` in a fresh read: by identity key, else by strip + name (several = unknown)."""
-    return [t for t in tabs if t.key == target.key and t.name == target.name] or [t for t in tabs if same(t, target)]
+def twins(tabs: Sequence[Tab], target: Tab) -> list[Tab]:
+    """Tabs indistinguishable from ``target`` by title in its window and strip, left to right."""
+    return sorted((t for t in tabs if t.hwnd == target.hwnd and same(t, target)),
+                  key=lambda t: (t.rect[1], t.rect[0]))
 
 
-def state(tabs: Sequence[Tab], target: Tab) -> Optional[bool]:
-    """True: target selected alone in its strip. False: positively not. None: no state exposed."""
-    mine = match(tabs, target)
+def match(tabs: Sequence[Tab], target: Tab, basis: Optional[Sequence[Tab]] = None) -> list[Tab]:
+    """``target`` in a fresh read: ``[tab]`` when its identity is consistent, ``[]`` when it is gone
+    or cannot be told apart from a recycled one, several when the title became ambiguous.
+
+    ``basis`` is the read ``target`` came from. A title that was unique there may follow the title
+    (keys shift when tabs open or close). A duplicated title is identified by its position among the
+    same-titled tabs AND its key; if their number changed, the position no longer names it.
+    """
+    now = twins(tabs, target)
+    if basis is None:
+        exact = [t for t in now if t.key == target.key]
+        return exact or now
+    then = twins(basis, target)
+    rank = next((i for i, t in enumerate(then) if t.key == target.key), None)
+    if rank is None or not now:
+        return []
+    if len(now) > len(then):
+        return now  # another tab took the same title: ambiguous, never guess
+    if len(now) < len(then):
+        return []  # one of the same-titled tabs vanished: its position no longer names the target
+    if len(then) == 1:
+        return now  # a unique title is its own identity
+    return [now[rank]] if now[rank].key == target.key else []
+
+
+def state(tabs: Sequence[Tab], target: Tab, basis: Optional[Sequence[Tab]] = None) -> Optional[bool]:
+    """True: target selected alone in its strip. False: positively not (or gone, or a sibling is
+    positively selected). None: no state exposed and nothing contradicts it."""
+    mine = match(tabs, target, basis)
     if len(mine) != 1:
         return False if not mine else None
+    others = [t for t in tabs if t.hwnd == target.hwnd and t.strip == target.strip and t is not mine[0]
+              and t.selected]
     if mine[0].selected is None:
-        return None
-    others = [t for t in tabs if t.strip == target.strip and t is not mine[0] and t.selected]
+        return False if others else None
     return bool(mine[0].selected) and not others
 
 
-def title_names(title: str, name: str) -> bool:
-    """A window title naming the tab (browsers and editors title the window after the active tab)."""
+def title_names(title: str, name: str) -> int:
+    """How a window title names a tab: 2 when the title IS the name or starts with it plus a separator
+    (``Inbox - Browser``), 1 for a whole word/phrase inside it, 0 not at all."""
     want, have = norm(name), norm(title)
-    return bool(want) and bool(re.search(r"(?<!\w)" + re.escape(want) + r"(?!\w)", have))
+    if not want:
+        return 0
+    if have == want or re.match(re.escape(want) + _SEP, have):
+        return 2
+    return 1 if re.search(r"(?<!\w)" + re.escape(want) + r"(?!\w)", have) else 0
+
+
+class WindowTitles:
+    """``title_says`` over a live window-title getter (``title_of(hwnd)`` -> str, None when gone)."""
+
+    def __init__(self, title_of: Callable[[int], Optional[str]]):
+        self.window_title = title_of
+
+    def __call__(self, hwnd: int, name: str) -> int:
+        text = self.window_title(hwnd)
+        return 0 if text is None else title_names(text, name)
+
+
+def title_level(title_says: Optional[Callable[[int, str], Any]], tabs: Sequence[Tab], target: Tab) -> int:
+    """The window title's naming level for ``target`` when it singles the target out, else 0.
+
+    ``title_says(hwnd, name)`` returns a ``title_names`` level (a bool counts as a loose 1); when it
+    has a ``window_title(hwnd)`` attribute the live title is read once per check instead.
+    A title that names another tab of the window at least as well does not count (``Google Maps -
+    Browser`` is not ``Google``). Titles carry no position: callers must not read a level as
+    evidence for one of several same-titled tabs unless the title named none of them before input."""
+    if title_says is None:
+        return 0
+    raw = getattr(title_says, "window_title", None)
+    if raw is not None:
+        text = raw(target.hwnd)
+        if text is None:
+            return 0
+        says = lambda name: title_names(text, name)
+    else:
+        says = lambda name: int(title_says(target.hwnd, name) or 0)
+    level = says(target.name)
+    if not level:
+        return 0
+    for t in tabs:
+        if t.hwnd == target.hwnd and norm(t.name) and norm(t.name) != norm(target.name) and says(t.name) >= level:
+            return 0
+    return level
 
 
 # ----- selection --------------------------------------------------------------------------------
@@ -248,13 +321,18 @@ def select_tab(title: str, windows: Sequence[dict[str, Any]], reader: Any, *, gu
                click: Optional[Callable[[int, int], None]] = None,
                title_says: Optional[Callable[[int, str], bool]] = None,
                ordinal: int = 0, scope: str = "auto", timeout: float = 1.0,
-               pinned: Optional[Tab] = None, ready: Optional[Callable[[Tab], None]] = None) -> TabResult:
+               pinned: Optional[Tab] = None, ready: Optional[Callable[[Tab], None]] = None,
+               basis: Optional[Sequence[Tab]] = None) -> TabResult:
     """Select the one tab named ``title`` among ``windows`` (dicts with ``window_id``/``pid``).
 
     ``guard`` re-checks Stop between reads; ``mark`` is the stop gate right before input; ``activate``
     brings a window forward (and verifies it); ``click(x, y)`` is the optional physical fallback
     when the tab exposes no selection pattern. ``pinned`` skips name resolution (the caller already
-    resolved one tab); ``ready(tab)`` re-checks focus right before input. Raises TabError / ValueError; never retries input.
+    resolved one tab from the read ``basis``); ``ready(tab)`` re-checks focus right before input.
+    The target is re-identified after activation and refused when its identity is no longer
+    consistent (vanished, recycled key, changed count of same-titled tabs). A window title is
+    evidence only when it singles the target out and did so only after the input.
+    Raises TabError / ValueError; never retries input.
     """
     windows = [w for w in windows if w.get("window_id") and w.get("pid")][:8]
 
@@ -272,13 +350,14 @@ def select_tab(title: str, windows: Sequence[dict[str, Any]], reader: Any, *, gu
         if scope != "strip" and not candidates(found, title):
             found = read(True)
         target = resolve(found, title, ordinal, scope)
+        basis = found
     row = next(w for w in windows if int(w["window_id"]) == target.hwnd and int(w["pid"]) == target.pid)
     wid = activate(row)
     if wid != target.hwnd:
         raise ValueError("Focus unavailable")
     guard()
     fresh = reader.tabs(target.hwnd, target.pid, documents=target.in_document)
-    now = match(fresh, target)
+    now = match(fresh, target, basis)
     if len(now) != 1 or not now[0].enabled:
         raise TabError("Target changed", "target_changed")
     target = now[0]
@@ -290,7 +369,10 @@ def select_tab(title: str, windows: Sequence[dict[str, Any]], reader: Any, *, gu
             ready(target)
         mark()
 
-    if state(fresh, target) is True:
+    known = state(fresh, target, fresh)
+    before = title_level(title_says, fresh, target) if known is None else 0
+    if known is True or (before == 2 and len(twins(fresh, target)) == 1):
+        # Positive state, or (no state exposed) a title that IS this tab's and no other's.
         guard()  # a Stop or focus change during the read must not report success
         if ready is not None:
             ready(target)
@@ -313,23 +395,33 @@ def select_tab(title: str, windows: Sequence[dict[str, Any]], reader: Any, *, gu
         method = "click"
     else:
         raise TabError("Focus unavailable", "no_select_route")
-    if not verify(reader, target, guard, title_says, timeout):
+    if not verify(reader, target, guard, title_says, timeout, basis=fresh, before=before):
         raise TabError("Focus unavailable", "not_selected")
     return TabResult(target.hwnd, target.pid, target.name, target.in_document, method, True, point)
 
 
 def verify(reader: Any, target: Tab, guard: Callable[[], None],
-           title_says: Optional[Callable[[int, str], bool]], timeout: float) -> bool:
+           title_says: Optional[Callable[[int, str], Any]], timeout: float,
+           basis: Optional[Sequence[Tab]] = None, before: int = 0) -> bool:
+    """Poll for evidence that ``target`` (identified against ``basis``, the pre-input read) is now
+    selected. Per-target state wins; a positively selected sibling contradicts. With no state, the
+    window title must single the target out more strongly than it did before the input (``before``):
+    an unchanged title is no evidence that the input did anything."""
     end = time.monotonic() + timeout
+    # Several same-titled tabs: the title can only show that the input moved selection onto that
+    # title from elsewhere, never which of them; a title already naming them proves nothing.
+    if basis is not None and len(twins(basis, target)) > 1 and before:
+        title_says = None
     while True:
         guard()
         try:
-            seen = state(reader.tabs(target.hwnd, target.pid, documents=target.in_document), target)
+            seen_tabs = reader.tabs(target.hwnd, target.pid, documents=target.in_document)
+            seen = state(seen_tabs, target, basis)
         except (OSError, ValueError, RuntimeError):
-            seen = None
+            seen_tabs, seen = list(basis or ()), None
         if seen is True:
             return True
-        if seen is None and title_says is not None and title_says(target.hwnd, target.name):
+        if seen is None and title_level(title_says, seen_tabs or list(basis or ()), target) > before:
             return True
         if time.monotonic() >= end:
             return False
