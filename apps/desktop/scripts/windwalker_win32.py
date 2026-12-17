@@ -120,6 +120,11 @@ def desktop_windows():
         h = wt.HWND(hwnd)
         if not user.IsWindowVisible(h) or user.IsIconic(h):
             return
+        # Console proxies can have WS_VISIBLE but no pixels. Check physical
+        # bounds, not the host process, title or window class.
+        rect = wt.RECT()
+        if user.GetWindowRect(h, c.byref(rect)) and (rect.right <= rect.left or rect.bottom <= rect.top):
+            return
         cloak = wt.DWORD()
         if dwm.DwmGetWindowAttribute(h, 14, c.byref(cloak), c.sizeof(cloak)) == 0 and cloak.value:
             return
