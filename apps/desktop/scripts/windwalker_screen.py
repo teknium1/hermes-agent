@@ -47,7 +47,11 @@ TEXT_INPUT_ROLE = re.compile(
 FORMULA = re.compile(r"[A-Za-z_][\w.]*\s*\(|\||![$A-Za-z]|^\S*:\S*!")
 
 
-TYPE_DRAIN_S = 5.0  # plus 5 ms per typed character
+def typing_timeout(text):
+    return 10.0 + min(4096, len(text)) / 100
+
+
+TYPE_DRAIN_RESERVE_S = 5.0  # focus verification and worker scheduling
 TYPE_QUIET_S = 0.1  # a ping answered this fast means the target is no longer backlogged
 
 
@@ -1107,6 +1111,7 @@ class DesktopScreen:
             if self.current() != (wid, pid):
                 raise ValueError("Focus changed")
             self.guard(epoch)  # after the slow re-check, immediately before input
+        started = time.monotonic()
         r = self.b.type_text(text, **fg)
         if (
             getattr(r, "ok", False)
@@ -1117,7 +1122,8 @@ class DesktopScreen:
             # backlogged in the app, which then drops the next shortcut (Ctrl+S). Wait for
             # the target to answer a _NET_WM_PING, which it handles only after every input
             # event queued before it. Never resend: the text was already delivered.
-            if not self.input_drained(wid, epoch, TYPE_DRAIN_S + len(text) / 200):
+            remaining = typing_timeout(text) - TYPE_DRAIN_RESERVE_S - (time.monotonic() - started)
+            if not self.input_drained(wid, epoch, remaining):
                 raise ValueError("Typing not confirmed")
             if self.current() != (wid, pid):
                 raise ValueError("Focus changed")

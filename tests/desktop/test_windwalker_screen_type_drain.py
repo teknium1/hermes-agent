@@ -50,7 +50,7 @@ class TypeDrain(unittest.TestCase):
             with mock.patch.object(asyncio, "wait_for", wraps=asyncio.wait_for) as wait:
                 for op in ({"action": "type", "text": "a" * 4096}, {"action": "key", "key": "ctrl+s"}):
                     await worker.Session.step(seat, op, 1)
-                self.assertGreater(wait.call_args_list[0].args[1], 21.4 + ws.TYPE_DRAIN_S + 4096 / 200)
+                self.assertGreater(wait.call_args_list[0].args[1], 21.4 + 25.5)
                 self.assertEqual(wait.call_args_list[1].args[1], 10)
 
         asyncio.run(exercise())
@@ -58,6 +58,18 @@ class TypeDrain(unittest.TestCase):
     def run_type(self, seat, text="hello, мир ✓"):
         with mock.patch.object(ws, "x11_ping", fake_ping(seat)):
             return seat.type_input(text, {"delivery_mode": "foreground"}, WID, PID, 1)
+
+    def test_fast_send_leaves_more_time_for_the_editor_without_extending_the_step(self):
+        for elapsed in (1, 21):
+            seat = Seat([])
+            with mock.patch.object(ws.time, "monotonic", side_effect=[0, elapsed]), mock.patch.object(
+                seat, "input_drained", return_value=True
+            ) as drain:
+                self.run_type(seat, "a" * 4096)
+            budget = drain.call_args.args[2]
+            self.assertGreater(elapsed + budget, 45)
+            self.assertLess(elapsed + budget, 51)
+            self.assertEqual(len(seat.sent), 1)
 
     def test_waits_until_a_prompt_answer_and_sends_text_once(self):
         seat = Seat([2.4, 0.5, 0.01])  # read-ahead answers first, then a quiet target

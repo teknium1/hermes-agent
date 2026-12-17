@@ -15,7 +15,7 @@ from pathlib import Path
 import requests
 import websockets
 from urllib3.exceptions import NewConnectionError
-from .windwalker_screen import DesktopScreen
+from .windwalker_screen import DesktopScreen, typing_timeout
 from .windwalker_audio import DuplexAudio, loud
 from .windwalker_checkpoint import Checkpoint
 from .windwalker_intent import incomplete_instruction
@@ -960,7 +960,7 @@ class Session(DesktopScreen):
             timeout = 10.0
             if sys.platform.startswith("linux") and op.get("action") == "type" and not callable(getattr(self, "frontmost", None)):
                 # A 4K Unicode send alone can take 21s, before waiting for the app to drain.
-                timeout += min(4096, len(op.get("text", ""))) / 100
+                timeout = typing_timeout(op.get("text", ""))
             await a.wait_for(a.shield(fut), timeout)
         except TimeoutError:
             self.epoch += 1
