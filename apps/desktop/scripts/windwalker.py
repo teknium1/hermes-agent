@@ -806,6 +806,13 @@ class Session(DesktopScreen):
         if self.queue.qsize() and not result.get("error"):
             result = {**result, "pending": self.queue.qsize(),
                       "note": "Wait for remaining tool results. Do not speak or repeat queued work."}
+        # In fast Live mode a reply normally invites another model turn. Do
+        # not start one for intermediate receipts or a suppressed duplicate.
+        silent = bool(result.get("pending") or result.get("duplicate")) and (
+            os.getenv("HUD_WINDWALKER_THINKING") != "LOW"
+        )
+        if silent:
+            log("silent_receipt", frame=self.frame)
         trace.model("send", result, call_id=cid, epoch=self.epoch, frame=self.frame)
         await self.send(
             toolResponse={
@@ -814,6 +821,7 @@ class Session(DesktopScreen):
                         "id": cid,
                         "name": call.get("name") or "desktop",
                         "response": result,
+                        **({"scheduling": "SILENT"} if silent else {}),
                     }
                 ]
             }
@@ -1046,6 +1054,7 @@ class Session(DesktopScreen):
             # acknowledge the no-op without claiming delivery.
             return {
                 "delivered": 0,
+                **({"duplicate": True} if reason == "Already done" else {}),
                 "error": ("Repeated input skipped." if reason == "Already done" else f"{reason}. Nothing was done. Do not retry."),
                 "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
             }
