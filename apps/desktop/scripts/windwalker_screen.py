@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageChops
 
+from .windwalker_intent import direct_mode
+
 LABEL_W, LABEL_H, LABEL_TTL = 352, 172, 20.0
 FRAME_MAX_AGE = 3.0
 SENSITIVE = re.compile(
@@ -108,6 +110,8 @@ def terminal_control(e):
 
     A terminal role always counts; a label only on a text-input role, so a "Cloud Console" link
     or a "Terminal" menu in an ordinary page never blocks normal typing."""
+    if direct_mode():
+        return False
     role = str(getattr(e, "role", "") or "")
     if re.search(r"terminal", role, re.IGNORECASE):
         return True
@@ -1181,7 +1185,7 @@ class DesktopScreen:
             self.accept_active(wid)
             if str(wid) != str(self.expected):
                 self.expected_parent, self.expected = int(self.expected), str(wid)
-            if name in ("type", "key"):
+            if name in ("type", "key") and not direct_mode():
                 self.embedded_terminal(wid, pid)
             self.b.capture(mode="vision", pid=pid, window_id=wid)
             self.guard(epoch)

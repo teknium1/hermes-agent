@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps" / "desktop" / "scripts"))
 
-from windwalker_screen import _components
+from apps.desktop.scripts.windwalker_screen import _components
 
 
 def _flood(mask, w, h):

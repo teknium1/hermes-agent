@@ -33,6 +33,7 @@ import sys
 import time
 from typing import Any, Optional
 
+from .windwalker_intent import direct_mode
 from .windwalker_screen import DesktopScreen, terminal_control
 
 # Interaction is refused on these (terminals, shells, the HUD itself, OS security surfaces).
@@ -386,8 +387,7 @@ class NativeScreen(DesktopScreen):
         return bool(
             str(w.get("pid")) == self.owner()
             or not w.get("pid")
-            or not str(w.get("title", "")).strip()
-            or is_protected(w, int(self.owner()))
+            or (not direct_mode() and (not str(w.get("title", "")).strip() or is_protected(w, int(self.owner()))))
             or SENSITIVE.search(_text(w))
         )
 
@@ -397,7 +397,7 @@ class NativeScreen(DesktopScreen):
         return bool(
             SENSITIVE.search(_text(w))
             or (
-                str(w.get("pid")) != self.owner()
+                not direct_mode() and str(w.get("pid")) != self.owner()
                 and (PROTECTED.search(_text(w)) or is_hermes(w))
             )
         )
@@ -546,7 +546,7 @@ class NativeScreen(DesktopScreen):
         from .windwalker_win32 import installed_apps, launch, owns_window, resolve_app, restore_app
 
         app = resolve_app(op["text"], installed_apps())
-        if is_hermes({"app_name": app.name}) or PROTECTED.search(f"{app.name} {app.identity} {app.executable}"):
+        if not direct_mode() and (is_hermes({"app_name": app.name}) or PROTECTED.search(f"{app.name} {app.identity} {app.executable}")):
             raise ValueError("Protected window")
         rows = [row for row in self.visible() if owns_window(app, row)]
         self.guard(epoch)
@@ -772,6 +772,30 @@ class NativeScreen(DesktopScreen):
             return bool(session and session.supports_input_property("click", "scope"))
         except Exception:  # health: allow BLE001 -- capability probe only; absent means use the element route
             return False
+
+    def focus_point(self, op, epoch):
+        """Route a visible Windows click by its actual owner, not the HUD's keyboard focus."""
+        from .windwalker_win32 import point_owner, window_geometry
+
+        point = self.native_point(op)
+        hit = point_owner(*point)
+        wid, pid = hit["window_id"], hit["pid"]
+        if hit["foreground"] in (wid, hit["root_owner"]) and hit["foreground"]:
+            return
+        if not direct_mode() and str((self.focused() or {}).get("pid")) != self.owner():
+            return
+        row = next((r for r in self.visible() if r.get("window_id") == wid and r.get("pid") == pid), None)
+        if not row or self.blocked(row):
+            raise ValueError("No target" if not row else "Protected window")
+        old = window_geometry(wid)
+        if old[0] != pid or point_owner(*point) != hit:
+            raise ValueError("Target changed")
+        self.activate_window(row, epoch)
+        self.guard(epoch)
+        if window_geometry(wid) != old or point_owner(*point)["window_id"] != wid:
+            raise ValueError("Target changed")
+        self.expected = str(wid)
+        self.expected_parent = None
 
     def point_guard(self, wid: int, pid: int, x: int, y: int, geometry=None) -> None:
         """Refuse unless a physical click at (x, y) lands in the focused, expected top-level window.
