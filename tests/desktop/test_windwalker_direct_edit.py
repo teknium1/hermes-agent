@@ -53,6 +53,19 @@ class DirectEdit(unittest.TestCase):
         return replace_selection(WID, PID, text, lambda: user.on_guard and user.on_guard(),
                                  user=user, last_error=last_error)
 
+    def test_mask_enabled_during_length_probe_prevents_insert(self):
+        class MaskOnLimit(FakeUser32):
+            def SendMessageTimeoutW(self, hwnd, msg, *args):
+                result = super().SendMessageTimeoutW(hwnd, msg, *args)
+                if msg == 0xD5:
+                    self.password_char = ord("*")
+                return result
+
+        user = MaskOnLimit()
+        with self.assertRaisesRegex(ValueError, "Protected window"):
+            self.run_replace(user)
+        self.assertEqual(user.sent, [])
+
     def test_inserts_only_into_a_writable_non_password_edit_rechecked_after_guard(self):
         user = FakeUser32()
         self.assertTrue(self.run_replace(user))
