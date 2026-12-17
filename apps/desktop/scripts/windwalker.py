@@ -1575,11 +1575,11 @@ class Session(SpeechSettle, DesktopScreen):
             sc = obj.get("serverContent")
             sc = sc if isinstance(sc, dict) else {}
             if sc.get("inputTranscription") or sc.get("turnComplete") or sc.get("interrupted"):
-                # Before any local filters or state changes. Do not log the payload.
                 log("wire_turn", input_text=bool(sc.get("inputTranscription")),
                     complete=bool(sc.get("turnComplete")), interrupted=bool(sc.get("interrupted")),
-                    paused=self.paused, held=getattr(self, "held", False),
-                    awaiting=self.await_speech, stopped=self.stop.is_set())
+                    paused=self.paused, held=getattr(self, "held", False), awaiting=self.await_speech, stopped=self.stop.is_set(),
+                    waiting=bool(sc.get("waitingForInput")), generating=sc.get("interactionStatus") == "IN_PROGRESS",
+                    gen_complete=bool(sc.get("generationComplete")))
             cancel = obj.get("toolCallCancellation")
             if isinstance(cancel, dict):
                 ids = cancel.get("ids")
