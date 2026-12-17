@@ -49,6 +49,28 @@ class SpeechOrder(Base):
         self.s.check_no_action(self.s.heard_at + W.FIRST_INPUT_WINDOW + 1)
         self.assertEqual(self.events.count(notice), 1)
 
+    async def test_empty_navigation_gets_one_context_only_prompt_without_renewing_authority(self):
+        complete = {"serverContent": {"turnComplete": True}}
+        self.s.new_turn()
+        self.speak("Go to the client budget tab in the Home group. Set the name to April.")
+        stamp = (self.s.epoch, self.s.heard_at, self.s.last_chunk)
+        await self.receive([complete, complete])
+        self.assertEqual(len(self.s.ws.out), 1)
+        prompt = self.s.ws.out[0]["realtimeInput"]["text"]
+        self.assertNotIn("April", prompt)
+        self.assertEqual(stamp, (self.s.epoch, self.s.heard_at, self.s.last_chunk))
+        self.assertFalse(self.s.used)
+        self.assertTrue(self.s.queue.empty())
+        for text in ("Go to the report tab and", "Go to the tab. Cancel that.", "Read the number without changing anything."):
+            self.s.new_turn()
+            self.speak(text)
+            await self.receive([complete])
+            self.assertEqual(self.s.ws.out, [])
+        self.s.new_turn()
+        self.speak("Switch to the budget tab.")
+        await self.receive([speech("Which one?"), complete])
+        self.assertEqual(self.s.ws.out, [])
+
     async def test_speech_then_call_cancels_speculative_audio_only(self):
         await self.receive([
             speech("Done, I saved "),

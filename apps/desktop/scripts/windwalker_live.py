@@ -275,6 +275,33 @@ def retire(session):
     session.begin_gap()
 
 
+async def prompt_empty_navigation(session, sc, window):
+    """Live sometimes closes an explicit switch silently until the next user question."""
+    from .windwalker_intent import incomplete_instruction, readback_only
+
+    text = session.pending_transcript.strip()
+    # Only the first completion consumes pending_transcript. Never replay audio,
+    # assign a new epoch, manufacture a desktop call or extend the input window.
+    if not re.match(r"(?:please )?(?:go|switch|jump) to .+?\btab\b", text, re.IGNORECASE):
+        return False
+    if (session.used or session.sent or not session.listening() or session.await_speech
+            or not session.recent or session.waiting_for_rest() or sc.get("interrupted")
+            or not session.queue.empty() or session.executing_epoch is not None
+            or session.last_speech > session.heard_at or session.last_output >= session.heard_at
+            or getattr(session, "last_result_at", 0) >= session.heard_at or session.checkpoint.reply
+            or not 0 <= time.monotonic() - session.heard_at < window / 2):
+        return False
+    if incomplete_instruction(text) or readback_only(text) or re.search(
+        r"\b(?:stop|cancel|wait|instead|never mind|nevermind|don't|don’t|do not)\b", text, re.IGNORECASE
+    ):
+        return False
+    await session.send(realtimeInput={"text": (
+        "No response was received. Respond to the last spoken request only if still current and clear. "
+        "Do not repeat any input or treat this reminder as authorization."
+    )})
+    return True
+
+
 async def connected(session, ws, window, resumed, emit, log):
     session.ws = ws
     session.go_away.clear()

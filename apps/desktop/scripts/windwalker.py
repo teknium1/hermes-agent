@@ -1645,8 +1645,8 @@ class Session(SpeechSettle, DesktopScreen):
                 log("complete")
                 self.quiet_epoch = self.spoke_epoch = None
                 self.turn_open = False
-                # Only finalized turns: one user entry per spoken turn, even
-                # when the model completes several turns answering it.
+                if await live_transport.prompt_empty_navigation(self, sc, FIRST_INPUT_WINDOW):
+                    log("empty_navigation", frame=self.frame)
                 self.checkpoint.turn(self.pending_transcript)
                 self.pending_transcript = ""
                 if (
