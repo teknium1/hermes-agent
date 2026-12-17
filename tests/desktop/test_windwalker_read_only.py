@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import io
+import time
 
 from PIL import Image
 
@@ -18,6 +19,10 @@ class ReadOnly(Base):
         look = call("look", [{"action": "observe"}])
         task = asyncio.create_task(s.handle_call(look))
         await asyncio.sleep(0)
+        self.assertFalse(task.done())
+        # The idle video loop was already halfway through its one-second wait.
+        # A readback should wake it without marking an input or reusing old pixels.
+        await asyncio.wait_for(s.next_capture(time.monotonic() - 0.5), 0.2)
         self.assertFalse(task.done())
         buf = io.BytesIO()
         Image.new("RGB", (750, 450), "red").save(buf, "JPEG")

@@ -1023,6 +1023,7 @@ class DesktopScreen:
             try:
                 async with a.timeout(2.5):
                     while epoch == self.epoch and self.listening() and not fresh():
+                        self._readback_wake = (epoch, self.frame)
                         signal.clear()
                         await signal.wait()
             except TimeoutError:
@@ -1184,6 +1185,10 @@ class DesktopScreen:
         the target settled, not up to a full period later."""
         while not self.stop.is_set():
             due = started + FRAME_PERIOD
+            # A pending read can cut short idle sleep, never the repaint guard.
+            # Sending a frame or cancelling the turn expires this request.
+            if getattr(self, "_readback_wake", None) == (self.epoch, self.frame):
+                due = started + POST_INPUT_GAP
             acted = getattr(self, "acted_at", 0.0)
             if acted >= started:
                 due = min(due, max(acted + POST_INPUT_SETTLE, started + POST_INPUT_GAP))
