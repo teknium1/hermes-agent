@@ -304,6 +304,19 @@ class Receive(Base):
         self.assertIn("Wait", first["note"])
         self.assertNotIn("pending", last)
 
+    async def test_speculative_speech_does_not_play_over_queued_input(self):
+        W.SPEAK = self.s.live = True
+        self.speak("Which page opened?")
+        packet = {"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": "AAAA"}}]}}}
+        self.s.ws = FakeWS([{"toolCall": {"functionCalls": [call("a", [LABEL])]}}, packet])
+        await self.s.receive()
+        self.assertNotIn(("audio-play", "AAAA"), self.events)
+        self.s.show_label = lambda op: None
+        await self.s.handle_call(self.s.queue.get_nowait())
+        self.s.ws = FakeWS([packet, {"serverContent": {"turnComplete": True}}, packet])
+        await self.s.receive()
+        self.assertEqual(self.events.count(("audio-play", "AAAA")), 1)
+
     async def test_cancel_during_batch(self):
         self.speak()
         gate = a.Event()
@@ -476,6 +489,8 @@ class Followups(Base):
         look = [{"action": "observe"}]
         second = await self.s.execute(call("b", look))
         self.assertEqual((second["delivered"], second["screen"]), (0, "window_changed"))
+        self.assertNotIn("If unclear, observe", second["note"])
+        self.assertEqual(second["observations_left"], 1)
         third = await self.s.execute(call("c", look))
         self.assertEqual(third["screen"], "unavailable")
         self.assertNotIn("Done", third["note"])
