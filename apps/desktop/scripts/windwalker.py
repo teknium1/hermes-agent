@@ -768,6 +768,7 @@ class Session(DesktopScreen):
         if cid in self.cancelled or cid in self.answered:
             return
         self.answered.add(cid)
+        trace.model("send", result, call_id=cid, epoch=self.epoch, frame=self.frame)
         await self.send(
             toolResponse={
                 "functionResponses": [
@@ -979,7 +980,8 @@ class Session(DesktopScreen):
             chain["fps"].append(fp)
             self.guard(epoch)
             observed = self.active
-            await self.authorize(steps, epoch)
+            with trace.span("policy", call_id=call.get("id"), epoch=epoch):
+                await self.authorize(steps, epoch)
             self.guard(epoch)
             async with self.lock:
                 self.guard(epoch)
@@ -1002,7 +1004,10 @@ class Session(DesktopScreen):
                         if op["action"] in ("click", "double_click"):
                             await self.refresh_target(op, epoch)
                         try:
-                            await self.step(op, epoch)
+                            with trace.span("input", call_id=call.get("id"), index=n, action=op["action"],
+                                            shortcut=op.get("key"), x=op.get("x"), y=op.get("y"),
+                                            expected=self.expected, frame=self.frame):
+                                await self.step(op, epoch)
                         except (a.CancelledError, ValueError):
                             if self.inflight is not None:
                                 self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
@@ -1076,6 +1081,7 @@ class Session(DesktopScreen):
 
     def record_reply(self, transcript):
         if isinstance(transcript, dict) and transcript.get("text"):
+            trace.transcript("assistant", transcript["text"], epoch=self.epoch)
             log("reply")
             if not self.await_speech and self.holdable():
                 self.checkpoint.heard_reply(transcript["text"])
@@ -1121,7 +1127,10 @@ class Session(DesktopScreen):
                 and it["text"]
             ):
                 self.heard(it["text"])
+                trace.transcript("user", it["text"], epoch=self.epoch)
             tc = obj.get("toolCall")
+            if isinstance(tc, dict):
+                trace.model("recv", tc.get("functionCalls"), epoch=self.epoch, frame=self.frame)
             calls = tc.get("functionCalls") if isinstance(tc, dict) else None
             for call in calls if isinstance(calls, list) else []:
                 if not isinstance(call, dict) or not isinstance(call.get("id"), str):
@@ -1521,5 +1530,6 @@ def run(start_driver):
         try:
             session.b.stop()
         finally:
+            trace.close()
             if logfile:
                 logfile.close()

@@ -65,7 +65,7 @@ SECRET_KEY = re.compile(
     r"(auth|token|secret|passw|cookie|api[_-]?key|^key$|credential|session[_-]?key|bearer)",
     re.IGNORECASE,
 )
-TEXT_KEY = re.compile(r"^(text|transcript|typed|value|prompt|instruction|query|reply)$", re.IGNORECASE)
+TEXT_KEY = re.compile(r"^(text|transcript|typed|value|prompt|instruction|query|reply|target|title|shortcut)$", re.IGNORECASE)
 BLOB_KEY = re.compile(r"^(data|audio|pcm|image|png|jpeg|jpg|bytes|inline_data|b64|base64)$", re.IGNORECASE)
 BEARER = re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}")
 LONG_B64 = re.compile(r"[A-Za-z0-9+/=_-]{200,}")

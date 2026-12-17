@@ -596,6 +596,11 @@ class DesktopScreen:
             self.frame += 1
             self._sent_capture_at = started
             self._frame_sent.set()
+            tracer = getattr(rt, "trace", None)
+            if tracer and tracer.enabled():
+                tracer.frame(tracer.decode_b64_frame(data), ext="jpg", number=self.frame,
+                             active=self.active, size=image.size, native=getattr(self, "native_size", None),
+                             epoch=epoch, capture_ms=round((at - started) * 1000))
             rt.log("frame", n=self.frame, capture_ms=round((at - started) * 1000))
             if not self.live:
                 if self.paused or epoch != self.epoch or self.stop.is_set():
