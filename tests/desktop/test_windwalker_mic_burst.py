@@ -26,8 +26,9 @@ class MicBurst(unittest.TestCase):
             # One stdin burst after a ~600 ms stall: 20 frames of one utterance.
             for i in range(20):
                 duplex.feed(pcm(i), listening=True, holdable=True)
-            await a.sleep(0.4)  # the loop is still busy before the pump runs
-            got = [tag(await duplex.next_frame()) for _ in range(20)]
+            with mock.patch.object(audio, "time") as clock:
+                clock.monotonic.return_value = time.monotonic() + 0.4
+                got = [tag(await duplex.next_frame()) for _ in range(20)]
             return got, duplex.dropped
 
         got, dropped = a.run(run())
