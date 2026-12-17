@@ -39,6 +39,9 @@ class FakeUser32:
         if msg == 0xD2:  # EM_GETPASSWORDCHAR
             ref._obj.value = self.password_char
             return 1
+        if msg == 0xD5:  # EM_GETLIMITTEXT
+            ref._obj.value = getattr(self, "limit", 32767)
+            return 1
         if not self.replace_ok:
             return 0
         self.sent.append(lp.value)
@@ -71,6 +74,23 @@ class DirectEdit(unittest.TestCase):
             self.assertRaises(ValueError, self.run_replace, user, unsafe)
             self.assertEqual(user.sent, [])
 
+    def test_reject_oversized_insert_and_stop_during_final_probe(self):
+        user = FakeUser32()
+        user.limit = 4
+        with self.assertRaises(ValueError):
+            self.run_replace(user)
+        user.limit = 100
+        checks = iter([True, False])
+
+        def stop():
+            if not next(checks):
+                raise ValueError("Stopped")
+
+        user.on_guard = stop
+        with self.assertRaisesRegex(ValueError, "Stopped"):
+            self.run_replace(user)
+        self.assertFalse(user.sent)
+
     def test_timeout_is_reported_as_possibly_landed_not_as_a_clean_failure(self):
         self.assertRaisesRegex(ValueError, "^Timed out$", self.run_replace,
                                FakeUser32(replace_ok=False), "hi", lambda: 1460)
@@ -89,7 +109,7 @@ class NativeChord(unittest.TestCase):
             sk.deliver_win(vks, lambda ev: calls.append(ev) or 2)  # only ctrl+shift down landed
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(flag & 0x0002 for _, flag in calls[1]))  # releases only
-        self.assertEqual([vk for vk, _ in calls[1]], list(reversed(vks)))
+        self.assertEqual([vk for vk, _ in calls[1]], list(reversed(vks[:2])))
         self.assertEqual(sk.win_events([0x25]), [(0x25, 0x0001), (0x25, 0x0003)])  # extended arrow
 
 

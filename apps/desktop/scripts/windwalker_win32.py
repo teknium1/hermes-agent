@@ -65,6 +65,14 @@ def replace_selection(wid, pid, text, guard, user=None, last_error=None):
     if not user.GetGUIThreadInfo(0, c.byref(info)) or info.active != wid or info.focus != target.value:
         raise ValueError("Focus changed")
     _writable(user, target, name.value, wid, pid)  # style may have flipped during guard()
+    limit = c.c_size_t()
+    if not user.SendMessageTimeoutW(target, 0xD5, 0, 0, 2, 500, c.byref(limit)):  # EM_GETLIMITTEXT
+        raise ValueError("Input unavailable")
+    if limit.value and len(text.encode("utf-16-le")) > 2 * limit.value:
+        raise ValueError("Invalid text")
+    if not user.GetGUIThreadInfo(0, c.byref(info)) or info.active != wid or info.focus != target.value:
+        raise ValueError("Focus changed")
+    guard()  # password and length probes may have blocked while stop was pressed
     # EM_REPLACESEL with undo enabled. Avoid VK_PACKET coalescing in busy editors.
     result = c.c_size_t()
     if not user.SendMessageTimeoutW(target, 0xC2, 1, c.c_wchar_p(text), 2, 1500, c.byref(result)):

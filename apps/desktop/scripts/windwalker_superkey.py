@@ -116,8 +116,11 @@ def deliver_win(vks, inject):
     """One SendInput batch. A short count may leave Ctrl/Shift/Win held for the user's
     next real keystrokes, so release (never re-press) every key before failing."""
     events = win_events(vks)
-    if inject(events) != len(events):  # UIPI or a secure desktop blocked injection
-        inject(win_events(vks, release_only=True))
+    sent = inject(events)
+    if sent != len(events):  # never release keys we didn't press, especially on a zero count
+        held = min(sent, len(events) - sent)
+        if held > 0:
+            inject(win_events(vks[:held], release_only=True))
         raise ValueError("Input unavailable")
 
 
