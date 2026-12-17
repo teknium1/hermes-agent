@@ -5,9 +5,11 @@ import json
 import os
 import re
 import secrets
+import time
 from typing import TYPE_CHECKING
 
 from .windwalker_feedback import PRE_DISPATCH_REASONS
+from .windwalker_tabs import tab_request
 
 
 # Speech that deliberately asks for the previous request's edit again without
@@ -480,14 +482,6 @@ CORRECTABLE_REASONS = PRE_DISPATCH_REASONS | frozenset({
     "Invalid step", "Key not allowed", "Select all exceeds edit scope",
     "Protected window", "Replayed batch",
 })
-# Input that repeats a consequence when sent twice (text, submit, paste, cut,
-# undo/redo, deletion). Pointer and navigation repeats under new speech are
-# corrections: the user saw the result and asked again.
-RESEND_KEYS = frozenset({
-    "return", "ctrl+return", "shift+return", "alt+return", "ctrl+v", "ctrl+shift+v",
-    "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+shift+z", "backspace", "delete",
-    "ctrl+backspace", "ctrl+delete", "space",
-})
 
 
 # "Search that elsewhere" / "put it in the search box": an entry verb aimed at
@@ -502,9 +496,81 @@ _REUSE = re.compile(
 _REUSE_NEGATED = re.compile(r"\b(?:don['’]?t|do not|never|stop|without|not)\W+(?:\w+\W+)?$", re.IGNORECASE)
 
 
-def resend_sensitive(steps):
-    return any(op.get("action") == "type" or (op.get("action") == "key" and op.get("key") in RESEND_KEYS)
-               for op in steps)
+def resend_sensitive(op):
+    """True when sending *op* again repeats its consequence.
+
+    Everything except navigation: text, every key (submit, close chords,
+    printable characters, arrows), pointer clicks on controls (toggles, Close
+    buttons, menu items), double/right clicks and app launches. Switching to a
+    named tab, focusing a window and scrolling only move the view, so a later
+    turn may re-aim them without saying "again".
+    """
+    action = op.get("action")
+    if action in ("scroll", "focus", "label", "clear", "observe"):
+        return False
+    if action == "click" and tab_request(str(op.get("target") or "")):
+        return False  # select a named tab (close/new/move are not switches)
+    return True
+
+
+# Deliberate repetition of the previous input. A question about it ("did it
+# close again?") or a negation ("don't do that again") is not a request.
+_AGAIN = re.compile(r"\b(?:again|once more|one more time|another time|twice|repeat(?:ed)?|retry|redo)\b", re.IGNORECASE)
+_ASKED = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|so|and|but|wait|hm+|um+|uh+|well)\W+)*"
+    r"(?:did|does|do you|is|was|were|why|what|how|has|have|are|where|when|who|which)\b",
+    re.IGNORECASE,
+)
+_POLITE = re.compile(r"^\W*(?:(?:ok(?:ay)?|so|and|please|now)\W+)*(?:can|could|would|will) you\b", re.IGNORECASE)
+_DENIED = re.compile(r"\b(?:don['’]?t|do not|never|stop|not|no more|without)\b", re.IGNORECASE)
+
+
+def repeat_requested(spoken):
+    text = " ".join(str(spoken).split())
+    if _REPEAT.search(text):
+        return True
+    again = _AGAIN.search(text)
+    if not again or _DENIED.search(text[: again.start()]):
+        return False
+    if _ASKED.match(text) or (text.rstrip().endswith("?") and not _POLITE.match(text)):
+        return False
+    return True
+
+
+def refused_identity(steps):
+    """Identity of a batch refused before dispatch. Unlike sent input, the
+    named tab counts: the same point under a corrected tab name is new."""
+    out = []
+    for op in steps:
+        ident = action_identity(op)
+        tab = op.get("action") in ("click", "double_click") and tab_request(str(op.get("target") or ""))
+        out.append({**ident, "tab": list(tab)} if tab else ident)
+    return json.dumps(out, sort_keys=True)
+
+
+class SentInput:
+    """Input that may have reached the desktop, kept for REPLAY_WINDOW seconds.
+
+    A later turn may not resend a consequential step from this log unless the
+    latest speech asks for a repeat; same-turn repeats are judged by the
+    follow-up chain instead.
+    """
+
+    REPLAY_WINDOW = 10.0
+
+    def __init__(self):
+        self.items = []
+
+    def add(self, op, epoch):
+        self.items = self.items[-63:] + [(json.dumps(action_identity(op), sort_keys=True), time.monotonic(), epoch)]
+
+    def replays(self, steps, epoch, spoken):
+        now = time.monotonic()
+        self.items = [e for e in self.items if now - e[1] < self.REPLAY_WINDOW]
+        earlier = {fp for fp, _, at_epoch in self.items if at_epoch != epoch}
+        return any(
+            resend_sensitive(op) and json.dumps(action_identity(op), sort_keys=True) in earlier for op in steps
+        ) and not repeat_requested(spoken)
 
 
 # What may follow the reference when it names the text itself: a text noun

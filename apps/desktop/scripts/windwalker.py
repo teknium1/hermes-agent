@@ -26,7 +26,7 @@ from .windwalker_speech import SPEECH_CONTINUED, SPEECH_HOLD_CAP, SPEECH_QUIET, 
 from .windwalker_intent import (
     _DICTATION, _STOP_WORDS, _VOICE_STOP, readback_only,
     HISTORY_LIMIT, _REPEAT, _literal, _mentioned, _words, action_identity, direct_mode, incomplete_instruction,
-    refers_to_last, resend_sensitive, CORRECTABLE_REASONS,
+    refers_to_last, refused_identity, SentInput, CORRECTABLE_REASONS,
 )
 from . import windwalker_trace as trace
 
@@ -489,6 +489,7 @@ REST_ASK = 3.0
 FOLLOWUP_BATCHES = 4
 TURN_STEPS = 24
 FOLLOWUP_WINDOW = 20.0
+UNSENT_REFUSALS = frozenset({"Planned before refusal", "Unchanged batch"})
 FOLLOWUP_HINTS = {
     "No post-input frame": "Wait for the screen to update. Do not send more input yet.",
     "Replay blocked": "No open request to continue. End this turn and wait for new speech.",
@@ -496,6 +497,9 @@ FOLLOWUP_HINTS = {
     "Follow-up limit": "Too many follow-up batches for one request. End your turn and tell the user what is left.",
     "Follow-up expired": "Too long since the last step. End your turn and wait for new speech.",
     "Earlier request": "That text belongs to an earlier request; its delivery is unconfirmed. Do only what the latest speech asks; if it needs text, ask the user in one short sentence what to type, then end your turn.",
+    "Planned before refusal": "This call was planned before the previous refusal. Answer that refusal from the latest screen instead.",
+    "Unchanged batch": "That batch was refused before any input was sent. Re-aim it from the latest screen, or ask.",
+    "Replayed batch": "That input was just sent and the user did not ask to repeat it; send only steps not yet sent.",
 }
 
 
@@ -538,7 +542,7 @@ class Session(SpeechSettle, DesktopScreen):
         self.inflight = None
         self.beat = time.monotonic()
         self.stdin_buf = b""
-        self.last_batch = (None, 0.0)
+        self.sent_input = SentInput()
         self.go_away = a.Event()
         self.retire_at = float("inf")
         self.last_output = self.handle_at = 0.0
@@ -1036,6 +1040,11 @@ class Session(SpeechSettle, DesktopScreen):
         if chain.get("waiting_frame", -1) >= self.frame:
             self.batch_refusal = "No post-input frame"
             return []
+        if chain.get("correctable") and call.get("_seq", chain.get("refused_seq", 0) + 1) <= chain.get("refused_seq", 0):
+            # Queued before the refusal was answered: not a correction of it.
+            log("queued_before_refusal")
+            self.batch_refusal = "Planned before refusal"
+            return []
         # Descriptive metadata must not defeat replay protection. A model that
         # resends the tail of the delivered batch gets only the new steps.
         sent = [action_identity(op) for op in self.sent]
@@ -1044,6 +1053,11 @@ class Session(SpeechSettle, DesktopScreen):
                 steps = steps[k:]
                 break
         fp = json.dumps([action_identity(op) for op in steps], sort_keys=True)
+        if steps and refused_identity(steps) in chain.get("refused", ()):
+            # Refused before dispatch; nothing of it was sent.
+            log("unchanged_refused")
+            self.batch_refusal = "Unchanged batch"
+            return []
         if (
             not steps
             or fp in chain["fps"]
@@ -1190,7 +1204,9 @@ class Session(SpeechSettle, DesktopScreen):
             # A repeat was refused, but the earlier input's outcome is still open.
             "outcome": "unknown" if repeat else "not_attempted",
             **({"duplicate": True} if repeat else {}),
-            "error": ("Repeated input skipped." if reason == "Already done" else f"{reason}. Nothing was done. Do not retry."),
+            "error": ("Repeated input skipped." if reason == "Already done"
+                      else f"{reason}. Nothing was sent." if reason in UNSENT_REFUSALS
+                      else f"{reason}. Nothing was done. Do not retry."),
             "hint": FOLLOWUP_HINTS.get(reason, "End this turn and wait for new speech."),
         }
 
@@ -1283,12 +1299,7 @@ class Session(SpeechSettle, DesktopScreen):
                 [action_identity(op) for op in steps],
                 sort_keys=True,
             )
-            if (
-                not annotations
-                and resend_sensitive(steps)
-                and fp == self.last_batch[0]
-                and time.monotonic() - self.last_batch[1] < 10
-            ):
+            if not annotations and self.sent_input.replays(steps, epoch, self.turn_text):
                 raise ValueError("Replayed batch")
             chain["fps"].append(fp)
             self.guard(epoch)
@@ -1331,7 +1342,7 @@ class Session(SpeechSettle, DesktopScreen):
                     self.checkpoint.actions([requested], 1)
                     if not annotations:
                         self.acted_at = time.monotonic()
-                        self.last_batch = (fp, self.acted_at)
+                        self.sent_input.add(requested, epoch)
                     self.guard(epoch)
                     self.sent.append(action_identity(requested))
                     emit("action", self.action_status(op, n in tab_steps))
@@ -1386,6 +1397,7 @@ class Session(SpeechSettle, DesktopScreen):
                 if op.get("action") == "type" and isinstance(op.get("text"), str):
                     # Not provably unsent: it may have reached the desktop.
                     self.attempted.append(op["text"])
+                self.sent_input.add(op, epoch)  # may have reached the desktop
                 if self.inflight is not None:
                     self.uncertain_input = True
                     self.checkpoint.done.append("Delivery uncertain · check desktop before repeating")
@@ -1402,17 +1414,26 @@ class Session(SpeechSettle, DesktopScreen):
         unsent = chain is not None and chain.pop("unsent", False)
         if chain is not None and not n and not getattr(self, "input_started", True) and reason in CORRECTABLE_REASONS:
             unsent = True  # refused before any step reached the input thread
+        if unsent:
+            # Nothing of this batch was sent: never call a resend "already sent".
+            sent_fp = json.dumps([action_identity(op) for op in steps], sort_keys=True)
+            if sent_fp in chain["fps"]:
+                chain["fps"].remove(sent_fp)
+            chain.setdefault("refused", []).append(refused_identity(steps))
         if unsent and not chain.get("corrected"):
-            # Proven pre-dispatch: allow exactly one corrected batch.
+            # Proven pre-dispatch: allow exactly one corrected batch, planned
+            # after this refusal (calls already queued did not see it).
             log("correctable", reason=reason)
-            chain.update(correctable=True, corrected=True, at=time.monotonic())
+            chain.update(correctable=True, corrected=True, at=time.monotonic(),
+                         refused_seq=getattr(self, "call_seq", 0))
             return {
                 "delivered": 0,
                 "attempted": 0,
                 "verified": False,
                 "outcome": "not_attempted",
                 "error": f"{reason}. Nothing was sent.",
-                "hint": (REFUSAL_HINTS.get(reason, "") if reason in PRE_DISPATCH_REASONS else "Re-aim from the latest screen.")
+                "hint": (REFUSAL_HINTS.get(reason, "") if reason in PRE_DISPATCH_REASONS
+                         else FOLLOWUP_HINTS.get(reason, "Re-aim from the latest screen."))
                         + " You may send one corrected batch; do not resend this one unchanged.",
             }
         # A refused batch ends the chain: no follow-up may build on it.
@@ -1467,8 +1488,9 @@ class Session(SpeechSettle, DesktopScreen):
                 await self.respond(call, {"error": "Paused. Do not retry."})
             else:
                 queued.add(call["id"])
+                self.call_seq = getattr(self, "call_seq", 0) + 1
                 self.queue.put_nowait({**call, "_epoch": self.epoch, "_voiced": self.duplex.voiced,
-                                       "_chunk": self.last_chunk})
+                                       "_chunk": self.last_chunk, "_seq": self.call_seq})
                 self.cancel_speculative_speech()
 
     def spoken_stop(self):
