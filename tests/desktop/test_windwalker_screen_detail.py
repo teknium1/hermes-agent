@@ -75,6 +75,33 @@ class NativeDetail(unittest.TestCase):
         tiles = [Image.open(io.BytesIO(base64.b64decode(p["inlineData"]["data"]))) for p in parts]
         return tiles, meta
 
+    def test_tab_receipt_drops_previous_image_during_next_send(self):
+        async def run():
+            s = big_fake((1600, 1000))
+            s.lock, s.frame, s.live = asyncio.Lock(), 0, True
+            sending = asyncio.Event()
+
+            async def send(**msg):
+                if s.frame == 1:
+                    sending.set()
+                    await asyncio.Event().wait()
+
+            async def repaint(started):
+                s.screen.paste("red", (0, 0, 1600, 1000))
+
+            s.send, s.next_capture = send, repaint
+            video = asyncio.create_task(s.video())
+            try:
+                await asyncio.wait_for(sending.wait(), 3)
+                receipt = {"frame": 1, "fresh_frame": True, "outcome": "tab_selected",
+                           "verified": True, "steps": ["click"], "delivered": 1}
+                self.assertTrue(s.read_detail(receipt) is None, "previous JPEG attached during send")
+            finally:
+                video.cancel()
+                await asyncio.gather(video, return_exceptions=True)
+
+        asyncio.run(run())
+
     def test_native_capture_keeps_detail_only_for_shareable_frame(self):
         from apps.desktop.scripts.windwalker_native import NativeScreen
 

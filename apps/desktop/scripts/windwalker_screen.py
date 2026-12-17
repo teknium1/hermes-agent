@@ -1090,6 +1090,7 @@ class DesktopScreen:
             native = native if isinstance(native, Image.Image) else None
             self.shots = (getattr(self, "shots", []) + [(at, image, labels)])[-3:]
             self.recent = [s[1] for s in self.shots]
+            self._shared_jpeg = None  # During socket drain the model may already have the newer frame.
             await self.send(
                 realtimeInput={"video": {"mimeType": "image/jpeg", "data": data}}
             )
