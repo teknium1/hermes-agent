@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from PIL import Image, ImageChops
 
 from .windwalker_intent import direct_mode
+from .windwalker_tabs import SelectedTabWindow
 
 LABEL_W, LABEL_H, LABEL_TTL = 352, 172, 20.0
 FRAME_MAX_AGE = 3.0
@@ -1294,10 +1295,14 @@ class DesktopScreen:
         exact = [w for w in rows if w[9].strip().casefold() == want]
         matches = exact if len(exact) == 1 else rows
         if not matches:
-            raise ValueError("No window")
+            # Inactive tabs have no window title of their own: resolve the name against the
+            # accessible tab strips of visible windows, select exactly one, verify it.
+            return self.focus_tab(op["text"], candidates, epoch)
         if len(matches) != 1:
             raise ValueError("Ambiguous window")
-        wid, pid = int(matches[0][0], 16), int(matches[0][2])
+        return self.raise_window(int(matches[0][0], 16), int(matches[0][2]), epoch)
+
+    def raise_window(self, wid, pid, epoch):
         self.guard(epoch)
         self.mark(epoch)
         front = getattr(self.b, "bring_to_front", None)
@@ -1309,6 +1314,170 @@ class DesktopScreen:
         if self.current()[0] != wid:
             raise ValueError("Focus unavailable")
         return wid
+
+    # ----- named tabs (X11) ----------------------------------------------------
+    # A spoken tab is a name, not a point. Tab boxes in a strip overlap and strips reorder, so
+    # a click that names a tab is re-aimed from a fresh accessibility read at a point inside that
+    # tab and clear of its neighbours, and the window title (which follows the active tab) must
+    # name it afterwards. Input is sent once; a wrong or unconfirmed outcome is reported, never
+    # retried and never returned as screen text.
+    def tab_request_for(self, op):
+        """``(title, ordinal, spoken)``: the step's own target first, else the user's words."""
+        from .windwalker_tabs import tab_request
+
+        request = tab_request(str(op.get("target", "") or ""))
+        if request:
+            return (*request, False)
+        request = tab_request(str(getattr(self, "_heard", "") or ""))
+        return (*request, True) if request else None
+
+    def strip_tabs(self, pid, wid, retry=True):
+        from .windwalker_tabs import som_tabs
+
+        for attempt in range(2 if retry else 1):
+            try:
+                capture = self.recent_ax(pid, wid) if attempt == 0 else None
+                capture = capture or self.ax_capture(pid, wid)
+                found = som_tabs(getattr(capture, "elements", None) or (), wid, pid)
+            except (RuntimeError, OSError, ValueError, TimeoutError):
+                return []
+            if found:
+                return found
+            if attempt == 0 and retry:
+                time.sleep(0.25)  # a tab tree can be briefly empty right after a switch
+        return []
+
+    def window_title(self, wid):
+        """The window's own _NET_WM_NAME; wmctrl's title column can carry the host name in front."""
+        names = re.findall(r'"((?:[^"\\]|\\.)*)"', self.props(wid).get("_NET_WM_NAME", ""))
+        if names:
+            return names[0]
+        return next((w[9] for w in self.windows() if int(w[0], 16) == wid), "")
+
+    def recent_ax(self, pid, wid, max_age=1.0):
+        """This step's own pre-input accessibility read (risk check), if under ``max_age`` s old.
+        A strip that moves after it is still caught: the outcome is verified by title."""
+        last = self.__dict__.get("_ax_last")
+        if last and last[1] == (int(pid), int(wid)) and time.monotonic() - last[0] < max_age:
+            return last[2]
+        return None
+
+    def title_evidence(self, pid, wid, strip):
+        """``(window, title)`` whose title names exactly one tab of ``strip``: the clicked window,
+        else the one same-process window that does (popups such as tab previews sit over a strip
+        untitled). ``(None, "")`` when no title follows the tabs."""
+        from . import windwalker_tabs as tabs
+
+        rows = [(int(w[0], 16), self.window_title(int(w[0], 16))) for w in self.windows() if w[2] == str(pid)]
+        named = [r for r in rows if len(tabs.title_tabs(r[1], strip)) == 1]
+        own = [r for r in named if r[0] == wid]
+        pick = own or (named if len(named) == 1 else [])
+        return pick[0] if pick else (None, "")
+
+    def plan_tab_click(self, op, x, y, w):
+        """``(x, y, tab, strip)``; ``tab`` is None unless this click switches to a named tab."""
+        from . import windwalker_tabs as tabs
+
+        request = self.tab_request_for(op) if op["action"] == "click" and w is not None else None
+        if request is None:
+            return x, y, None, ()
+        title, ordinal, spoken = request
+        wid, pid = int(w[0], 16), int(w[2])
+        if spoken and not self.near_tab_strip(pid, wid, x, y):
+            return x, y, None, ()
+        found = self.strip_tabs(pid, wid)
+        if not found:
+            return x, y, None, ()  # no accessible tab strip: the plain point click
+        if spoken and not any(t.rect[0] - 12 <= x < t.rect[2] + 12 and t.rect[1] - 12 <= y < t.rect[3] + 12
+                              for t in found):
+            return x, y, None, ()  # the user's words only re-aim a click already on the strip
+        try:
+            tab = tabs.resolve(found, title, ordinal, scope="strip")
+        except tabs.TabError as exc:
+            self.rt().log("tab_resolve", code=exc.code, matches=exc.matches, tabs=len(found))
+            if spoken:
+                return x, y, None, ()
+            raise ValueError("Ambiguous tab" if exc.code == "ambiguous_tab" else "Tab not found") from exc
+        point = tabs.clear_point(tab, found)
+        row = self.target(*point) if point is not None else None
+        if point is None or not row or int(row[0], 16) != wid:
+            raise ValueError("Ambiguous target")
+        self.rt().log("tab_aim", moved=point != (x, y))
+        return point[0], point[1], tab, found
+
+    def near_tab_strip(self, pid, wid, x, y):
+        """Cheap pre-filter before an accessibility read: tab strips sit in a window's top band."""
+        row = next((w for w in self.windows() if int(w[0], 16) == wid), None)
+        if row is None:
+            return False
+        top, height = int(row[4]), int(row[6])
+        return top <= y < top + max(120, height // 6)
+
+    def verify_tab(self, tab, strip, before, wid, epoch, timeout=0.8):
+        """After one click: the window title must name ``tab``. Raises "Wrong tab" when it names
+        another tab of the strip, "Tab not confirmed" when it never names the target."""
+        from . import windwalker_tabs as tabs
+
+        was = tabs.title_tabs(before, strip)
+        if wid is None or len(was) != 1:
+            self.rt().log("tab_verify", result="no_title_evidence")
+            return False  # this window's title does not follow its tabs: outcome stays unverified
+        end = time.monotonic() + timeout
+        while True:
+            named = tabs.title_tabs(self.window_title(wid), strip)
+            if named == [tab]:
+                self.rt().log("tab_verify", result="selected")
+                return True
+            if len(named) == 1 and named[0] not in (tab, was[0]):
+                self.rt().log("tab_verify", result="wrong_tab")
+                raise ValueError("Wrong tab")
+            if time.monotonic() >= end:
+                self.rt().log("tab_verify", result="unconfirmed", named=len(named))
+                raise ValueError("Tab not confirmed")
+            self.guard(epoch)
+            time.sleep(0.03)
+
+    def focus_tab(self, text, candidates, epoch):
+        from . import windwalker_tabs as tabs
+
+        request = tabs.tab_request(text) or (text.strip(), 0)
+        found = []
+        for w in candidates[:8]:
+            self.guard(epoch)
+            found += self.strip_tabs(int(w[2]), int(w[0], 16), retry=False)
+        hits = tabs.candidates(found, request[0])
+        if not hits:
+            raise ValueError("No window")
+        if len({t.hwnd for t in hits}) != 1:
+            raise ValueError("Ambiguous window")
+        try:
+            tab = tabs.resolve([t for t in found if t.hwnd == hits[0].hwnd], *request, scope="strip")
+        except tabs.TabError as exc:
+            raise ValueError("Ambiguous window" if exc.code == "ambiguous_tab" else "No window") from exc
+        wid, pid = tab.hwnd, tab.pid
+        mine = [t for t in found if t.hwnd == wid]
+        evidence, before = self.title_evidence(pid, wid, mine)
+        if evidence is not None and tabs.title_tabs(before, mine) == [tab]:
+            return SelectedTabWindow(self.raise_window(wid, pid, epoch))  # already active
+        try:
+            was_front = self.current()[0] == wid
+        except ValueError:
+            was_front = False  # the HUD or another protected surface is in front
+        self.raise_window(wid, pid, epoch)
+        # Re-read after raising a background window: raising can move or redraw its strip.
+        strip = mine if was_front else self.strip_tabs(pid, wid)
+        now = tabs.match(strip, tab)
+        if len(now) != 1:
+            raise ValueError("Target changed")
+        point = tabs.clear_point(now[0], strip)
+        row = self.target(*point) if point is not None else None
+        if point is None or not row or int(row[0], 16) != wid:
+            raise ValueError("Ambiguous target")
+        self.guard(epoch)
+        self.mark(epoch)
+        self.rt().xd("mousemove", point[0], point[1], "click", "1")
+        ok = self.verify_tab(now[0], strip, before, evidence, epoch)
+        return SelectedTabWindow(wid) if ok else wid
 
     def click(self, op, epoch, name):
         self.fresh()
@@ -1324,7 +1493,9 @@ class DesktopScreen:
         w = self.target(x, y)
         if w is not None and self.blocked(w):
             raise ValueError("Protected control")
+        x, y, tab, strip = self.plan_tab_click(op, x, y, w)
         target_id = int(w[0], 16) if w else None
+        evidence, before = self.title_evidence(w[2], target_id, strip) if tab is not None and w else (None, "")
         parent = self.transient_for(target_id) if target_id else None
         if self.display_layout() != self.layout:
             raise ValueError("Display changed")
@@ -1349,6 +1520,8 @@ class DesktopScreen:
             if w is None or (str(pid) == w[2] and (
                 wid in (target_id, parent) or self.transient_for(wid) == target_id
             )):
+                if tab is not None and self.verify_tab(tab, strip, before, evidence, epoch):
+                    return SelectedTabWindow(wid)
                 return wid
             if time.monotonic() >= end:
                 raise ValueError(
@@ -1455,11 +1628,13 @@ class DesktopScreen:
         if time.monotonic() - misses.get(key, float("-inf")) < AX_MISS_TTL_S:
             raise RuntimeError("cua-driver window unknown")
         try:
-            return self.b.capture(mode="ax", pid=pid, window_id=wid)
+            result = self.b.capture(mode="ax", pid=pid, window_id=wid)
         except RuntimeError as e:
             if "no window with window_id" in str(e).casefold():
                 misses[key] = time.monotonic()
             raise
+        self._ax_last = (time.monotonic(), key, result)
+        return result
 
     def act(self, op, epoch):
         rt = self.rt()

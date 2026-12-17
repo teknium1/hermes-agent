@@ -72,6 +72,7 @@ TAB_HINTS = {
     "Ambiguous tab": "Several tabs share that name; ask which one, or name it by position (second, last).",
     "Tab not found": "No tab with that name in the focused window; use the tab's visible title.",
     "Tab not confirmed": "The tab was clicked once but did not report selected; check the next screen.",
+    "Wrong tab": "One click selected a different tab than the one named; say so, do not report success.",
 }
 # Raised during resolution, before any input.
 TAB_PRE_DISPATCH = frozenset({"Ambiguous tab", "Tab not found"})
@@ -313,6 +314,32 @@ def title_level(title_says: Optional[Callable[[int, str], Any]], tabs: Sequence[
         if t.hwnd == target.hwnd and norm(t.name) and norm(t.name) != norm(target.name) and says(t.name) >= level:
             return 0
     return level
+
+
+_COUNTER = re.compile(r"^\(\d+\)\s*")
+
+
+def title_is(title: str, name: str) -> bool:
+    """Strict: the window title IS this tab's title (``Name`` or ``Name - App``), so a tab whose title
+    merely contains another tab's title (``Report`` inside ``Report copy - App``) never counts."""
+    want, have = _COUNTER.sub("", norm(name)), _COUNTER.sub("", norm(title))
+    return bool(want) and (have == want or bool(re.match(re.escape(want) + _SEP, have)))
+
+
+def title_tabs(title: str, tabs: Sequence[Tab]) -> list[Tab]:
+    """The tabs a window title strictly names; among nested names the longest wins."""
+    named = [t for t in tabs if title_is(title, t.name)]
+    longest = max((len(norm(t.name)) for t in named), default=0)
+    return [t for t in named if len(norm(t.name)) == longest]
+
+
+def clear_point(tab: Tab, tabs: Sequence[Tab], margin: int = 4) -> Optional[tuple[int, int]]:
+    """``safe_point`` that also keeps clear of neighbouring tabs of the same strip: tab boxes overlap
+    (the neighbour that is drawn on top receives a click in the overlap)."""
+    others = tuple(t.rect for t in tabs if t is not tab and t.strip == tab.strip and t.hwnd == tab.hwnd
+                   and t.rect[0] < tab.rect[2] and tab.rect[0] < t.rect[2]
+                   and t.rect[1] < tab.rect[3] and tab.rect[1] < t.rect[3])
+    return safe_point(tab._replace(blockers=tab.blockers + others), margin)
 
 
 # ----- selection --------------------------------------------------------------------------------
