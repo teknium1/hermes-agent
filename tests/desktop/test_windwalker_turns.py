@@ -152,6 +152,10 @@ class Turns(Base):
         self.speak("Stop sharing my screen.")
         self.assertTrue(self.s.stop.is_set())
 
+    def test_sharing_stop_transcript_fragments_cannot_resume_an_old_task(self):
+        self.speak("Share in my screen.")
+        self.assertTrue(self.s.stop.is_set())
+
     async def test_requires_server_transcription(self):
         self.s.voice = time.monotonic()  # loud noise alone
         r = await self.s.execute(call("a", [LABEL]))

@@ -83,7 +83,13 @@ def approval_summary(steps, transcript):
     """Fail closed on ambiguous drawing requests. Never infer consent from the screen."""
     if not steps or not transcript.strip():
         raise ValueError("No spoken instruction")
-    if re.match(
+    # A named Stop button is an app action, not permission to continue an old task.
+    command = transcript.strip().casefold().removeprefix("please ").rstrip(".!?")
+    stop_control = (
+        command.startswith("stop ") and len(steps) == 1 and steps[0].get("action") == "click"
+        and str(steps[0].get("target", "")).strip().casefold().split(",")[0] == command
+    )
+    if not stop_control and re.match(
         r"^(?:please )?(?:do not|don't|stop|cancel|never)\b",
         transcript.strip(),
         re.IGNORECASE,

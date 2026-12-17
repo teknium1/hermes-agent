@@ -181,6 +181,9 @@ class TestDesktopApproval(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertIsNone(approval_summary(steps, "Paste that into search and run it"))
         self.assertIsNone(approval_summary([click], "click there"))
+        self.assertIsNone(approval_summary([{**click, "target": "Stop recording"}], "Stop recording."))
+        with self.assertRaises(ValueError):
+            approval_summary([click], "Stop clicking.")
         for label in (
             "Sign in",
             "Allow microphone access",

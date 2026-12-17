@@ -318,26 +318,13 @@ class Screen(unittest.TestCase):
             ValueError, "predates", s.act, {"action": "click", "x": 1, "y": 1}, 0
         )
 
-    def test_changed_pixels_not_rebaselined(self):
+    def test_animation_does_not_invalidate_a_visible_target(self):
         s = Fake([EDITOR], [0x10])
         s.see()
         s.screen = s.screen.copy()
         s.screen.paste((0, 0, 0), (480, 230, 520, 270))
-        self.assertRaisesRegex(
-            ValueError,
-            "Target changed",
-            s.act,
-            {"action": "click", "x": 500, "y": 500},
-            0,
-        )
-        self.assertRaisesRegex(
-            ValueError,
-            "Target changed",
-            s.act,
-            {"action": "click", "x": 500, "y": 500},
-            0,
-        )
-        self.assertNotIn("mousemove", [c[1] for c in s.calls if c[0] == "xd"])
+        s.act({"action": "click", "x": 500, "y": 500}, 0)
+        self.assertIn("mousemove", [c[1] for c in s.calls if c[0] == "xd"])
 
     def test_cleared_label_masked_but_hidden_target_refused(self):
         s = Fake([EDITOR], [0x10])

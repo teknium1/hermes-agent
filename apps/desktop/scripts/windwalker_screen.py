@@ -20,7 +20,7 @@ import subprocess as sp
 import time
 from typing import TYPE_CHECKING, Any
 
-from PIL import Image, ImageChops
+from PIL import Image
 
 LABEL_W, LABEL_H, LABEL_TTL = 352, 172, 20.0
 FRAME_MAX_AGE = 3.0
@@ -634,39 +634,16 @@ class DesktopScreen:
         return shots
 
     def changed(self, op):
-        """True when the target area differs from ANY seen frame (labels masked, fail closed)."""
+        """A live region may animate. Check geometry and overlay occlusion, not pixels."""
         shots = self.seen()
-        if not shots:
+        if not shots or shots[-1][1].size != self.last.size:
             return True
-        x, y = self.point(op, self.last.size)
-        W, H = self.last.size
-        box = (max(0, x - 32), max(0, y - 32), min(W, x + 32), min(H, y + 32))
-        sx, sy = W / self.size[0], H / self.size[1]
+        x, y = self.point(op, self.size)
         native = getattr(self, "native_size", None)
         scale = self.size[0] / native[0] if native else 1.0
-        for _, old, labels in shots:
-            if old.size != self.last.size:
-                return True
-            mask = Image.new("L", (box[2] - box[0], box[3] - box[1]), 255)
-            for _, lx, ly in labels:
-                l, t, r, b = label_rect(lx, ly, self.size, scale)
-                mask.paste(
-                    0,
-                    (
-                        int(l * sx) - box[0],
-                        int(t * sy) - box[1],
-                        int(r * sx + 1) - box[0],
-                        int(b * sy + 1) - box[1],
-                    ),
-                )
-            hist = mask.histogram()
-            if hist[255] < 0.5 * sum(hist):
-                return True  # target was mostly under a label the model saw
-            diff = ImageChops.difference(old.crop(box), self.last.crop(box)).convert(
-                "L"
-            )
-            diff = ImageChops.multiply(diff, mask)
-            if sum(diff.histogram()[32:]) > 80:
+        for _, lx, ly in shots[-1][2]:
+            left, top, right, bottom = label_rect(lx, ly, self.size, scale)
+            if left <= x < right and top <= y < bottom:
                 return True
         return False
 
