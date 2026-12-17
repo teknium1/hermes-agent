@@ -385,6 +385,9 @@ def canonical_step(op):
         return op
 
 
+INPUT_ERRORS = (ValueError, AssertionError, KeyError, TypeError, AttributeError, OSError, RuntimeError, sp.SubprocessError)
+
+
 def conflicting_history(steps):
     # A focus step routes undo/redo to the right app; it isn't itself an edit.
     history = [
@@ -1329,16 +1332,7 @@ class Session(SpeechSettle, DesktopScreen):
                     receipt["note"] = self.result_note(bool(receipt["followups_left"]), True, n)
                 receipt["note"] = "Named tab selected at listed steps (1-based); no other effect confirmed. " + receipt["note"]
             return self.speaking_result(call, receipt)
-        except (
-            ValueError,
-            AssertionError,
-            KeyError,
-            TypeError,
-            AttributeError,
-            OSError,
-            RuntimeError,
-            sp.SubprocessError,
-        ) as e:
+        except INPUT_ERRORS as e:
             return self.failed_batch(call, steps, n, chain, e)
 
     async def dispatch_step(self, call, op, epoch, n, chain):
@@ -1350,7 +1344,7 @@ class Session(SpeechSettle, DesktopScreen):
                             shortcut=op.get("key"), x=op.get("x"), y=op.get("y"),
                             expected=self.expected, frame=self.frame):
                 return await self.step(op, epoch)
-        except (a.CancelledError, ValueError) as e:
+        except (a.CancelledError, *INPUT_ERRORS) as e:
             if self.pre_dispatch(e, n, marked):
                 chain["unsent"] = True
             else:
@@ -1367,7 +1361,7 @@ class Session(SpeechSettle, DesktopScreen):
     def failed_batch(self, call, steps, n, chain, e):
         reason = refusal_reason(e)
         trace_input_error(call, e)
-        log("refused", reason=reason, delivered=n)
+        log("refused", reason=reason, delivered=n, attempted=n + int(bool(getattr(self, "uncertain_input", False))))
         self.checkpoint.actions(steps[n:], 0, refused=reason)
         emit("action", failure_status(reason, n))
         unsent = chain is not None and chain.pop("unsent", False)

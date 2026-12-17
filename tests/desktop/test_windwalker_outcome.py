@@ -135,6 +135,20 @@ class Outcome(Base):
         self.assertEqual((r["delivered"], r["verified"], r["outcome"]), (0, False, "unknown"), r)
         self.assert_no_success_claim(r)
 
+    async def test_driver_break_after_input_keeps_attempted_text(self):
+        self.speak("Type hello world")
+        self.s.step = W.Session.step.__get__(self.s)
+        def act(op, epoch):
+            self.sent.append(op)
+            self.s.acted_at = 123.0
+            raise RuntimeError("lost driver after typing")
+        self.s.act = act
+        r = await self.s.execute(call("a", [{"action": "type", "text": "hello world"}]))
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual((r["attempted"], r["delivered"], r["outcome"]), (1, 0, "uncertain"), r)
+        self.assertIn("hello world", self.s.attempted)
+        self.assertNotIn("lost driver", json.dumps(r))
+
     async def test_timed_out_step_is_uncertain_not_failed(self):
         self.speak("Type hello world")
         async def step(op, epoch):
