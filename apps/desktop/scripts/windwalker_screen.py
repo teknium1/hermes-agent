@@ -1297,7 +1297,7 @@ class DesktopScreen:
         if not matches:
             # Inactive tabs have no window title of their own: resolve the name against the
             # accessible tab strips of visible windows, select exactly one, verify it.
-            return self.focus_tab(op["text"], candidates, epoch)
+            return self.focus_x11_tab(op["text"], candidates, epoch)
         if len(matches) != 1:
             raise ValueError("Ambiguous window")
         return self.raise_window(int(matches[0][0], 16), int(matches[0][2]), epoch)
@@ -1437,7 +1437,7 @@ class DesktopScreen:
             self.guard(epoch)
             time.sleep(0.03)
 
-    def focus_tab(self, text, candidates, epoch):
+    def focus_x11_tab(self, text, candidates, epoch):
         from . import windwalker_tabs as tabs
 
         request = tabs.tab_request(text) or (text.strip(), 0)
