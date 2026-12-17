@@ -281,18 +281,33 @@ def select_tab(title: str, windows: Sequence[dict[str, Any]], reader: Any, *, gu
     if len(now) != 1 or not now[0].enabled:
         raise TabError("Target changed", "target_changed")
     target = now[0]
+
+    def armed():
+        # Final gate, immediately before input: Stop/epoch, the exact foreground window, then mark.
+        guard()
+        if ready is not None:
+            ready(target)
+        mark()
+
     if state(fresh, target) is True:
+        guard()  # a Stop or focus change during the read must not report success
+        if ready is not None:
+            ready(target)
         return TabResult(target.hwnd, target.pid, target.name, target.in_document, "already", True)
-    if ready is not None:
-        ready(target)
-    mark()
+    # A gated reader (UI Automation) runs ``armed`` itself, after its element lookup and identity
+    # re-check, right before the COM action: the lookup can walk thousands of nodes.
+    gated = bool(getattr(reader, "gated", False))
+    if not gated:
+        armed()
     point = None
-    if reader.select(target):
+    if reader.select(target, before=armed) if gated else reader.select(target):
         method = "select"
     elif click is not None:
         point = safe_point(target)
         if point is None:
             raise TabError("Ambiguous target", "no_safe_point")
+        if gated:
+            armed()
         click(*point)
         method = "click"
     else:
@@ -322,7 +337,7 @@ def verify(reader: Any, target: Tab, guard: Callable[[], None],
 
 # ----- Windows UI Automation (ctypes, no comtypes dependency) -----------------------------------
 _CT_BUTTON, _CT_TAB, _CT_TABITEM, _CT_DOCUMENT = 50000, 50018, 50019, 50030
-_PROP_CONTROLTYPE, _PROP_SELECTED, _PROP_LEGACY_STATE = 30003, 30079, 30096
+_PROP_PROCESS_ID, _PROP_CONTROLTYPE, _PROP_SELECTED, _PROP_LEGACY_STATE = 30002, 30003, 30079, 30096
 _PAT_SELECTIONITEM, _PAT_LEGACY = 10010, 10018
 _STATE_SELECTED, _STATE_SELECTABLE = 0x2, 0x200000
 _VT_I4, _VT_BOOL = 3, 11
@@ -344,6 +359,7 @@ class UiaReader:
     """Tabs of one top-level window through IUIAutomation. Physical-pixel rects (PMv2 thread context)."""
 
     NODE_BUDGET, DEPTH, DOC_TABS = 4000, 30, 200
+    gated = True  # ``select(target, before=...)`` runs ``before`` right before the COM action
 
     def __init__(self):
         import ctypes as c
@@ -572,9 +588,13 @@ class UiaReader:
             self.release(cond)
         return out
 
-    def select(self, target: Tab) -> bool:
-        """SelectionItem.Select, else LegacyIAccessible default action. False: no non-pointer route."""
-        return self._physical(lambda: self._select(target))
+    def select(self, target: Tab, before: Optional[Callable[[], None]] = None) -> bool:
+        """SelectionItem.Select, else LegacyIAccessible default action. False: no non-pointer route.
+
+        ``before`` (Stop/epoch/focus gate + mark) runs after the element lookup and identity
+        re-check, immediately before the COM action; it raises to refuse with nothing sent.
+        """
+        return self._physical(lambda: self._select(target, before))
 
     def _find(self, target):
         """Re-find the element for ``target`` by runtime id (never by position)."""
@@ -611,15 +631,24 @@ class UiaReader:
                 if not keep:
                     self.release(child)
 
-    def _select(self, target):
+    def same_element(self, el, target):
+        """The found node is still ``target``: runtime id, name, owning process, enabled."""
+        return (self.runtime_id(el) == target.key and self.name(el) == target.name
+                and self.variant(el, _PROP_PROCESS_ID) == target.pid and bool(self.int_prop(el, _EL_ENABLED)))
+
+    def _select(self, target, before=None):
         el = self._find(target)
         if not el:
             raise TabError("Target changed", "target_changed")
         try:
+            if not self.same_element(el, target):
+                raise TabError("Target changed", "target_changed")
             pattern = self.out_ptr(el, _EL_PATTERN_AS, _PAT_SELECTIONITEM, self.guid(_IID_SELECTIONITEM),
                                    argtypes=(self.c.c_int, self.c.c_void_p))
             if pattern:
                 try:
+                    if before is not None:
+                        before()
                     self.call(pattern, _SEL_SELECT)
                     return True
                 finally:
@@ -628,6 +657,8 @@ class UiaReader:
                                   argtypes=(self.c.c_int, self.c.c_void_p))
             if legacy:
                 try:
+                    if before is not None:
+                        before()
                     self.call(legacy, _LEGACY_DEFAULT_ACTION)
                     return True
                 finally:
