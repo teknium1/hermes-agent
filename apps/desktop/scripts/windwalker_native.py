@@ -661,6 +661,25 @@ class NativeScreen(DesktopScreen):
             raise ValueError("Ambiguous target")
         return hits[0]
 
+    def nearby_spoken_labels(self, elements, x, y, heard):
+        # A text label may be the only landmark in a custom row.
+        if not self.native_size:
+            return []
+        w, h = self.native_size
+        matches = []
+        for e in elements:
+            label = (e.label or "").strip().casefold()
+            if e.role.casefold() not in {"text", "hyperlink", "listitem"} or not 4 <= len(label) <= 90:
+                continue
+            left, top, width, height = e.bounds
+            if not (0 < width < w / 2 and 0 < height < h / 8 and 0 <= left < w and 0 <= top < h):
+                continue
+            if not (top - h * .04 <= y <= top + height + h * .04 and left - w * .11 <= x <= left + width + w * .11):
+                continue
+            if re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", heard):
+                matches.append(e)
+        return matches
+
     def align_named_button(self, op, elements, x, y):
         target = str(op.get("target", "")).casefold()
         heard = getattr(self, "_heard", "").casefold()
@@ -672,6 +691,8 @@ class NativeScreen(DesktopScreen):
             pattern = r"(?<!\w)" + re.escape(label) + r"(?!\w)"
             if re.search(pattern, target) and re.search(pattern, heard):
                 named.append(button)
+        if not named and not target and re.search(r"\b(?:open|select|choose|click|pick)\b", heard):
+            named = self.nearby_spoken_labels(elements, x, y, heard)
         if not named and re.search(r"\bsearch\b", target) and re.search(r"\b(box|field|input|bar)\b", target):
             named = [e for e in elements if e.role.casefold() in {"edit", "combobox", "searchbox"}
                      and re.search(r"\bsearch\b", e.label or "", re.IGNORECASE)]

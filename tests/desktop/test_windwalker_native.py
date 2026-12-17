@@ -200,6 +200,9 @@ class Native(unittest.TestCase):
         item.role, item.label = "ListItem", "Preferences"
         s.__dict__["_heard"] = "Go to preferences"
         self.assertEqual(s.align_named_button({"target": "Preferences"}, [item], 90, 183), (100, 125))
+        item.role, item.label = "Text", "Coastal Trail"
+        s.__dict__["_heard"] = "Select Coastal Trail in the results."
+        self.assertEqual(s.align_named_button({}, [item], 35, 128), (100, 125))
         item.role, item.label = "ComboBox", "Search the catalog"
         self.assertEqual(s.align_named_button({"target": "Search box"}, [item], 153, 98), (100, 125))
         self.assertEqual(s.align_named_button({"target": "Search box"}, [], 153, 98), (153, 98))
