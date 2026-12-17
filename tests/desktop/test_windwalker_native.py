@@ -243,7 +243,7 @@ class Native(unittest.TestCase):
 
     def test_focus_inactive_tab_requires_unique_exact_identity(self):
         tab = el(8, 10, 10, 80, 25)
-        tab.role, tab.label = "TabItem", "Travel"
+        tab.role, tab.label = "TabItem", "Travel - Memory usage - 24.5 MB"
         s = Fake([win(10, 100, "Work", "App", 1)], [tab])
         self.assertEqual(s.focus_tab(s.wins, "travel", 0), 10)
         self.assertIn(("click", 8, 1, "foreground"), s.calls)

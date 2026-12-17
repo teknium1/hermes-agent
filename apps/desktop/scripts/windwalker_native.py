@@ -578,6 +578,11 @@ class NativeScreen(DesktopScreen):
             raise ValueError("Ambiguous window")
         return self.activate_window(matches[0], epoch)
 
+    @staticmethod
+    def tab_title(label):
+        # Some accessible names append a changing memory metric to the title.
+        return re.sub(r"\s+-\s+memory usage(?:\s*-|:)\s*[\d.,]+\s*[kmgt]?b$", "", (label or "").strip().casefold())
+
     def focus_tab(self, rows, want, epoch):
         # Inactive tabs have no top-level window title. Search visible app
         # windows for a unique exact accessibility name, never page links.
@@ -590,7 +595,7 @@ class NativeScreen(DesktopScreen):
             pid, wid = int(row["pid"]), int(row["window_id"])
             elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements
             return [e for e in elements if e.role.casefold() == "tabitem"
-                    and (e.label or "").strip().casefold() == want
+                    and self.tab_title(e.label) == want
                     and e.pid == pid and e.window_id == wid and not terminal_control(e)]
 
         matches = [r for r in candidates for _ in tabs(r)]
@@ -671,6 +676,8 @@ class NativeScreen(DesktopScreen):
         if len(named) != 1:
             return x, y
         left, top, width, height = named[0].bounds
+        if not self.native_size:
+            raise ValueError("No current frame")
         w, h = self.native_size
         if width <= 0 or height <= 0 or max(left - x, x - left - width, top - y, y - top - height) > max(w, h) * 0.1:
             raise ValueError("Target changed")
@@ -701,7 +708,7 @@ class NativeScreen(DesktopScreen):
             return x, y
         named = []
         for item in nearby:
-            title = (item.label or "").casefold().split(" - memory usage:")[0].strip()
+            title = self.tab_title(item.label)
             if len(title) >= 2 and title in target:
                 named.append(item)
         if len(named) == 1:
