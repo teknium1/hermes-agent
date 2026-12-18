@@ -68,7 +68,7 @@ async def decide_openai(client, image, words, history, actions, before=None, *, 
                        {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + jpeg, 'detail': 'original'}]}],
             'text': {'format': {'type': 'json_object'}}, 'max_output_tokens': 4096}
     if row_source is not None:
-        await add_row_source(body, row_source)
+        await add_row_source(body, row_source, bool(history and history[-1]['result'].get('document_changed')))
     if menu_source is not None:
         await add_menu_source(body, menu_source, history[-1]['step'])
     if before is not None:
@@ -87,14 +87,21 @@ async def decide_openai(client, image, words, history, actions, before=None, *, 
     return decision
 
 
-async def add_row_source(body, image):
+async def add_row_source(body, image, document_changed=False):
     data = await asyncio.to_thread(vision.payload, image, '')
+    if document_changed:
+        prior = 'BEFORE document change. Identify the previously active tab by position and content. No input sent.'
+        current = ('CURRENT screen. If needed, switch back using the visible tab body, then verify the requested '
+                   'content before editing. Never assume identical titles mean identical content.')
+    else:
+        prior = ('BEFORE rows moved. Reference for labels and column headers only. '
+                 'The previous click was NOT sent. Never reuse these coordinates.')
+        current = ('CURRENT screen. Re-find the requested row here. Match column letters '
+                   'and verify the intersection. Reveal hidden headers if unsure. Locate actions only here.')
     body['input'][0]['content'][1:1] = [
-        {'type': 'input_text', 'text': 'BEFORE rows moved. Reference for labels and column headers only. '
-         'The previous click was NOT sent. Never reuse these coordinates.'},
+        {'type': 'input_text', 'text': prior},
         {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + data['contents'][0]['parts'][1]['inlineData']['data'], 'detail': 'original'},
-        {'type': 'input_text', 'text': 'CURRENT screen. Re-find the requested row here. Match column letters '
-         'and verify the intersection. Reveal hidden headers if unsure. Locate actions only here.'},
+        {'type': 'input_text', 'text': current},
     ]
 
 
@@ -258,6 +265,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         if image is None:
             break
         ref, active = session.recent[-1], session.active
+        focus = session._shared_jpeg[3].get('focus')
         title = await asyncio.to_thread(document_title, session, active)
         session.guard(epoch)
         emit('action', 'Checking screen…')
@@ -274,11 +282,12 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         session.guard(epoch)
         if not isinstance(obj, dict) or active != session.active:
             break
-        if title and title != latest_title:
+        if (title and title != latest_title) or vision.tab_highlight_moved(ref, next(reversed(session.recent), None), focus):
             log('quality_document_changed', index=index)
             history.append({'step': {'action': 'observe'}, 'result': {'delivered': 0,
-                            'note': 'Document changed during inference. No input sent. Recheck the requested tab before editing.'}})
-            menu_source = row_source = None
+                            'document_changed': True, 'note': 'Document changed during inference. No input sent. Recheck the requested tab before editing.'}})
+            menu_source = None
+            row_source = active, image
             emit('action', 'Document changed. Checking again…')
             continue
         if not index and not split:
@@ -329,7 +338,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         session.quality_before_type = (active, image) if step['action'] == 'type' else None
         session.quality_reference = ref
         call = {'name': 'desktop', 'id': f'q{epoch}-{index}', 'args': {'steps': [step]}}
-        result = await dispatch_document(session, call, history, active, epoch, title)
+        result = await dispatch_document(session, call, history, active, epoch, title, focus)
         menu_source = right_click_source(step, result, active, image)
         session.guard(epoch)
         log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
@@ -481,8 +490,17 @@ def clipboard_receipt(step):
             monitor[1]()
 
 
-async def dispatch_document(session, call, history, active, epoch, title):
-    session.quality_document = (epoch, active, title) if title else None
+def changed_before_input(session, document):
+    _, active, _, focus = document
+    if not focus:
+        return False
+    shot = getattr(session, 'target_frame', session.private_frame)()
+    return (not shot or str(shot[2]) != str(active)
+            or vision.tab_highlight_moved(session.quality_reference, shot[1], focus))
+
+
+async def dispatch_document(session, call, history, active, epoch, title, focus):
+    session.quality_document = (epoch, active, title, focus)
     try:
         return await dispatch(session, call, history, active)
     finally:

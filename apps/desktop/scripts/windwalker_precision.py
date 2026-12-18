@@ -56,6 +56,31 @@ def lost_detail(before, after):
     return ink(after) < 16 and ink(before) >= 64
 
 
+def tab_highlight_moved(before, after, focus):
+    """Look for a wide highlight leaving one tab and appearing on another.
+
+    Titles can be identical. Require opposite broad changes at the same
+    height in the focused window header, not a caret or a single hover.
+    """
+    if not focus or before is None or after is None or before.size != after.size:
+        return False
+    left, top, right, bottom = (v * n // 1000 for v, n in zip(focus, before.size * 2))
+    box = left, top, right, min(top + 120, bottom)
+    cols, rows = (right - left) // 16, (box[3] - top) // 8
+    if cols < 6 or rows < 2:
+        return False
+    a, b = (im.crop(box).convert('L').resize((cols, rows), Image.Resampling.BOX) for im in (before, after))
+    delta = ImageChops.subtract(a, b, offset=128).tobytes()
+    previous = False
+    for start in range(0, len(delta), cols):
+        row = delta[start:start + cols]
+        both = bool(re.search(rb'[\x00-\x73]{3}', row) and re.search(rb'[\x8d-\xff]{3}', row))
+        if previous and both:
+            return True
+        previous = both
+    return False
+
+
 def row_changed(before, after, op):
     # Identical toggles stay put when a list reorders. Compare the text beside
     # the control, not only its glyph. Full-resolution pixels, not stream JPEGs.

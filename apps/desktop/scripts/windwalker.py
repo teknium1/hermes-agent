@@ -565,7 +565,7 @@ class Session(SpeechSettle, DesktopScreen):
     def mark(self, epoch):
         document = getattr(self, "quality_document", None)
         if document and document[0] == epoch and (self.dispatching or {}).get("action") in ("key", "type"):
-            if quality.document_title(self, document[1]) != document[2]:
+            if document[2] and quality.document_title(self, document[1]) != document[2]:
                 raise ValueError("Document changed before input")
         super().mark(epoch)
         # Input may reach the desktop from here on, whatever the outcome.

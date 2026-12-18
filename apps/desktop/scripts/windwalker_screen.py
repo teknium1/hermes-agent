@@ -1825,6 +1825,13 @@ class DesktopScreen:
                 self.expected_parent, self.expected = int(self.expected), str(wid)
             if name in ("type", "key") and not direct_mode():
                 self.embedded_terminal(wid, pid)
+            document = getattr(self, "quality_document", None)
+            if document and document[0] == epoch and name in ("type", "key"):
+                from .windwalker_quality import changed_before_input
+                # Full-screen capture replaces the driver's sticky target.
+                # Always finish this check before arming the verified window.
+                if changed_before_input(self, document):
+                    raise ValueError("Document changed before input")
             self.arm_target(wid, pid)
             self.guard(epoch)
             if self.current() != (wid, pid):
