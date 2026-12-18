@@ -251,7 +251,7 @@ def copy_action(step):
         return step.get('key') in ('ctrl+c', 'cmd+c', 'ctrl+insert')
     target = str(step.get('target', '')).strip().casefold()
     # Exclude file operations such as Copy to folder and Copy as duplicate.
-    return step.get('action') == 'click' and (target == 'copy' or target.startswith(
+    return step.get('action') == 'click' and (target in ('copy', 'copy menu item') or target.startswith(
         ('copy link', 'copy address', 'copy url', 'copy text', 'copy image', 'copy to clipboard')))
 
 
@@ -553,7 +553,9 @@ def step_receipt(result, log, step=None):
             False: 'I didn’t detect a clipboard change. The copy is unconfirmed.',
             None: 'I couldn’t check whether the clipboard changed.',
         }[result.get('clipboard_changed')]
-        receipt['note'] = 'Do not repeat the copy to verify it. Continue only with remaining requested steps.'
+        receipt['note'] = ('Do not repeat Copy. It only targets the clipboard. Opening a destination is not Paste. '
+                           'Files visible on arrival are pre-existing. If asked to paste, check the history for a '
+                           'delivered Paste before claiming success; respect skip or conflict instructions.')
     if result.get('clipboard_changed'):
         log('quality_clipboard_changed')
         receipt.setdefault('note', 'Clipboard changed during this action. Its contents are not visible. '
@@ -647,7 +649,12 @@ async def dispatch(session, call, history, active):
         # of the duplicate-input ledger so the next decision can correct them.
         from .windwalker import canonical_key
         try:
-            canonical_key(step.get('key'))
+            # Some models use the text field even for an explicit key action.
+            # Validate one chord before passing it to normal replay and input checks.
+            if 'key' not in step and 'text' in step:
+                step['key'] = canonical_key(step.pop('text'))
+            else:
+                canonical_key(step.get('key'))
         except ValueError:
             return {'attempted': 0, 'delivered': 0, 'outcome': 'not_attempted',
                     'error': 'Invalid key', 'correctable_reason': 'Invalid key'}
