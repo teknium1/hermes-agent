@@ -455,6 +455,12 @@ def late_menu_change(history, result, menu_changes):
 
 
 def continue_after_step(history, result, active, log):
+    step = history[-1]['step']
+    if (step['action'] == 'right_click' and needs_zoom(step) and result.get('attempted') == 0
+            and result.get('correctable_reason') == 'Target changed'):
+        log('quality_link_changed_at_dispatch')
+        history[-1]['result']['note'] = 'Right-click NOT sent. Re-find the requested link by its current row and column.'
+        return True
     if (history[-1]['step']['action'] == 'key' and result.get('attempted') == 0
             and result.get('correctable_reason') == 'Invalid key'):
         log('quality_key_correction')

@@ -111,7 +111,9 @@ def column_shifted(before, after, x, y):
     # changes in the label column on this row AND two neighboring rows.
     w, h = before.size
     top = max(0, y - 96)
-    box = (max(0, x - 1024), top, min(w, x + 1024), min(h, y + 96))
+    # Keep the identifying column in view at native 4K as well as in the stream.
+    reach = max(1024, min(w, h) * 1024 // 1080)
+    box = (max(0, x - reach), top, min(w, x + reach), min(h, y + 96))
     a, b = (frame.crop(box).convert('L') for frame in (before, after))
     delta = ImageChops.difference(a, b).point(lambda v: 255 if v >= 60 else 0)
     mid = y - top
