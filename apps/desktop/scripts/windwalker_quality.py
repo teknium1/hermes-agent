@@ -221,7 +221,21 @@ def correction_history(interrupted, active):
     return [{'step': {'action': 'interrupted'}, 'result': interrupted[1]}]
 
 
-def finish_reply(obj, emit):
+def copy_action(step):
+    if step.get('action') == 'key':
+        return step.get('key') in ('ctrl+c', 'cmd+c', 'ctrl+insert')
+    target = str(step.get('target', '')).strip().casefold()
+    # Exclude file operations such as Copy to folder and Copy as duplicate.
+    return step.get('action') == 'click' and (target == 'copy' or target.startswith(
+        ('copy link', 'copy address', 'copy url', 'copy text', 'copy image', 'copy to clipboard')))
+
+
+def finish_reply(obj, emit, history=()):
+    # The intended label isn't evidence of which item actually received a
+    # click. Report only what the local change monitor observed.
+    last = next((item for item in reversed(history) if item['step']['action'] != 'observe'), None)
+    if last and last['result'].get('copy_status') and not last['result'].get('error'):
+        return emit('reply', last['result']['copy_status'])
     answer = obj.get('reply')
     if isinstance(answer, str) and answer.strip():
         emit('reply', answer.strip()[:600])
@@ -306,7 +320,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         menu_source = row_source = None
         op = obj.get('step')
         if op is None:
-            return finish_reply(obj, emit)
+            return finish_reply(obj, emit, history)
         # The next iteration already captures a fresh frame. A look isn't input:
         # don't route it through the live executor's expired follow-up chain.
         if index < ACTION_ROUNDS and isinstance(op, dict) and op.get('action') == 'observe':
@@ -345,7 +359,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         menu_source = right_click_source(step, result, active, image)
         session.guard(epoch)
         log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
-        history.append({'step': step, 'result': step_receipt(result, log)})
+        history.append({'step': step, 'result': step_receipt(result, log, step)})
         if unsent_tab_click(step, result):
             tab_return = (active, title, ref, focus, step)
             history[-1]['result'].update(document_changed=True, note='Tab changed before the click. Click NOT sent. '
@@ -463,11 +477,18 @@ def is_menu_open(step):
     return step['action'] == 'right_click' or (step['action'] == 'key' and step.get('key') in ('menu', 'shift+f10'))
 
 
-def step_receipt(result, log):
+def step_receipt(result, log, step=None):
     receipt = {k: result.get(k) for k in ('delivered', 'error', 'outcome')}
+    if step and copy_action(step) and result.get('delivered') == 1:
+        receipt['copy_status'] = {
+            True: 'The clipboard changed. I couldn’t verify what was copied.',
+            False: 'I didn’t detect a clipboard change. The copy is unconfirmed.',
+            None: 'I couldn’t check whether the clipboard changed.',
+        }[result.get('clipboard_changed')]
+        receipt['note'] = 'Do not repeat the copy to verify it. Continue only with remaining requested steps.'
     if result.get('clipboard_changed'):
         log('quality_clipboard_changed')
-        receipt['note'] = ('Clipboard changed during this action. Its contents are not visible. '
+        receipt.setdefault('note', 'Clipboard changed during this action. Its contents are not visible. '
                            'If copying, do not repeat to verify. Report the action, not unseen contents.')
     return receipt
 
@@ -568,7 +589,12 @@ async def dispatch(session, call, history, active):
             result = await session.execute(call)
             if changed and result.get('delivered') == 1:
                 try:
-                    result['clipboard_changed'] = changed()
+                    observed = changed()
+                    if not observed and copy_action(step):
+                        # Some apps write asynchronously after closing the menu.
+                        await asyncio.sleep(.25)
+                        observed = changed()
+                    result['clipboard_changed'] = observed
                 except (OSError, RuntimeError):
                     pass  # optional feedback must never invalidate a delivered click
         if reopened_after_refusal(call, history, result, active, session.chain):
