@@ -142,6 +142,14 @@ class MenuItemClick(unittest.TestCase):
         events = api.mouse_events(500, 250, 1, (0, 0, 1001, 501), "right")
         self.assertEqual([event[2] for event in events], [0xC001, 0x0008, 0x0010])
 
+    def test_popup_absolute_move_round_trips_every_pixel_on_both_axes(self):
+        for desk in [(0, 0, 1920, 1080), (-3840, -360, 5760, 2160), (0, -1080, 2560, 2520), (-32768, 0, 65536, 1080)]:
+            left, top, width, height = desk
+            for i in range(max(width, height)):
+                x, y = i % width, i % height
+                nx, ny, _ = api.mouse_events(left + x, top + y, 1, desk)[0]
+                self.assertEqual((nx * width // 65536, ny * height // 65536), (x, y), desk)
+
     def test_schema_and_prompt_offer_right_click_not_a_substitute_key(self):
         from apps.desktop.scripts import windwalker
 

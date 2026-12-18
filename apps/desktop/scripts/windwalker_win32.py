@@ -578,10 +578,15 @@ def mouse_events(x, y, count, desk, button="left"):
     """(dx, dy, flags) SendInput records for ``count`` clicks of ``button`` at physical (x, y).
 
     Only the move carries absolute coordinates, normalized over the virtual desktop
-    ``desk = (left, top, width, height)`` exactly as the driver's own click does."""
+    ``desk = (left, top, width, height)``."""
+    def absolute(offset, extent):
+        # SendInput divides 65536 values into pixel intervals. Aim at the
+        # midpoint, not the leading edge (which can truncate one pixel low).
+        return min(65535, max(0, ((2 * offset + 1) * 32768 + (extent - 1) // 2) // max(1, extent)))
+
     left, top, width, height = desk
-    nx = min(65535, max(0, (int(x) - left) * 65535 // max(1, width - 1)))
-    ny = min(65535, max(0, (int(y) - top) * 65535 // max(1, height - 1)))
+    nx = absolute(int(x) - left, width)
+    ny = absolute(int(y) - top, height)
     move = (nx, ny, _MOUSE_MOVE | _MOUSE_ABSOLUTE | _MOUSE_VIRTUALDESK)
     down, up = (_MOUSE_RIGHTDOWN, _MOUSE_RIGHTUP) if button == "right" else (_MOUSE_LEFTDOWN, _MOUSE_LEFTUP)
     return [move, (0, 0, down), (0, 0, up)] * max(1, int(count))
