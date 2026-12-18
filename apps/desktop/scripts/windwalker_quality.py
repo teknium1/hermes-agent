@@ -361,7 +361,13 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
     menu_changes = 0
     row_retries = 0
     # Reserve a read-only decision for a final refresh or save receipt.
-    for index in range(ACTION_ROUNDS + 1):
+    # Each bounded menu recovery costs up to two decisions: discard the
+    # unsent stale click and reopen the menu. Keep the normal limit otherwise.
+    index = -1
+    refresh_credit = 0
+    while index < ACTION_ROUNDS + 2 * menu_changes + refresh_credit:
+        index += 1
+        remaining = ACTION_ROUNDS + 2 * menu_changes + refresh_credit - index
         session.guard(epoch)
         session.acted_at = time.monotonic()
         image = await observe_decision(session, epoch)
@@ -408,11 +414,12 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
             return finish_reply(obj, emit, history)
         # The next iteration already captures a fresh frame. A look isn't input:
         # don't route it through the live executor's expired follow-up chain.
-        if index < ACTION_ROUNDS and isinstance(op, dict) and op.get('action') == 'observe':
+        if remaining and isinstance(op, dict) and op.get('action') == 'observe':
             if refresh_requested(history, log, index):
+                refresh_credit = 1  # One read-only refresh per turn costs no input slot.
                 continue
             break
-        if index == ACTION_ROUNDS or not isinstance(op, dict) or op.get('action') not in actions or session.readback_only():
+        if not remaining or not isinstance(op, dict) or op.get('action') not in actions or session.readback_only():
             break
         await refresh_link(session, obj, active, image, history, row_retries, log)
         latest = current_image(session, epoch)
@@ -693,6 +700,10 @@ async def dispatch_document(session, call, history, active, epoch, title, focus,
             and history[-1]['result'].get('menu_window') == active
             and call['args']['steps'][0]['action'] == 'click'):
         session._menu_retarget = call
+    # Only the reopen consumes a dispatch. The discarded proposal above
+    # consumed a planner decision but no executor batch.
+    if menu_changes and session.chain and 'batch_limit' in session.chain:
+        session.chain['batch_limit'] = ACTION_ROUNDS - 1 + menu_changes
     session.quality_document = (epoch, active, title, focus)
     try:
         return await dispatch(session, call, history, active)

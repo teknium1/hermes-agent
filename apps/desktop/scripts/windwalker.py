@@ -951,7 +951,7 @@ class Session(SpeechSettle, DesktopScreen):
         # Quality emits exactly one input per decision. Keep its executor
         # and planner on the same budget, including the initial batch.
         if getattr(self, "quality_mode", False):
-            chain["batch_limit"] = quality.ACTION_ROUNDS - 1
+            chain.setdefault("batch_limit", quality.ACTION_ROUNDS - 1)
         chain["batches"] += 1
 
     def fresh_steps(self, call, steps, chain):
