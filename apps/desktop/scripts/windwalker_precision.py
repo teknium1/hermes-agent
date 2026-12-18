@@ -106,6 +106,33 @@ def row_changed(before, after, op):
     return column_shifted(before, after, x, y)
 
 
+def shared_underline(image, first, second):
+    """Resolve horizontal disagreement only inside one bounded text underline."""
+    (x, y), (u, v) = sorted((first, second))
+    if abs(y - v) > 3 or u - x > 96 or u - x <= 12:
+        return None
+    left, right = max(0, x - 160), min(image.width, u + 161)
+    mid = (y + v) // 2
+    box = image.crop((left, mid - 4, right, mid + 24)).convert('RGB')
+    # Require a thin, solid colored stroke with glyphs of the same ink
+    # above it. Ignore table rules, background fills and broken strokes.
+    for row in range(10, 24):
+        ink = box.getpixel((x - left, row))
+        if max(ink) - min(ink) < 70:
+            continue
+        scan = bytes(pixel == ink for pixel in box.crop((0, row, box.width, row + 1)).getdata())
+        start = scan.rfind(b'\x00', 0, x - left) + 1
+        end = scan.find(b'\x00', x - left)
+        if not start or end <= u - left or end - start > 200:
+            continue
+        above = box.crop((start, 0, end, 8))
+        below = box.crop((start, row + 4, end, row + 5))
+        count = list(above.getdata()).count(ink)
+        if end - start <= count < above.width * 6 and ink not in below.getdata():
+            return [left + (start + end - 1) // 2, mid]
+    return None
+
+
 def column_shifted(before, after, x, y):
     # Repeated links may be identical across a wide table. Look for aligned
     # changes in the label column on this row AND two neighboring rows.

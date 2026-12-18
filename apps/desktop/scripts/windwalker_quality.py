@@ -159,7 +159,9 @@ async def refine_small_control(client, body, image, step):
         radius, height = (980, 110) if link else (460, 172)
         other = await locate_crop(client, body, image, step, x, y, radius, height, 2)
         if max(abs(px - p) for px, p in zip(other, pixels)) > 12:
-            raise ValueError('Control disagreement')
+            pixels = vision.shared_underline(image, pixels, other) if link else None
+            if pixels is None:
+                raise ValueError('Control disagreement')
     for key, pixel, axis in zip('xy', pixels, image.size):
         step[key] = min(1000, round((pixel + 0.5) * 1000 / axis))
     return (step['action'], step['x'], step['y']), tuple(pixels), image.size
