@@ -348,7 +348,8 @@ def continue_after_step(history, result, active, log):
         history[-1]['result']['invalid_key'] = True
         history[-1]['result']['note'] = (
             'No input occurred. Use one corrected key name (up, down, left, right, home, end, '
-            'enter, escape) or a single chord like ctrl+s. Never combine successive keys.'
+            'enter, escape) or a single chord like shift+end or ctrl+s. Use + between keys. '
+            'Never combine successive keys. For a sequence, send only the first action now.'
         )
         return True
     # Only a refused (never delivered) submenu click immediately after reopening.
@@ -452,6 +453,16 @@ def clipboard_receipt(step):
 
 
 async def dispatch(session, call, history, active):
+    step = call['args']['steps'][0]
+    if step['action'] == 'key':
+        # Syntax errors never represent a dispatched action. Keep them out
+        # of the duplicate-input ledger so the next decision can correct them.
+        from .windwalker import canonical_key
+        try:
+            canonical_key(step.get('key'))
+        except ValueError:
+            return {'attempted': 0, 'delivered': 0, 'outcome': 'not_attempted',
+                    'error': 'Invalid key', 'correctable_reason': 'Invalid key'}
     if active and history and history[-1]['result'].get('menu_window') == active:
         session._menu_reopen = call
     try:
