@@ -939,9 +939,11 @@ class Session(SpeechSettle, DesktopScreen):
             emit("action", "Action timed out · check the desktop")
             raise ValueError("Timed out")
 
-    def count_batch(self, chain, call, steps):
-        if call is getattr(self, "_menu_reopen", None) and len(steps) == 1 and steps[0].get("key") in ("menu", "shift+f10"):
-            chain["batch_limit"] = FOLLOWUP_BATCHES + 2
+    def count_batch(self, chain):
+        # Quality emits exactly one input per decision. Keep its executor
+        # and planner on the same budget, including the initial batch.
+        if getattr(self, "quality_mode", False):
+            chain["batch_limit"] = quality.ACTION_ROUNDS - 1
         chain["batches"] += 1
 
     def fresh_steps(self, call, steps, chain):
@@ -949,8 +951,6 @@ class Session(SpeechSettle, DesktopScreen):
         # fresh observation. Object identity cannot be supplied by model JSON.
         if call is getattr(self, "_menu_reopen", None) and len(steps) == 1 and steps[0].get("action") == "right_click":
             self._menu_reopen = None
-            # Reserve a single extra pair for reopening and submenu navigation.
-            chain["batch_limit"] = FOLLOWUP_BATCHES + 2
             log("menu_reopened_request")
             return steps
         # Descriptive metadata must not defeat replay protection. A model that
@@ -1314,7 +1314,7 @@ class Session(SpeechSettle, DesktopScreen):
                 chain = self.chain = {"epoch": epoch, "batches": 0, "fps": [], "at": 0.0}
             self.mark_unsettled(call, chain)
             self._precision_reference = None
-            self.count_batch(chain, call, steps)
+            self.count_batch(chain)
             annotations = self.validate_batch(steps)
             await self.refine_target(steps, epoch)
             if conflicting_history(steps):

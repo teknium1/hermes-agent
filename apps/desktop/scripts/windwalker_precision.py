@@ -55,8 +55,31 @@ def lost_detail(before, after):
     return ink(after) < 16 and ink(before) >= 64
 
 
+def row_changed(before, after, op):
+    # Identical toggles stay put when a list reorders. Compare the text beside
+    # the control, not only its glyph. Full-resolution pixels, not stream JPEGs.
+    # Double-clicking a spreadsheet cell can enter edit mode on a different
+    # record after a scroll even if the cell itself looks unchanged.
+    if op.get('action') != 'double_click' and not (op.get('action') == 'click' and op.get('small_control') is True):
+        return False
+    if not all(type(op.get(k)) is int and 0 <= op[k] <= 1000 for k in ('x', 'y')):
+        return False
+    if after is None or after.size != before.size:
+        return True
+    w, h = before.size
+    x, y = op['x'] * w // 1000, op['y'] * h // 1000
+    for left, right in ((max(0, x - 220), x - 16), (x + 16, min(w, x + 220))):
+        if left >= right:
+            continue
+        box = (left, max(0, y - 7), right, min(h, y + 8))
+        a, b = (frame.crop(box).convert('L') for frame in (before, after))
+        if sum(ImageChops.difference(a, b).histogram()[40:]) >= 64:
+            return True
+    return False
+
+
 def unchanged(before, after, op):
-    if before.size != after.size:
+    if before.size != after.size or row_changed(before, after, op):
         return False
     w, h = before.size
     x, y = op['x'] * w // 1000, op['y'] * h // 1000
