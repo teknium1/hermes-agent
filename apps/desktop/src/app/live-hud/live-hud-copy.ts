@@ -23,7 +23,7 @@ const en = {
   launchTitle: 'Hermes Windwalker — control your desktop by voice',
   setupTitle: 'Set up Hermes Windwalker',
   setupDescription:
-    'Choose how it replies, then continue. Hermes asks you to confirm in a system dialog before anything is shared.',
+    'Review what is shared, then continue. Hermes asks you to confirm in a system dialog before anything is shared.',
   shares:
     "Windwalker streams your entire desktop and microphone audio directly to Google's Gemini Live API for live processing.",
   acts: 'Windwalker can click, paste and edit without asking. It asks if it detects a sign-in or access grant, but can miss one. Hide private content and notifications. Nearby voices and media can trigger actions.',
@@ -33,8 +33,7 @@ const en = {
   renew:
     'The connection may reconnect during a session and drop for a moment. Anything you had not finished saying is not replayed: say it again.',
   pauseStop: `Pause stops sharing your screen and microphone until you resume. Use Stop or ${isMacPlatform() ? 'Ctrl+Option+Esc' : 'Ctrl+Alt+Esc'} before leaving.`,
-  speak: 'Speak back',
-  speakHint: 'Spoken replies. Off: Windwalker acts silently. Only this choice is remembered.',
+  replies: 'You speak; Windwalker never talks back. Answers and questions appear as text in this strip.',
   nextStep: 'Next: a system dialog asks you to allow sharing.',
   notNow: 'Not now',
   continue: 'Continue',
@@ -47,8 +46,8 @@ const en = {
   consentPending: 'Confirm sharing in the system dialog.',
   stopping: 'Ending the session…',
   sharing: (mode: string) => `Mic + entire desktop · ${mode}`,
-  speakMode: 'Speak back',
-  actionsOnly: 'Actions only',
+  textReplies: 'Text replies',
+  replyLabel: 'Windwalker reply',
   pausedNotice: 'Paused. Screen and microphone are not shared until you resume.',
   elapsed: (elapsed: string, cap: string) => `${elapsed} of ${cap} max · billed by Google to your API key`,
   pause: 'Pause',

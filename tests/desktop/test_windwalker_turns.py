@@ -75,7 +75,6 @@ class Base(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.events = []
         W.logfile = io.StringIO()
-        W.SPEAK = False
         self._emit = W.emit
         W.emit = lambda kind, text: self.events.append((kind, text))
         self.s = S()
@@ -336,8 +335,9 @@ class Receive(Base):
                                waiting=True, generating=False, gen_complete=True)
         self.assertNotIn("private words", str(record.call_args_list))
 
-    async def test_interruption_discards_old_instruction_and_audio(self):
+    async def test_interruption_discards_old_instruction_and_reply(self):
         self.speak("Click the green button")
+        self.s.answer = "Clicking the green"
         self.s.ws = FakeWS(
             [
                 {
@@ -350,7 +350,7 @@ class Receive(Base):
         )
         await self.s.receive()
         self.assertEqual(self.s.turn_text, "Click Next")
-        self.assertIn(("audio-flush", ""), self.events)
+        self.assertEqual(self.s.answer, "")
 
     async def run_receive(self, frames, delay=0):
         self.s.ws = FakeWS(frames, delay)
@@ -417,18 +417,21 @@ class Receive(Base):
         await self.s.handle_call(call("d", [label("three")]))
         self.assertEqual(self.responses()[3].get("scheduling"), "SILENT")
 
-    async def test_speculative_speech_does_not_play_over_queued_input(self):
-        W.SPEAK = self.s.live = True
+    async def test_speculative_speech_is_not_shown_over_queued_input(self):
+        self.s.live = True
         self.speak("Which page opened?")
-        packet = {"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": "AAAA"}}]}}}
-        self.s.ws = FakeWS([{"toolCall": {"functionCalls": [call("a", [LABEL])]}}, packet])
+        packet = {"serverContent": {"outputTranscription": {"text": "Settings."},
+                                    "modelTurn": {"parts": [{"inlineData": {"data": "AAAA"}}]}}}
+        complete = {"serverContent": {"turnComplete": True}}
+        self.s.ws = FakeWS([{"toolCall": {"functionCalls": [call("a", [LABEL])]}}, packet, complete])
         await self.s.receive()
-        self.assertNotIn(("audio-play", "AAAA"), self.events)
+        self.assertNotIn(("reply", "Settings."), self.events)
         self.s.show_label = lambda op: None
         await self.s.handle_call(self.s.queue.get_nowait())
-        self.s.ws = FakeWS([packet, {"serverContent": {"turnComplete": True}}, packet])
+        self.s.ws = FakeWS([packet, complete, packet])
         await self.s.receive()
-        self.assertEqual(self.events.count(("audio-play", "AAAA")), 1)
+        self.assertEqual(self.events.count(("reply", "Settings.")), 1)
+        self.assertFalse([k for k, _ in self.events if k.startswith("audio-")])
 
     async def test_turn_complete_is_not_the_end_of_the_action_window(self):
         self.s.live = True

@@ -1,35 +1,22 @@
 import './live-hud.css'
 
-import { useId, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import {
-  readWindwalkerPrefs,
-  saveWindwalkerPrefs,
-  startLiveHud,
-  WINDWALKER_CAP_SECONDS
-} from '@/store/live-hud'
+import { startLiveHud, WINDWALKER_CAP_SECONDS } from '@/store/live-hud'
 
 import { useLiveHudCopy } from './live-hud-copy'
 import { formatLimit } from './live-hud-format'
 
 /**
  * In-app setup before every launch: what is shared, with whom, whose key pays,
- * and the Speak back choice. This is not the consent itself — main shows the
- * native, authoritative consent dialog next, every time.
+ * and that replies are text only. This is not the consent itself — main shows
+ * the native, authoritative consent dialog next, every time.
  */
-export function WindwalkerDisclosure({
-  onSpeakChange,
-  speak
-}: {
-  onSpeakChange: (speak: boolean) => void
-  speak: boolean
-}) {
+export function WindwalkerDisclosure() {
   const copy = useLiveHudCopy()
-  const speakId = useId()
 
   return (
     <div className="windwalker-setup" data-windwalker-setup="">
@@ -56,19 +43,11 @@ export function WindwalkerDisclosure({
           <Codicon name="debug-pause" />
           <span>{copy.pauseStop}</span>
         </li>
+        <li data-windwalker-replies="">
+          <Codicon name="comment" />
+          <span>{copy.replies}</span>
+        </li>
       </ul>
-      <label className="windwalker-speak" htmlFor={speakId}>
-        <Checkbox
-          checked={speak}
-          data-windwalker-speak=""
-          id={speakId}
-          onCheckedChange={value => onSpeakChange(value === true)}
-        />
-        <span>
-          <strong>{copy.speak}</strong>
-          <span className="windwalker-speak-hint">{copy.speakHint}</span>
-        </span>
-      </label>
       <p className="windwalker-next" data-windwalker-next="">
         <Codicon name="shield" />
         <span>{copy.nextStep}</span>
@@ -80,13 +59,7 @@ export function WindwalkerDisclosure({
 /** Setup state for one launch surface. `proceed` is single-flight. */
 export function useWindwalkerLaunch() {
   const [open, setOpen] = useState(false)
-  const [speak, setSpeak] = useState(() => readWindwalkerPrefs().speak)
   const busy = useRef(false)
-
-  const launch = () => {
-    setSpeak(readWindwalkerPrefs().speak)
-    setOpen(true)
-  }
 
   const proceed = async () => {
     if (busy.current) {
@@ -94,11 +67,10 @@ export function useWindwalkerLaunch() {
     }
 
     busy.current = true
-    saveWindwalkerPrefs({ speak })
     setOpen(false)
 
     try {
-      await startLiveHud(speak)
+      await startLiveHud()
     } finally {
       busy.current = false
     }
@@ -106,11 +78,9 @@ export function useWindwalkerLaunch() {
 
   return {
     cancel: () => setOpen(false),
-    launch,
+    launch: () => setOpen(true),
     open,
-    proceed,
-    setSpeak,
-    speak
+    proceed
   }
 }
 
@@ -131,7 +101,7 @@ export function WindwalkerSetupDialog({ flow }: { flow: Launch }) {
       open={flow.open}
       title={copy.setupTitle}
     >
-      <WindwalkerDisclosure onSpeakChange={flow.setSpeak} speak={flow.speak} />
+      <WindwalkerDisclosure />
     </ConfirmDialog>
   )
 }
@@ -148,7 +118,7 @@ export function WindwalkerSetupCard({ flow }: { flow: Launch }) {
       role="dialog"
     >
       <strong className="windwalker-setup-title">{copy.setupTitle}</strong>
-      <WindwalkerDisclosure onSpeakChange={flow.setSpeak} speak={flow.speak} />
+      <WindwalkerDisclosure />
       <div className="windwalker-setup-actions">
         <Button data-windwalker-cancel="" onClick={flow.cancel} size="sm" variant="secondary">
           {copy.notNow}

@@ -24,7 +24,7 @@ import { formatClock, useElapsedSeconds } from './live-hud-format'
  * the HUD stays the plain model-agnostic chat. Launch: inline setup card, then
  * main's native consent dialog. Running: strip with status, elapsed time
  * against the session cap (usage is billed by Google; no estimate), the current
- * transcript, the last action, Pause/Resume and Stop (the regular HUD stays
+ * transcript, Windwalker's text reply, the last action, Pause/Resume and Stop (the regular HUD stays
  * open). Renders nothing unless main exposes the native liveHud bridge.
  */
 export function LiveHudPanel({ host = 'hud' }: { host?: 'hud' | 'main' }) {
@@ -113,6 +113,11 @@ export function LiveHudPanel({ host = 'hud' }: { host?: 'hud' | 'main' }) {
         </p>
       )}
       {live.transcript && live.phase !== 'error' && <p className="live-hud-transcript">{live.transcript}</p>}
+      {live.reply && live.phase !== 'error' && (
+        <p aria-label={copy.replyLabel} aria-live="polite" className="live-hud-reply" data-windwalker-reply="" role="status">
+          <Codicon name="comment" /> {live.reply}
+        </p>
+      )}
       {lastAction && live.phase !== 'error' && (
         <p className="live-hud-action" key={`${live.actions.length}:${lastAction}`}>
           <Codicon name="symbol-operator" /> {lastAction}
@@ -182,5 +187,5 @@ function stripStatus(live: ReturnType<typeof $liveHud.get>, copy: ReturnType<typ
       ? copy.stopping
       : /sharing held|ends in|renew|reconnect/i.test(live.status)
         ? live.status
-        : copy.sharing(live.speak ? copy.speakMode : copy.actionsOnly)
+        : copy.sharing(copy.textReplies)
 }

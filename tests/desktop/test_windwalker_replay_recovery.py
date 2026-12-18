@@ -29,7 +29,6 @@ class Clicker(Desk):
 class Recovery(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         W.logfile = io.StringIO()
-        W.SPEAK = False
         self._emit = W.emit
         W.emit = lambda *a_, **k: None
 

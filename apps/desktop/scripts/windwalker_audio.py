@@ -146,17 +146,9 @@ class DuplexAudio:
                     raise RuntimeError("Microphone stopped") from None
 
     def flush(self, *, discard_input=True):
+        # Input only: Windwalker never plays audio, so there is no player to drain.
         if discard_input:
             while not self.frames.empty():
                 self.frames.get_nowait()
             if self.gap:
                 self.gap.clear()
-        try:
-            self.emit("audio-flush", "")
-        except OSError:
-            # No player remains (EPIPE; EINVAL on Windows). Never skip the
-            # gateway close in Session.run.
-            pass
-
-    def play(self, data):
-        self.emit("audio-play", base64.b64encode(data).decode())

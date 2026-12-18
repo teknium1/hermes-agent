@@ -7,7 +7,6 @@ import {
   $windwalkerSlot,
   HUD_OPEN_TIMEOUT_MS,
   type LiveHudEvent,
-  readWindwalkerPrefs,
   reduceLiveHudEvent,
   resetLiveHudForTests,
   startLiveHud,
@@ -19,7 +18,7 @@ import { LiveHudPanel } from './live-hud-panel'
 
 let started: { reject: (e: Error) => void; resolve: () => void } | null = null
 const start = vi.fn(
-  (_speak: boolean) =>
+  () =>
     new Promise<void>((resolve, reject) => {
       started = { reject, resolve }
     })
@@ -107,13 +106,15 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect(text).not.toMatch(/billing continues/i)
     expect(text).toMatch(/system dialog/)
     expect(text).not.toMatch(/Agree and start/)
-    expect(container.querySelector('[data-windwalker-speak]')!.getAttribute('data-state')).toBe('unchecked')
+    // No talkback switch: Windwalker is voice in, text out.
+    expect(container.querySelector('[data-windwalker-speak]')).toBeNull()
+    expect(container.querySelector('[role="checkbox"]')).toBeNull()
+    expect(container.querySelector('[data-windwalker-replies]')!.textContent).toMatch(/never talks back.*appear as text/)
 
     await act(async () => {
       fireEvent.click(container.querySelector('[data-windwalker-continue]')!)
     })
-    expect(start).toHaveBeenCalledWith(false)
-    expect(readWindwalkerPrefs()).toEqual({ speak: false })
+    expect(start).toHaveBeenCalledWith()
     // Connecting shows the strip, never the idle launcher.
     expect(container.querySelector('[data-live-phase="starting"]')).toBeTruthy()
     expect(launchButton()).toBeNull()
@@ -124,28 +125,28 @@ describe('Hermes Windwalker (HUD host)', () => {
     expect(container.textContent).not.toContain('Confirm sharing')
   })
 
-  it('remembers only Speak back; every launch shows setup again', async () => {
+  it('shows finished answers and questions as text; new speech clears the old answer', async () => {
+    replay = snapshot({ paused: false, phase: 'live' })
     const { container } = render(<LiveHudPanel />)
-    fireEvent.click(launchButton()!)
-    fireEvent.click(container.querySelector('[data-windwalker-speak]')!)
-    await act(async () => {
-      fireEvent.click(container.querySelector('[data-windwalker-continue]')!)
-    })
-    expect(start).toHaveBeenLastCalledWith(true)
-    expect(window.localStorage.getItem('hermes.windwalker.prefs.v1')).toBe('{"speak":true}')
-
-    await emit({ kind: 'stopped', text: '' })
-    start.mockClear()
-    fireEvent.click(launchButton()!)
-    expect(screen.getByRole('dialog')).toBeTruthy()
-    expect(container.querySelector('[data-windwalker-speak]')!.getAttribute('data-state')).toBe('checked')
-    expect(start).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Text replies')
+    expect(container.querySelector('[data-windwalker-reply]')).toBeNull()
+    await emit({ kind: 'partial', text: 'What is the total?' })
+    await emit({ kind: 'reply', text: 'The total is 42.' })
+    expect(container.querySelector('[data-windwalker-reply]')!.textContent).toContain('The total is 42.')
+    expect(container.textContent).toContain('What is the total?')
+    await emit({ kind: 'partial', text: 'Open the' })
+    expect(container.querySelector('[data-windwalker-reply]')).toBeNull()
+    await emit({ kind: 'reply', text: 'Which file should I open?' })
+    expect(container.querySelector('[data-windwalker-reply]')!.textContent).toContain('Which file should I open?')
+    await emit(snapshot({ phase: 'idle' }))
+    await emit({ kind: 'reply', text: 'late' })
+    expect($liveHud.get().reply).toBe('')
   })
 
   it('double launch is single-flight', async () => {
     await act(async () => {
-      void startLiveHud(false)
-      void startLiveHud(false)
+      void startLiveHud()
+      void startLiveHud()
     })
     expect(start).toHaveBeenCalledTimes(1)
   })
@@ -154,7 +155,7 @@ describe('Hermes Windwalker (HUD host)', () => {
     render(<LiveHudPanel />)
     let rejected = false
     await act(async () => {
-      void startLiveHud(false).catch(() => {
+      void startLiveHud().catch(() => {
         rejected = true
       })
     })
@@ -189,21 +190,19 @@ describe('Hermes Windwalker (HUD host)', () => {
       error: '',
       paused: true,
       phase: 'live',
-      speak: true,
       status: 'ok'
     })
     const { container } = render(<LiveHudPanel />)
     expect($liveHud.get()).toMatchObject({
       paused: true,
-      phase: 'live',
-      speak: true
+      phase: 'live'
     })
     expect(container.querySelector('[data-live-phase="paused"]')).toBeTruthy()
     expect(container.querySelector('[data-windwalker-paused]')!.textContent).toMatch(/not shared until you resume/)
   })
 
   it('idle snapshot clears; stale events after stop do not resurrect the strip', async () => {
-    replay = snapshot({ paused: false, phase: 'live', speak: false })
+    replay = snapshot({ paused: false, phase: 'live' })
     const { container } = render(<LiveHudPanel />)
     await emit(snapshot({ phase: 'idle' }))
     await emit({ kind: 'partial', text: 'late words' })
@@ -215,7 +214,7 @@ describe('Hermes Windwalker (HUD host)', () => {
 
   it('live strip: transcript replaced, elapsed clock without estimate, pause notice, stop', async () => {
     vi.useFakeTimers()
-    replay = snapshot({ paused: false, phase: 'live', speak: false })
+    replay = snapshot({ paused: false, phase: 'live' })
     const { container } = render(<LiveHudPanel />)
     await emit({ kind: 'partial', text: 'open' })
     await emit({ kind: 'partial', text: 'open the terminal' })
@@ -258,7 +257,7 @@ describe('Hermes Windwalker (HUD host)', () => {
   })
 
   it('real failures surface and can be dismissed', async () => {
-    replay = snapshot({ paused: false, phase: 'live', speak: false })
+    replay = snapshot({ paused: false, phase: 'live' })
     const { container } = render(<LiveHudPanel />)
     await emit({ kind: 'error', text: 'Quota exhausted' })
     await emit({ kind: 'stopped', text: '' })
@@ -277,7 +276,7 @@ describe('Hermes Windwalker (HUD host)', () => {
   })
 
   it('renewal status from main is shown verbatim', async () => {
-    replay = snapshot({ paused: false, phase: 'live', speak: false })
+    replay = snapshot({ paused: false, phase: 'live' })
     const { container } = render(<LiveHudPanel />)
     await emit({ kind: 'status', text: 'Renewing connection…' })
     expect(container.querySelector('.live-hud-status')!.textContent).toBe('Renewing connection…')
@@ -294,13 +293,13 @@ describe('Hermes Windwalker (HUD host)', () => {
     )
     ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.hud = { open: hudOpen }
 
-    const pending = startLiveHud(true)
+    const pending = startLiveHud()
     await Promise.resolve()
     expect(hudOpen).toHaveBeenCalledTimes(1)
     expect(start).not.toHaveBeenCalled()
 
     resolveHudOpen!()
-    await vi.waitFor(() => expect(start).toHaveBeenCalledWith(true))
+    await vi.waitFor(() => expect(start).toHaveBeenCalledWith())
 
     started!.resolve()
     await pending
@@ -312,7 +311,7 @@ describe('Hermes Windwalker (HUD host)', () => {
     const hudOpen = vi.fn(() => new Promise<{ ok: boolean }>(() => {}))
     ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.hud = { open: hudOpen }
 
-    const pending = startLiveHud(false)
+    const pending = startLiveHud()
     const rejected = expect(pending).rejects.toThrow(/HUD did not open in time/)
     await vi.advanceTimersByTimeAsync(HUD_OPEN_TIMEOUT_MS)
     await rejected
@@ -332,7 +331,7 @@ describe('Hermes Windwalker (HUD host)', () => {
     )
     ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.hud = { open: hudOpen }
 
-    const pending = startLiveHud(false)
+    const pending = startLiveHud()
     await Promise.resolve()
     expect(hudOpen).toHaveBeenCalledTimes(1)
 
@@ -356,7 +355,7 @@ describe('Hermes Windwalker (HUD host)', () => {
 
     render(<LiveHudPanel />)
     const missing = 'Windwalker needs a Google Gemini API key. Add GEMINI_API_KEY to /h/.env and start again.'
-    await emit(snapshot({ error: missing, paused: false, phase: 'error', speak: false }))
+    await emit(snapshot({ error: missing, paused: false, phase: 'error' }))
     expect(screen.getByRole('alert').textContent).toBe(missing)
   })
 })

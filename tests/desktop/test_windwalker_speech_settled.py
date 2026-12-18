@@ -109,7 +109,6 @@ class SpeechSettled(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_user_correction_during_playback_is_not_discarded(self):
         s = self.session("Press control shift N")
-        s.duplex.play(bytes(48000))
         s.spoke_epoch = s.epoch
         s.queued = set()
         await s.enqueue_calls({"functionCalls": [call("a", KEY)]})

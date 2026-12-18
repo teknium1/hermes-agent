@@ -1,4 +1,4 @@
-"""Speech that precedes a tool call is speculative; a finished answer is not.
+"""Speech that precedes a tool call is speculative; a finished answer is shown as text.
 
 Frame order mirrors a real Live trace: a tool result, then the model speaks
 ("Actually, let's finish saving"), then sends the next tool call.
@@ -24,7 +24,7 @@ def speech(text):
 class SpeechOrder(Base):
     def setUp(self):
         super().setUp()
-        W.SPEAK = self.s.live = True
+        self.s.live = True
         self.speak("add a line and save the file")
         self.s.line("mic " + base64.b64encode(bytes(1024)).decode())
 
@@ -33,9 +33,11 @@ class SpeechOrder(Base):
         await self.s.receive()
 
     def kinds(self):
-        return [k for k, _ in self.events if k.startswith("audio-")]
+        # Voice in, text out: a shown reply is the only output; audio never plays.
+        assert not [k for k, _ in self.events if k.startswith("audio-")], self.events
+        return [k for k, _ in self.events if k == "reply"]
 
-    async def test_speak_enabled_empty_turn_is_not_silent_forever(self):
+    async def test_empty_turn_is_not_silent_forever(self):
         complete = {"serverContent": {"turnComplete": True}}
         notice = ("action", "No action taken · try rephrasing")
         await self.receive([complete])
@@ -100,7 +102,8 @@ class SpeechOrder(Base):
         s._shared_jpeg = (s.epoch, s.frame, "jpeg")
         await s.respond(call("fresh", []), {"read_only": True, "fresh_frame": True, "frame": s.frame})
         await self.receive([speech("New number"), complete])
-        self.assertEqual(self.kinds(), ["audio-play"])
+        self.assertEqual(self.kinds(), ["reply"])
+        self.assertIn(("reply", "New number"), self.events)
 
     async def test_interrupted_readback_never_nudges_a_cancelled_question(self):
         self.s.new_turn()
@@ -110,20 +113,21 @@ class SpeechOrder(Base):
         self.assertEqual(self.s.ws.out, [])
         self.assertFalse(self.s.turn_text)
 
-    async def test_speech_then_call_cancels_speculative_audio_only(self):
+    async def test_speech_then_call_cancels_speculative_reply_only(self):
         await self.receive([
             speech("Done, I saved "),
             speech("the file."),
             {"toolCall": {"functionCalls": [call("a", [LABEL])]}},
             speech(" It is saved."),
+            {"serverContent": {"turnComplete": True}},
         ])
-        self.assertEqual(self.kinds(), ["audio-play", "audio-play", "audio-flush"])
+        self.assertEqual(self.kinds(), [])
         self.assertNotIn("saved", self.s.checkpoint.reply)
         # The user's microphone audio is not part of the cancelled output.
         self.assertEqual(self.s.duplex.frames.qsize(), 1)
         self.assertEqual(self.s.queue.qsize(), 1)
 
-    async def test_finished_answer_and_replayed_call_keep_audio(self):
+    async def test_finished_answer_and_replayed_call_keep_reply(self):
         await self.receive([
             speech("The file is already saved."),
             {"serverContent": {"turnComplete": True}},
@@ -135,6 +139,7 @@ class SpeechOrder(Base):
             {"serverContent": {"turnComplete": True}},
             speech("Still saved."),
             {"toolCall": {"functionCalls": [call("c", [LABEL])]}},
+            {"serverContent": {"turnComplete": True}},
         ])
-        self.assertNotIn("audio-flush", self.kinds())
-        self.assertEqual(self.kinds().count("audio-play"), 2)
+        self.assertEqual(self.kinds(), ["reply", "reply"])
+        self.assertIn(("reply", "The file is already saved."), self.events)

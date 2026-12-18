@@ -97,19 +97,21 @@ test('packaged builds enable only when the internal flag was baked in, on suppor
 })
 
 test('consent discloses Google, the API key, direct billing and the 2 hour cap, with no estimate', () => {
-  const detail = consentDetail(false)
+  const detail = consentDetail()
   assert.match(detail, /directly to Google's Gemini Live API/)
   assert.match(detail, /Gemini API key configured for this Hermes profile/)
   assert.match(detail, /billed by Google to the account behind your API key/)
   assert.match(detail, /does not charge for it or estimate the cost/)
   assert.match(detail, /runs up to 2 hours/)
   assert.match(detail, /Pause stops sharing; Stop ends the session/)
+  assert.match(detail, /shown as text in the HUD. Windwalker never speaks/)
+  assert.doesNotMatch(detail, /Speak back/)
   assert.doesNotMatch(detail, /\$|Nous|credits|per minute|billing window|auto-renew/i)
 })
 
 test('sharing never requires minimizing terminal windows', () => {
-  assert.match(consentDetail(false, undefined, 'win32'), /Sharing does not pause automatically/)
-  assert.doesNotMatch(consentDetail(false, undefined, 'win32'), /Minimize Terminal/)
+  assert.match(consentDetail(undefined, 'win32'), /Sharing does not pause automatically/)
+  assert.doesNotMatch(consentDetail(undefined, 'win32'), /Minimize Terminal/)
   assert.equal(consentGrantsDirect({ response: 2, checkboxChecked: true }), false)
 })
 
@@ -285,7 +287,6 @@ test('live run: replay, clear->cleared, approvals, pause, graceful stop escalati
     startedAt: s.snaps().at(-1).startedAt,
     phase: 'live',
     paused: false,
-    speak: true,
     status: 'Listening',
     error: ''
   })
@@ -469,34 +470,37 @@ for (const trigger of ['suspend', 'lock-screen', 'render-process-gone', 'did-sta
   })
 }
 
-test('audio-open passes speak/silent mode and holds window unthrottled until close', async () => {
+test('voice in, text out: capture only, model audio never reaches a window, replies are forwarded as text', async () => {
   const s = setup()
   h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  // A stale renderer still passing the old talkback argument changes nothing.
   const p = h.handlers.get('hermes:live-hud:start')!(s.ev, true)
   await flush()
+  assert.equal(workerEnv(s).HUD_SPEAK, undefined)
   s.child.stdout.write(JSON.stringify({ kind: 'audio-open', text: 'speak' }) + '\n')
   await flush()
   assert.equal(s.audioHolds.acquired, 1)
   assert.equal(s.audioHolds.released, 0)
-  assert.deepEqual(s.audioCalls().at(-1)!.slice(1), ['open', 'private speak'])
+  assert.deepEqual(s.audioCalls().at(-1)!.slice(1), ['open', 'private'])
   s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
   await p
+  assert.equal('speak' in s.snaps().at(-1), false)
+  // Even an older worker emitting audio (a reconnect included) is never played.
+  for (const status of ['Listening', 'Reconnecting…', 'Listening']) {
+    s.child.stdout.write(JSON.stringify({ kind: 'status', text: status }) + '\n')
+    s.child.stdout.write(JSON.stringify({ kind: 'audio-play', text: 'AAAA' }) + '\n')
+    s.child.stdout.write(JSON.stringify({ kind: 'audio-flush', text: '' }) + '\n')
+  }
+  s.child.stdout.write(JSON.stringify({ kind: 'reply', text: 'The total is 42.' }) + '\n')
+  await flush()
+  assert.deepEqual(
+    s.audioCalls().map(c => c[1]),
+    ['open']
+  )
+  const replies = s.wc.send.mock.calls.filter((c: any) => c[0] === 'hermes:live-hud:event' && c[1]?.kind === 'reply')
+  assert.deepEqual(replies.at(-1)?.[1], { kind: 'reply', text: 'The total is 42.' })
   h.handlers.get('hermes:live-hud:stop')!(s.ev)
   assert.equal(s.audioHolds.released, 1)
-  s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
-  await flush()
-  s.child.emit('close', 0, null)
-  assert.equal(s.audioHolds.released, 1)
-
-  // Silent mode (speak=false) passes 'private silent' in QA.
-  h.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
-  const p2 = h.handlers.get('hermes:live-hud:start')!(s.ev, false)
-  await flush()
-  s.child.stdout.write(JSON.stringify({ kind: 'audio-open', text: 'silent' }) + '\n')
-  await flush()
-  assert.deepEqual(s.audioCalls().at(-1)!.slice(1), ['open', 'private silent'])
-  s.child.stdout.write(JSON.stringify({ kind: 'ready', text: 'Listening' }) + '\n')
-  await p2
   s.child.stdout.write(JSON.stringify({ kind: 'closed', text: 'Live session closed' }) + '\n')
   await flush()
   s.child.emit('close', 0, null)
@@ -818,7 +822,7 @@ test('consent and approval dialogs present Hermes Windwalker and disclose Google
     LIVE_HUD_CONSENT_MESSAGE,
     LIVE_HUD_APPROVAL_TITLE,
     LIVE_HUD_APPROVAL_MESSAGE,
-    ...(['darwin', 'win32', 'linux'] as const).flatMap(p => [consentDetail(true, undefined, p), consentDetail(false, undefined, p)])
+    ...(['darwin', 'win32', 'linux'] as const).map(p => consentDetail(undefined, p))
   ]
   assert.match(LIVE_HUD_CONSENT_MESSAGE, /Hermes Windwalker/)
   assert.deepEqual(shown.filter(s => /nous|credits|\$/i.test(s)), [])
@@ -892,12 +896,10 @@ test('Stop while consent is open with the box ticked never grants or spawns', as
   assert.equal(s.workerSpawns().length, 0)
 })
 
-test('ticked checkbox spawns HUD_WINDWALKER_DIRECT=1 and keeps the speak setting', async () => {
+test('ticked checkbox spawns HUD_WINDWALKER_DIRECT=1', async () => {
   const s = setup()
   await liveRun(s, { response: 1, checkboxChecked: true }, true)
   assert.equal(workerEnv(s).HUD_WINDWALKER_DIRECT, '1')
-  assert.equal(workerEnv(s).HUD_SPEAK, '1')
-  assert.equal(s.snaps().at(-1).speak, true)
   await endRun(s)
 })
 
@@ -908,8 +910,6 @@ test('unticked checkbox spawns HUD_WINDWALKER_DIRECT=0 even if the parent env sa
     const s = setup()
     await liveRun(s, { response: 1, checkboxChecked: false }, false)
     assert.equal(workerEnv(s).HUD_WINDWALKER_DIRECT, '0')
-    assert.equal(workerEnv(s).HUD_SPEAK, '0')
-    assert.equal(s.snaps().at(-1).speak, false)
     await endRun(s)
   } finally {
     if (saved === undefined) {
@@ -924,11 +924,9 @@ test('the renderer cannot request direct mode through IPC arguments', async () =
   const s = setup()
   await liveRun(s, { response: 1 }, { direct: true }, { direct: true, HUD_WINDWALKER_DIRECT: '1' })
   assert.equal(workerEnv(s).HUD_WINDWALKER_DIRECT, '0')
-  assert.equal(workerEnv(s).HUD_SPEAK, '0') // a non-boolean speak argument stays off too
   await endRun(s)
   await liveRun(s, { response: 1, checkboxChecked: false }, true, true)
   assert.equal(workerEnv(s).HUD_WINDWALKER_DIRECT, '0')
-  assert.equal(workerEnv(s).HUD_SPEAK, '1')
   await endRun(s)
 })
 
@@ -940,7 +938,6 @@ test('direct control does not carry over a restart; each session asks again', as
   assert.equal(s.snaps().at(-1).phase, 'idle')
   await liveRun(s, { response: 1, checkboxChecked: false }, true)
   assert.equal(workerEnv(s).HUD_WINDWALKER_DIRECT, '0')
-  assert.equal(workerEnv(s).HUD_SPEAK, '1')
   // Each start showed its own fresh, unchecked checkbox.
   const consents = h.dialog.showMessageBox.mock.calls.filter((c: any) => c[0].checkboxLabel)
   assert.equal(consents.length, 2)

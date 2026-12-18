@@ -264,9 +264,9 @@ def retire(session):
     session.begin_gap()
 
 
-def wait_for_readback(session, sc, speak):
-    """Do not play a remembered answer to an explicit read-only screen question."""
-    if not speak or not (sc.get("modelTurn") or sc.get("outputTranscription")):
+def wait_for_readback(session, sc):
+    """Do not show a remembered answer to an explicit read-only screen question."""
+    if not (sc.get("modelTurn") or sc.get("outputTranscription")):
         return False
     epoch = session.epoch
     if getattr(session, "readback_sent_epoch", None) == epoch or not session.readback_only():

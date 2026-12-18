@@ -151,7 +151,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // Live HUD: main passes --hermes-live-hud only on an opted-in QA seat (no sync IPC).
   ...(process.argv.includes('--hermes-live-hud') ? {
     liveHud: {
-      start: (speak = false) => ipcRenderer.invoke('hermes:live-hud:start', speak),
+      start: () => ipcRenderer.invoke('hermes:live-hud:start'),
       stop: () => ipcRenderer.send('hermes:live-hud:stop'),
       pause: (paused: boolean) => ipcRenderer.send('hermes:live-hud:pause', paused),
       onEvent: (fn: (data: {kind: string; text: string}) => void) => {

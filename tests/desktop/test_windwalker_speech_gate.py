@@ -254,7 +254,7 @@ class SettledWithoutTranscript(SpeechGate):
         self.assertEqual(self.asks(), [])
 
     async def test_stop_pause_or_new_turn_cancels_the_ask(self):
-        for action in ("stop", "pause", "barge", "new"):
+        for action in ("stop", "pause", "new"):
             with self.subTest(action=action):
                 self.notices.clear()
                 s = await self.refused_split()

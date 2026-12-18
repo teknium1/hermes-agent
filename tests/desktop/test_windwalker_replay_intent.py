@@ -22,7 +22,6 @@ from tests.desktop.test_windwalker_replay_recovery import Clicker, click
 class Base(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         W.logfile = io.StringIO()
-        W.SPEAK = False
         self._emit = W.emit
         W.emit = lambda *a_, **k: None
 

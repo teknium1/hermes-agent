@@ -287,8 +287,10 @@ export const LIVE_HUD_APPROVAL_TITLE = 'Windwalker wants to act'
 export const LIVE_HUD_APPROVAL_MESSAGE = 'Allow this Windwalker operation?'
 export const LIVE_HUD_APPROVAL_BUTTONS = ['Deny', 'Allow'] as const
 
+// Voice in, text out: there is no spoken-reply mode to choose.
+export const LIVE_HUD_REPLIES_DETAIL = 'Replies: shown as text in the HUD. Windwalker never speaks.'
+
 export const consentDetail = (
-  speak: boolean,
   shortcut?: EmergencyShortcut,
   platform: NodeJS.Platform = process.platform
 ) => {
@@ -296,7 +298,7 @@ export const consentDetail = (
   const stopLine = shortcut?.fallback
     ? `${primary} is in use by another app. Stop at any time with ${shortcut.label} instead.`
     : `Stop at any time with ${shortcut?.label ?? primary}.`
-  return `${LIVE_HUD_CONSENT_DETAIL}\n\n${LIVE_HUD_DIRECT_DETAIL}\n\nSpeak back: ${speak ? 'on' : 'off'}.\n\n${stopLine}`
+  return `${LIVE_HUD_CONSENT_DETAIL}\n\n${LIVE_HUD_DIRECT_DETAIL}\n\n${LIVE_HUD_REPLIES_DETAIL}\n\n${stopLine}`
 }
 
 /** Direct control only when the user confirmed AND ticked the native checkbox. Cancel never grants. */
@@ -407,7 +409,6 @@ export function registerLiveHud(
     startedAt: 0,
     phase: 'idle' as LiveHudPhase,
     paused: false,
-    speak: false,
     status: '',
     error: ''
   }
@@ -479,25 +480,13 @@ export function registerLiveHud(
     target.releaseAudioHold = undefined
   }
 
-  const workerAudio = (current: Run, kind: string, text: unknown) => {
+  const workerAudio = (current: Run, kind: string) => {
+    // Microphone capture only. Model audio is never forwarded to any window, so
+    // nothing can be heard, before or after a reconnect.
     if (kind === 'audio-open' && state.phase === 'starting') {
-      const mode = text === 'speak' || text === 'silent' ? text : state.speak ? 'speak' : 'silent'
       set({ status: 'Starting microphone…' })
       acquireAudioHold(current)
-      audio(current, 'open', process.env.HUD_QA ? `private ${mode}` : mode)
-    }
-    if (kind === 'audio-flush') {
-      audio(current, 'flush')
-    }
-    if (
-      kind === 'audio-play' &&
-      state.phase === 'live' &&
-      state.speak &&
-      !state.paused &&
-      !current.approving &&
-      typeof text === 'string'
-    ) {
-      audio(current, 'play', text)
+      audio(current, 'open', process.env.HUD_QA ? 'private' : '')
     }
   }
   // Single teardown per run; idempotent and scoped to that run.
@@ -667,7 +656,7 @@ export function registerLiveHud(
       return
     }
     if (kind.startsWith('audio-')) {
-      workerAudio(current, kind, text)
+      workerAudio(current, kind)
       return
     }
     if (kind === 'cancel-approval') {
@@ -702,7 +691,7 @@ export function registerLiveHud(
     updateWorkerState(current, kind, text)
   }
 
-  function spawnWorker(current: Run, runtime: LiveHudRuntime, wantSpeak: boolean, onLock: () => void) {
+  function spawnWorker(current: Run, runtime: LiveHudRuntime, onLock: () => void) {
     // Always explicit so an inherited HUD_WINDWALKER_DIRECT can never select direct mode.
     const direct = current.direct === true && run === current
     const hermesHome = process.env.HUD_QA ? process.env.HUD_AUTH_HOME || home : home
@@ -716,7 +705,6 @@ export function registerLiveHud(
           ...runtime.env,
           ...(packaged ? { HUD_WINDWALKER: '1' } : {}),
           HERMES_HOME: hermesHome,
-          HUD_SPEAK: wantSpeak ? '1' : '0',
           HUD_WINDWALKER_DIRECT: direct ? '1' : '0',
 
           HUD_OWNER_PID: String(process.pid)
@@ -785,7 +773,6 @@ export function registerLiveHud(
     e: Electron.IpcMainInvokeEvent,
     overlay: BrowserWindow | null,
     owner: BrowserWindow | null,
-    wantSpeak: boolean,
     gone: () => void,
     end: () => void
   ) {
@@ -798,7 +785,7 @@ export function registerLiveHud(
         type: 'question',
         title: LIVE_HUD_CONSENT_TITLE,
         message: LIVE_HUD_CONSENT_MESSAGE,
-        detail: consentDetail(wantSpeak, current.shortcut),
+        detail: consentDetail(current.shortcut),
         buttons: [...LIVE_HUD_CONSENT_BUTTONS],
         defaultId: 0,
         cancelId: 0,
@@ -842,7 +829,7 @@ export function registerLiveHud(
     }
   }
 
-  ipcMain.handle('hermes:live-hud:start', async (e, speak: unknown = false) => {
+  ipcMain.handle('hermes:live-hud:start', async e => {
     const { runtime, overlay } = await prepare(e)
     if (run) {
       throw new Error(state.phase === 'stopping' ? 'Windwalker is still stopping.' : 'Windwalker is already running.')
@@ -856,7 +843,6 @@ export function registerLiveHud(
         `Emergency stop shortcut (${labelsList}) is unavailable. Free one of these shortcuts before starting Windwalker.`
       )
     }
-    const wantSpeak = speak === true
     let settle: (error?: Error) => void = () => {}
     const done = new Promise<void>((resolve, reject) => {
       settle = error => (error ? reject(error) : resolve())
@@ -900,12 +886,11 @@ export function registerLiveHud(
       startedAt: 0,
       phase: 'starting',
       paused: false,
-      speak: wantSpeak,
       status: 'Waiting for consent',
       error: ''
     })
-    await requestConsentAndMic(current, e, overlay, owner, wantSpeak, gone, end)
-    spawnWorker(current, runtime, wantSpeak, end)
+    await requestConsentAndMic(current, e, overlay, owner, gone, end)
+    spawnWorker(current, runtime, end)
     return done
   })
 
@@ -921,10 +906,8 @@ export function registerLiveHud(
       return
     }
     if (kind === 'failed') {
-      set({ error: 'Microphone unavailable · check permissions and echo cancellation' })
+      set({ error: 'Microphone unavailable · check desktop permissions' })
       stop()
-    } else if (kind === 'barge' && !state.paused && !current.approving) {
-      write(current, 'barge')
     } else if (
       kind === 'mic' &&
       typeof data === 'string' &&

@@ -210,10 +210,11 @@ declare global {
       // HUD; native Linux only). After main's native consent dialog (every
       // launch) it streams the mic + the entire desktop directly to Google
       // (Gemini Live) using Nous credentials, and may click/type across apps.
-      // `start(speak)`: speak=true opts into spoken replies. Every HUD/main
-      // window receives the same events; on subscribe main replays a
-      // `snapshot` ({phase, paused, speak, status, error} as JSON) and
-      // `partial` carries the accumulated current transcript. Absent when the
+      // Voice in, text out: replies are never spoken. Every HUD/main window
+      // receives the same events; on subscribe main replays a `snapshot`
+      // ({phase, paused, status, error} as JSON), `partial` carries the
+      // accumulated user transcript and `reply` Windwalker's finished text
+      // answer or question. Absent when the
       // bridge is disabled — the regular HUD never depends on it.
       liveHud?: LiveHudApi
       // macOS native screenshot gesture; absent on other platforms.

@@ -157,6 +157,22 @@
   opacity: 0.5;
 }
 
+/* Windwalker never speaks: its finished answer or question is read here. */
+.live-hud-reply {
+  display: flex;
+  gap: 0.375rem;
+  align-items: flex-start;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.live-hud-reply .codicon {
+  flex: none;
+  margin-top: 0.125rem;
+}
+
 .live-hud-action {
   display: flex;
   gap: 0.375rem;
@@ -199,6 +215,12 @@
   line-height: 1.4;
   font-weight: 500;
   letter-spacing: -0.025em;
+}
+
+[data-hud-shell] .live-hud-reply {
+  font-size: 18px;
+  line-height: 1.35;
+  color: #f4f1ff;
 }
 
 [data-hud-shell] .live-hud-action {
@@ -259,6 +281,10 @@
   [data-hud-shell] .live-hud-transcript {
     font-size: 15px;
     -webkit-line-clamp: 2;
+  }
+
+  [data-hud-shell] .live-hud-reply {
+    font-size: 14px;
   }
 
   [data-hud-shell] .live-hud-action {
@@ -377,33 +403,6 @@
   margin: 0;
   font-size: 0.75rem;
   opacity: 0.75;
-}
-
-.windwalker-speak {
-  display: flex;
-  gap: 0.625rem;
-  align-items: flex-start;
-  padding: 0.5rem 0.625rem;
-  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  border-radius: 0.5rem;
-  cursor: pointer;
-  font-size: 0.8125rem;
-}
-
-.windwalker-speak [role='checkbox'] {
-  flex: none;
-  margin-top: 0.125rem;
-  border: 1px solid currentColor;
-}
-
-.windwalker-speak > span {
-  display: grid;
-  gap: 0.125rem;
-}
-
-.windwalker-speak-hint {
-  font-size: 0.75rem;
-  opacity: 0.65;
 }
 
 /* Compact HUD card: title / scrolling body / actions — three rows, three children. */

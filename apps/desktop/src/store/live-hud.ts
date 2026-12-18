@@ -2,8 +2,8 @@
  * Hermes Windwalker — an opt-in full-desktop voice mode inside the regular
  * (model-agnostic) HUD. While a session runs, the microphone and the entire
  * desktop stream directly to Google (Gemini Live) using your Gemini API key, and
- * Gemini may click/type across applications. Actions-only by default; "Speak
- * back" is an explicit opt-in.
+ * Gemini may click/type across applications. Voice in, text out: Windwalker
+ * never speaks; finished answers and questions appear as text in this strip.
  *
  * Main owns the stream (it runs the Python worker), shows the native,
  * authoritative consent dialog on every launch, and broadcasts every event to
@@ -17,7 +17,7 @@ import { atom } from 'nanostores'
 import { $hudActive, canUseHud, openHud } from '@/store/hud'
 import { isHudWindow } from '@/store/windows'
 
-export type LiveHudEventKind = 'action' | 'error' | 'partial' | 'ready' | 'snapshot' | 'status' | 'stopped'
+export type LiveHudEventKind = 'action' | 'error' | 'partial' | 'ready' | 'reply' | 'snapshot' | 'status' | 'stopped'
 
 export interface LiveHudEvent {
   kind: LiveHudEventKind | string
@@ -25,12 +25,11 @@ export interface LiveHudEvent {
 }
 
 export interface LiveHudApi {
-  /** `speak` opts into spoken replies; false = actions only. Main shows its own
-   *  consent dialog first; declining ends with an `idle` snapshot. */
-  start: (speak: boolean) => Promise<void>
+  /** Main shows its own consent dialog first; declining ends with an `idle` snapshot. */
+  start: () => Promise<void>
   stop: () => void
   pause: (paused: boolean) => void
-  /** `snapshot` events carry JSON `{phase, paused, speak, status, error}`. */
+  /** `snapshot` events carry JSON `{phase, paused, status, error}`. */
   onEvent: (fn: (event: LiveHudEvent) => void) => () => void
 }
 
@@ -38,11 +37,11 @@ export type LiveHudPhase = 'error' | 'idle' | 'live' | 'starting' | 'stopping'
 
 export interface LiveHudState {
   phase: LiveHudPhase
-  /** Whether this session was started with spoken replies. */
-  speak: boolean
   paused: boolean
   /** Accumulated current transcript from the worker — replaced, never appended. */
   transcript: string
+  /** Windwalker's latest finished text answer or question; cleared when the user speaks again. */
+  reply: string
   status: string
   /** Most recent desktop actions, newest last. */
   actions: string[]
@@ -59,7 +58,7 @@ export const IDLE_LIVE_HUD: LiveHudState = Object.freeze({
   error: '',
   paused: false,
   phase: 'idle',
-  speak: false,
+  reply: '',
   startedAt: null,
   status: '',
   transcript: ''
@@ -87,7 +86,6 @@ const SNAPSHOT_PHASES: readonly LiveHudPhase[] = ['error', 'idle', 'live', 'star
 interface LiveHudSnapshot {
   phase?: unknown
   paused?: unknown
-  speak?: unknown
   status?: unknown
   error?: unknown
   startedAt?: unknown
@@ -138,7 +136,6 @@ function applySnapshot(state: LiveHudState, text: string, now: number): LiveHudS
     error: phase === 'error' ? String(snap.error ?? '') || state.error : '',
     paused: phase === 'live' && snap.paused === true,
     phase,
-    speak: snap.speak === true,
     startedAt: resolveStartedAt(phase, snapStartedAt, state.startedAt, now),
     status: typeof snap.status === 'string' ? snap.status : state.status
   }
@@ -157,11 +154,13 @@ const EVENT_REDUCERS: Record<LiveHudEventKind, EventReducer> = {
     state.phase === 'idle' || state.phase === 'stopping'
       ? state
       : { ...state, error: text, paused: false, phase: 'error', startedAt: null },
-  partial: (state, text) => (sessionOpen(state.phase) ? { ...state, transcript: text } : state),
+  // New speech supersedes the last answer, so it is never read as the reply to the new request.
+  partial: (state, text) => (sessionOpen(state.phase) ? { ...state, reply: '', transcript: text } : state),
   ready: (state, text, now) =>
     sessionOpen(state.phase)
       ? { ...state, error: '', phase: 'live', startedAt: state.startedAt ?? now, status: text || state.status }
       : state,
+  reply: (state, text) => (sessionOpen(state.phase) ? { ...state, reply: text } : state),
   snapshot: applySnapshot,
   status: (state, text) => (state.phase === 'idle' ? state : { ...state, status: text }),
   stopped: state => (state.phase === 'error' ? state : IDLE_LIVE_HUD)
@@ -171,36 +170,6 @@ export function reduceLiveHudEvent(state: LiveHudState, event: LiveHudEvent, now
   const reducer = EVENT_REDUCERS[event.kind as LiveHudEventKind]
 
   return reducer ? reducer(state, String(event.text ?? ''), now) : state
-}
-
-// ── remembered setup ─────────────────────────────────────────────────────────
-// Only the Speak back choice is remembered. Consent is never stored: main asks
-// for it in a native dialog on every launch.
-const PREFS_KEY = 'hermes.windwalker.prefs.v1'
-const LEGACY_KEY = 'hermes.windwalker.consent.v1'
-
-export interface WindwalkerPrefs {
-  speak: boolean
-}
-
-export function readWindwalkerPrefs(): WindwalkerPrefs {
-  try {
-    const raw = window.localStorage?.getItem(PREFS_KEY) ?? window.localStorage?.getItem(LEGACY_KEY)
-    const parsed = raw ? (JSON.parse(raw) as Partial<WindwalkerPrefs>) : null
-
-    return { speak: parsed?.speak === true }
-  } catch {
-    return { speak: false }
-  }
-}
-
-export function saveWindwalkerPrefs(prefs: WindwalkerPrefs): void {
-  try {
-    window.localStorage?.setItem(PREFS_KEY, JSON.stringify({ speak: prefs.speak === true }))
-    window.localStorage?.removeItem(LEGACY_KEY)
-  } catch {
-    // Storage unavailable: the checkbox simply starts unchecked next time.
-  }
 }
 
 // ── bridge wiring ────────────────────────────────────────────────────────────
@@ -262,7 +231,7 @@ export function connectLiveHud(): () => void {
  * dialog; declining ends as `idle`. Opens the regular HUD when the shell has
  * one; without a HUD shell the main window hosts the strip itself.
  */
-export async function startLiveHud(speak = false): Promise<void> {
+export async function startLiveHud(): Promise<void> {
   const api = liveHudApi()
 
   if (!api) {
@@ -279,7 +248,7 @@ export async function startLiveHud(speak = false): Promise<void> {
   const release = connectLiveHud()
   const mine = ++generation
   clearStopFallback()
-  $liveHud.set({ ...IDLE_LIVE_HUD, phase: 'starting', speak })
+  $liveHud.set({ ...IDLE_LIVE_HUD, phase: 'starting' })
 
   const hostedByHud = !isHudWindow() && canUseHud()
 
@@ -308,7 +277,7 @@ export async function startLiveHud(speak = false): Promise<void> {
       return
     }
 
-    await api.start(speak)
+    await api.start()
   } catch (error) {
     // Stopped, declined or relaunched meanwhile: not an error worth showing.
     if (mine === generation && $liveHud.get().phase === 'starting') {

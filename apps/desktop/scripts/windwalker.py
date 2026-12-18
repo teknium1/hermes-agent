@@ -34,7 +34,7 @@ from . import windwalker_trace as trace
 def setup_worker():
     # Dedicated, single-use Desktop subprocess. Never open logs or resolve
     # credentials on module import (including test discovery).
-    global SPEAK, logfile
+    global logfile
     logfile = None
     if os.getenv("HUD_QA"):
         qa = Path(os.environ["HUD_QA"]).resolve()
@@ -45,13 +45,11 @@ def setup_worker():
             XDG_SESSION_TYPE="x11",
         )
         logfile = (qa / "full.jsonl").open("a", buffering=1)
-    SPEAK = os.getenv("HUD_SPEAK") == "1"
     # Opt-in structured diagnostics (HERMES_WINDWALKER_TRACE); no-op otherwise.
-    trace.configure(component="windwalker", qa=bool(logfile), speak=SPEAK)
+    trace.configure(component="windwalker", qa=bool(logfile))
 
 
 logfile = None
-SPEAK = False
 
 
 def log(kind, **kw):
@@ -330,10 +328,13 @@ If the user's speech asks to stop, end or quit sharing or the session, call end_
 Use only explicitly requested consequential actions. Never enter secrets or operate security prompts."""
             + ("" if direct_mode() else " Do not operate terminals or payments.")
         )
-        # Live native audio only answers in AUDIO and runs tools NON_BLOCKING: an unneeded spoken turn is billed time before the next call.
+        # Live native audio only answers in AUDIO (its sole response modality) and runs tools
+        # NON_BLOCKING: the audio is never played, only its transcript is shown, and every
+        # unneeded reply is billed time before the next call.
         + " For action requests, use the desktop tool instead of coaching. For guidance, point with labels without operating the app. Never claim an unverified result."
-        + (" Work silently. No preambles, progress narration or routine confirmations. Speak only to answer a question, give a requested report or resolve a blocker. Give the requested value first, without recapping actions. On follow-up questions about the screen, first call desktop with steps [{\"action\":\"observe\"}] and wait for its image BEFORE speaking. This is read-only. The same requested result may have changed. Never quote an earlier image. Quote a value only if the current screen clearly connects it to that result. If absent or unreadable, say so and stop. Never substitute unrelated numbers or guess why an action failed."
-           if SPEAK else " The user cannot hear you: your audio is never played. Answer speech and tool results only with tool calls; when done, blocked or unsure, end the turn without words."),
+        + " The user cannot hear you: your audio is never played; your words are shown as text on screen."
+        " Work silently. No preambles, progress narration or routine confirmations. Reply only to answer a question, give a requested report, ask a needed clarifying question or explain a blocker, in one short sentence."
+        " Give the requested value first, without recapping actions. On follow-up questions about the screen, first call desktop with steps [{\"action\":\"observe\"}] and wait for its image BEFORE replying. This is read-only. The same requested result may have changed. Never quote an earlier image. Quote a value only if the current screen clearly connects it to that result. If absent or unreadable, say so and stop. Never substitute unrelated numbers or guess why an action failed.",
         "tools": [
             {
                 "name": "desktop",
@@ -431,7 +432,7 @@ class Session(SpeechSettle, DesktopScreen):
         self.attempted = []
         self.dispatching = None
         self.no_action_epoch = None
-        self.answered_audio_epoch = None
+        self.answered_epoch = None
         self.last_call = 0.0
         self.used = True
         self.duplex = DuplexAudio(emit)
@@ -449,8 +450,10 @@ class Session(SpeechSettle, DesktopScreen):
         self.cancelled = set()
         self.queue = a.Queue()
         self.executing_epoch = self.quiet_epoch = None
-        # Epoch of audio played since the last turnComplete, if any.
+        # Epoch of reply text heard since the last turnComplete, if any; the
+        # text itself waits there until the turn completes.
         self.spoke_epoch = None
+        self.answer = ""
         self.inflight = None
         self.beat = time.monotonic()
         self.stdin_buf = b""
@@ -547,7 +550,7 @@ class Session(SpeechSettle, DesktopScreen):
 
     def interrupt(self, *, rotating=False):
         # Invalidate queued actions immediately; reopening requires fresh speech.
-        self.checkpoint.reply = self.pending_transcript = ""
+        self.checkpoint.reply = self.pending_transcript = self.answer = ""
         self.epoch += 1
         self.intent_reset()
         self.turn_text = ""
@@ -699,11 +702,6 @@ class Session(SpeechSettle, DesktopScreen):
         if line.startswith("mic "):
             self.duplex.feed(line[4:], self.listening(), self.holdable())
             return
-        if line == "barge":
-            if self.listening():
-                log("barge")
-                self.interrupt()
-            return
         if line == "heartbeat":
             self.beat = time.monotonic()
         elif line == "stop":
@@ -753,7 +751,7 @@ class Session(SpeechSettle, DesktopScreen):
         self.check_missing_rest(now)
         if self.waiting_for_rest():
             return
-        # Live may finish a spoken reply well before sending the tool call.
+        # Live may finish a reply well before sending the tool call.
         # Do not invite the user to repeat while we can still act on this turn.
         if (self.no_action_epoch == self.epoch and not self.turn_open and not self.used
                 and self.listening() and self.queue.empty() and self.executing_epoch is None
@@ -1438,12 +1436,26 @@ class Session(SpeechSettle, DesktopScreen):
             self.go_away.set()
             log("go_away")
 
-    def record_reply(self, transcript):
-        if isinstance(transcript, dict) and transcript.get("text"):
+    def record_reply(self, transcript, sc=None):
+        if isinstance(transcript, dict) and isinstance(transcript.get("text"), str) and transcript["text"]:
             trace.transcript("assistant", transcript["text"], epoch=self.epoch)
             log("reply")
             if not self.await_speech and self.holdable():
                 self.checkpoint.heard_reply(transcript["text"])
+            if self.listening() and self.turn_text and not (sc or {}).get("interrupted"):
+                if self.spoke_epoch != self.epoch:
+                    self.answer = ""
+                self.answer = (self.answer + transcript["text"])[-600:]
+                self.spoke_epoch = self.epoch
+                self.no_action_epoch = None
+
+    def show_answer(self):
+        # A finished reply to this turn: an answer, a clarifying question or a blocker.
+        text = " ".join(self.answer.split())
+        self.answer = ""
+        if text and self.spoke_epoch == self.epoch and self.quiet_epoch != self.epoch:
+            self.answered_epoch = self.epoch
+            emit("reply", text)
 
     async def enqueue_calls(self, tc):
         if isinstance(tc, dict):
@@ -1512,16 +1524,15 @@ class Session(SpeechSettle, DesktopScreen):
 
     def cancel_speculative_speech(self):
         # Speech in the same unfinished model turn as new action predicts its
-        # outcome ("Done, I saved it"). Drop what the player still holds and
-        # its transcript; the result decides what is said next. A finished
-        # answer (turnComplete) and the user's microphone are untouched.
+        # outcome ("Done, I saved it"). Drop its unshown text; the result
+        # decides what is shown next. A finished answer (turnComplete) and the
+        # user's microphone are untouched.
         if self.spoke_epoch != self.epoch:
             return
         log("speech_before_action", frame=self.frame)
         self.spoke_epoch = None
         self.quiet_epoch = self.epoch
-        self.checkpoint.reply = ""
-        self.duplex.flush(discard_input=False)
+        self.checkpoint.reply = self.answer = ""
 
     def speculative_reply(self, sc):
         # Suppress a whole speculative utterance, not just the leading syllables.
@@ -1587,37 +1598,16 @@ class Session(SpeechSettle, DesktopScreen):
             await self.enqueue_calls(obj.get("toolCall"))
             if self.paused:
                 continue
-            if self.speculative_reply(sc) or live_transport.wait_for_readback(self, sc, SPEAK):
-                mt = None
-            else:
-                self.record_reply(sc.get("outputTranscription"))
-                mt = sc.get("modelTurn")
-            if mt:
-                self.last_output = time.monotonic()
-            parts = mt.get("parts") if isinstance(mt, dict) else None
-            for part in parts if isinstance(parts, list) else []:
-                if (
-                    SPEAK
-                    and isinstance(part, dict)
-                    and isinstance(part.get("inlineData"), dict)
-                ):
-                    try:
-                        data = base64.b64decode(part["inlineData"]["data"])
-                    except (KeyError, TypeError, ValueError):
-                        log("malformed")
-                        continue
-                    if (
-                        not self.listening()
-                        or not self.turn_text
-                        or sc.get("interrupted")
-                    ):
-                        continue
-                    self.duplex.play(data)
-                    self.spoke_epoch = self.answered_audio_epoch = self.epoch
-                    self.no_action_epoch = None
-                    log("playback")
+            # Voice in, text out: model audio is never played. Its transcript
+            # is held until the turn completes, so speech a tool call overtakes
+            # is never shown as if it were the outcome.
+            if not (self.speculative_reply(sc) or live_transport.wait_for_readback(self, sc)):
+                if sc.get("modelTurn") or sc.get("outputTranscription"):
+                    self.last_output = time.monotonic()
+                self.record_reply(sc.get("outputTranscription"), sc)
             if sc.get("turnComplete"):
                 log("complete")
+                self.show_answer()
                 self.quiet_epoch = self.spoke_epoch = None
                 self.turn_open = False
                 await live_transport.prompt_readback(self, sc, emit, log)
@@ -1630,7 +1620,7 @@ class Session(SpeechSettle, DesktopScreen):
                     and self.queue.empty()
                     and not self.paused
                     and self.turn_text.strip()
-                    and self.answered_audio_epoch != self.epoch
+                    and self.answered_epoch != self.epoch
                 ):
                     self.no_action_epoch = self.epoch
 
