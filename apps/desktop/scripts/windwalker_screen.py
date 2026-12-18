@@ -1257,6 +1257,12 @@ class DesktopScreen:
         return self.size[0] / native[0] if native else 1.0
 
     def point(self, op, size):
+        # A second 0..1000 round trip loses up to two pixels at 4K.
+        # Keep validation and delivery on the same pixel, scaling its centre
+        # for logical coordinates (e.g. a Retina capture).
+        crop = getattr(self, "quality_pixel", None)
+        if crop and crop[0] == (op.get("action"), op.get("x"), op.get("y")):
+            return tuple((2 * p + 1) * n // (2 * src) for p, n, src in zip(crop[1], size, crop[2]))
         return tuple(
             min(n - 1, number(op[k]) * n // 1000) for k, n in zip(("x", "y"), size)
         )

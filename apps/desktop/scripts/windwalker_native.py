@@ -899,12 +899,7 @@ class NativeScreen(DesktopScreen):
     def native_point(self, op) -> tuple[int, int]:
         if not self.native_size:
             raise ValueError("No current frame")
-        from .windwalker_screen import number
-
-        w, h = self.native_size
-        return min(w - 1, number(op["x"]) * w // 1000), min(
-            h - 1, number(op["y"]) * h // 1000
-        )
+        return self.point(op, self.native_size)
 
     @staticmethod
     def hit(elements, x: int, y: int):
