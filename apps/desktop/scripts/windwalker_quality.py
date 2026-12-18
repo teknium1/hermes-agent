@@ -185,7 +185,9 @@ async def begin_request(session, client, pcm, emit, epoch, interrupted):
 async def run_steps(session, client, epoch, actions, split, words, before, interrupted, pcm, history, emit, log):
     menu_retry = False
     row_retries = 0
-    for index in range(10):
+    # Reserve a read-only decision for a final refresh or save receipt.
+    action_rounds = 10
+    for index in range(action_rounds + 1):
         session.guard(epoch)
         session.acted_at = time.monotonic()
         if not await session.observe_after_action(epoch):
@@ -217,6 +219,8 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
             break
         if op is None:
             return finish_reply(obj, emit)
+        if index == action_rounds:
+            break
         # The next iteration already captures a fresh frame. A look isn't input:
         # don't route it through the live executor's expired follow-up chain.
         if isinstance(op, dict) and op.get('action') == 'observe':
@@ -260,10 +264,22 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
 
 
 def continue_after_step(history, result, active, log):
+    if (history[-1]['step']['action'] == 'key' and result.get('attempted') == 0
+            and result.get('correctable_reason') == 'Invalid key'):
+        log('quality_key_correction')
+        history[-1]['result']['invalid_key'] = True
+        history[-1]['result']['note'] = (
+            'No input occurred. Use one corrected key name (up, down, left, right, home, end, '
+            'enter, escape) or a single chord like ctrl+s. Never combine successive keys.'
+        )
+        return True
     # Only a refused (never delivered) submenu click immediately after reopening.
     # Do not retry the same input or relax duplicate handling for edits.
     if not result.get('duplicate'):
         return not result.get('error')
+    # A rejected key didn't change the menu. Keep the reopen receipt in scope.
+    if len(history) >= 2 and history[-2]['result'].get('invalid_key'):
+        history = history[:-2] + history[-1:]
     if not active or len(history) < 3 or history[-3]['result'].get('menu_window') != active:
         return False
     previous, current = history[-2:]

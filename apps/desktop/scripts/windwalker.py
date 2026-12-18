@@ -1436,6 +1436,7 @@ class Session(SpeechSettle, DesktopScreen):
                 "attempted": 0,
                 "verified": False,
                 "outcome": "not_attempted",
+                "correctable_reason": reason,
                 "error": f"{reason}. Nothing was sent.",
                 "hint": (REFUSAL_HINTS.get(reason, "") if reason in PRE_DISPATCH_REASONS
                          else FOLLOWUP_HINTS.get(reason, "Re-aim from the latest screen."))
