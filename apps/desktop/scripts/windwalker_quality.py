@@ -255,6 +255,7 @@ def document_title(session, active):
 async def run_steps(session, client, epoch, actions, split, words, before, interrupted, pcm, history, emit, log):
     menu_source = None
     row_source = None
+    tab_return = None
     menu_changes = 0
     row_retries = 0
     # Reserve a read-only decision for a final refresh or save receipt.
@@ -268,6 +269,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         focus = session._shared_jpeg[3].get('focus')
         title = await asyncio.to_thread(document_title, session, active)
         session.guard(epoch)
+        tab_return = check_tab_return(session, tab_return, active, title, ref, log)
         emit('action', 'Checking screen…')
         if split:
             if before is not None and active != interrupted[0]:
@@ -302,15 +304,13 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         op = obj.get('step')
         if op is None:
             return finish_reply(obj, emit)
-        if index == ACTION_ROUNDS:
-            break
         # The next iteration already captures a fresh frame. A look isn't input:
         # don't route it through the live executor's expired follow-up chain.
-        if isinstance(op, dict) and op.get('action') == 'observe':
+        if index < ACTION_ROUNDS and isinstance(op, dict) and op.get('action') == 'observe':
             if refresh_requested(history, log, index):
                 continue
             break
-        if not isinstance(op, dict) or op.get('action') not in actions or session.readback_only():
+        if index == ACTION_ROUNDS or not isinstance(op, dict) or op.get('action') not in actions or session.readback_only():
             break
         latest = current_image(session, epoch)
         moved, ref = check_menu(session, history, image, latest, op, ref, log, index)
@@ -343,6 +343,13 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         session.guard(epoch)
         log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
         history.append({'step': step, 'result': step_receipt(result, log)})
+        if unsent_tab_click(step, result):
+            tab_return = (active, title, ref, focus, step)
+            history[-1]['result'].update(document_changed=True, note='Tab changed before the click. Click NOT sent. '
+                'Return to the intended tab and verify prior edits there. Do not retype them.')
+            row_source = active, image
+            emit('action', 'Tab changed. Checking again…')
+            continue
         if late_menu_change(history, result, menu_changes):
             menu_changes += 1
             log('quality_menu_changed_at_dispatch', index=index)
@@ -353,6 +360,33 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         if not continue_after_step(history, result, active, log):
             break
     emit('reply', stopped_message(history))
+
+
+def check_tab_return(session, pending, active, title, ref, log):
+    # Only the specific never-dispatched click can be reconsidered. Require
+    # the original window, title and tab strip on a fresh observation.
+    if not pending or not session.chain or not session.chain.get('refused'):
+        return
+    wid, old_title, original, focus, step = pending
+    if (wid, old_title) != (active, title) or ref.size != original.size or not focus:
+        return
+    from .windwalker_intent import refused_identity
+    refused = session.chain['refused']
+    if refused[-1] != refused_identity([step]):
+        return
+    left, top, right, bottom = (v * n // 1000 for v, n in zip(focus, ref.size * 2))
+    box = left, top, right, min(top + 120, bottom)
+    delta = ImageChops.difference(original.crop(box), ref.crop(box)).convert('L')
+    if sum(delta.histogram()[12:]) < 128:
+        refused.pop()
+        log('quality_tab_restored')
+        return None
+    return pending
+
+
+def unsent_tab_click(step, result):
+    return (step['action'] == 'click' and result.get('attempted') == 0
+            and result.get('correctable_reason') == 'Document changed before input')
 
 
 def stopped_message(history):

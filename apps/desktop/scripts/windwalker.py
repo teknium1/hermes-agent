@@ -917,6 +917,10 @@ class Session(SpeechSettle, DesktopScreen):
         _, image, active = shot
         reference = getattr(self, "_precision_reference", None)
         self._precision_reference = None
+        document = getattr(self, "quality_document", None)
+        if document and document[0] == epoch and str(active) == str(document[1]):
+            if precision.tab_highlight_moved(reference, image, document[3]):
+                raise ValueError("Document changed before input")
         if reference is not None and not precision.unchanged(reference, image, op):
             raise ValueError("Target changed")
         if self.expected is not None and str(active) != str(self.expected):
