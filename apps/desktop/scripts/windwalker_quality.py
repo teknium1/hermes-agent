@@ -88,7 +88,7 @@ async def decide_openai(client, image, words, history, actions, before=None, *, 
     decision = await request_json(client, body)
     step = decision.get('step') if isinstance(decision, dict) else None
     if isinstance(step, dict):
-        recovered = await relocate_invalid_point(client, body, image, step, log)
+        recovered = await relocate_point(client, body, image, step, log)
         if recovered:
             decision[_CROP_POINT] = recovered
     if isinstance(step, dict) and needs_zoom(step, history):
@@ -104,7 +104,7 @@ def just_opened_after_copy(history):
             and history[-1]['result'].get('delivered') == 1)
 
 
-async def relocate_invalid_point(client, body, image, step, log):
+async def relocate_point(client, body, image, step, log):
     # A model may switch to screenshot pixels mid-turn. Never guess the units
     # or clamp an invalid estimate onto a different control. Ask once for
     # the named target alone on this same frame, then use normal validation.
@@ -113,10 +113,36 @@ async def relocate_invalid_point(client, body, image, step, log):
     target = step.get('target')
     if not isinstance(target, str) or not target.strip():
         return
-    if not any(type(step.get(k)) is int and step[k] > 1000 for k in 'xy'):
+    raw = step.get('x'), step.get('y')
+    if not all(type(v) is int and v >= 0 for v in raw):
         return
     width, height = image.size
-    point = await locate_crop(client, body, image, step, 0, 0, width, height, 1)
+    if max(raw) <= 1000:
+        # A pixel pair can pass normalized range checks. Accept a correction
+        # only if an independent location actually corroborates pixel units.
+        # Links already have their own row-aware refinement.
+        # Do not ask for unique locations of generic folder backgrounds.
+        if not re.search(r'\w\.[\w-]{1,12}\b', target):
+            return
+        if step['action'] != 'right_click' or needs_zoom(step) or raw[0] >= width or raw[1] >= height:
+            return
+        expected = tuple(v * n // 1000 for v, n in zip(raw, image.size))
+        if max(abs(a - b) for a, b in zip(raw, expected)) < 80:
+            return
+        point = await locate_crop(client, body, image, step, 0, 0, width, height, 1)
+        delta = max(abs(a - b) for a, b in zip(raw, point))
+        if delta > 24:
+            # Icon vs caption can differ by a full line or more. Only resolve
+            # a wide disagreement if the raw hypothesis is much closer and a
+            # second, magnified view confirms the target there.
+            if delta > 96 or max(abs(a - b) for a, b in zip(expected, point)) < 4 * delta:
+                return
+            zoom = await locate_crop(client, body, image, step, *raw, 360, 190, 2)
+            if min(max(abs(a - b) for a, b in zip(candidate, zoom)) for candidate in (point, raw)) > 16:
+                raise ValueError('Control disagreement')
+            point = zoom
+    else:
+        point = await locate_crop(client, body, image, step, 0, 0, width, height, 1)
     step['x'], step['y'] = (round((p + .5) * 1000 / n) for p, n in zip(point, image.size))
     log('quality_point_relocated')
     return (step['action'], step['x'], step['y']), tuple(point), image.size
