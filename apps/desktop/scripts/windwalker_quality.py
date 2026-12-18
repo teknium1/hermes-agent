@@ -254,9 +254,30 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         session.guard(epoch)
         log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
         history.append({'step': step, 'result': {k: result.get(k) for k in ('delivered', 'error', 'outcome')}})
-        if result.get('error') or result.get('duplicate'):
+        if not continue_after_step(history, result, active, log):
             break
     emit('reply', 'Could not verify the target or result.')
+
+
+def continue_after_step(history, result, active, log):
+    # Only a refused (never delivered) submenu click immediately after reopening.
+    # Do not retry the same input or relax duplicate handling for edits.
+    if not result.get('duplicate'):
+        return not result.get('error')
+    if not active or len(history) < 3 or history[-3]['result'].get('menu_window') != active:
+        return False
+    previous, current = history[-2:]
+    if previous['step']['action'] != 'right_click' or previous['result']['delivered'] != 1:
+        return False
+    if current['step']['action'] != 'click' or result.get('attempted') != 0:
+        return False
+    log('quality_menu_alternative')
+    current['result']['note'] = (
+        'Click was NOT sent. Inspect the reopened menu. Do not repeat the click or change '
+        'coordinates to retry it. If the submenu is clearly visible, navigate to it with '
+        'keyboard arrows, Home or End, then click the requested item when visible.'
+    )
+    return True
 
 
 async def dispatch(session, call, history, active):
