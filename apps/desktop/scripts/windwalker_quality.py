@@ -231,6 +231,20 @@ async def begin_request(session, client, pcm, emit, epoch, interrupted):
     return words, history, interrupted[2] if history else None
 
 
+async def observe_decision(session, epoch):
+    if await session.observe_after_action(epoch):
+        return current_image(session, epoch)
+    return None
+
+
+def document_title(session, active):
+    # Compare locally only. Neither title nor path belongs in the model history.
+    if not active:
+        return None
+    read = getattr(session, 'tab_window_title', None) or getattr(session, 'window_title', None)
+    return read(int(active)) if read else None
+
+
 async def run_steps(session, client, epoch, actions, split, words, before, interrupted, pcm, history, emit, log):
     menu_source = None
     row_source = None
@@ -240,12 +254,12 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
     for index in range(ACTION_ROUNDS + 1):
         session.guard(epoch)
         session.acted_at = time.monotonic()
-        if not await session.observe_after_action(epoch):
-            break
-        image = current_image(session, epoch)
+        image = await observe_decision(session, epoch)
         if image is None:
             break
         ref, active = session.recent[-1], session.active
+        title = await asyncio.to_thread(document_title, session, active)
+        session.guard(epoch)
         emit('action', 'Checking screen…')
         if split:
             if before is not None and active != interrupted[0]:
@@ -256,8 +270,17 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         else:
             obj = await decide(client, image, pcm, history, actions)
         session.guard(epoch)
+        latest_title = await asyncio.to_thread(document_title, session, active)
+        session.guard(epoch)
         if not isinstance(obj, dict) or active != session.active:
             break
+        if title and title != latest_title:
+            log('quality_document_changed', index=index)
+            history.append({'step': {'action': 'observe'}, 'result': {'delivered': 0,
+                            'note': 'Document changed during inference. No input sent. Recheck the requested tab before editing.'}})
+            menu_source = row_source = None
+            emit('action', 'Document changed. Checking again…')
+            continue
         if not index and not split:
             words = obj.get('transcript')
             if not isinstance(words, str) or not words.strip():
@@ -306,7 +329,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         session.quality_before_type = (active, image) if step['action'] == 'type' else None
         session.quality_reference = ref
         call = {'name': 'desktop', 'id': f'q{epoch}-{index}', 'args': {'steps': [step]}}
-        result = await dispatch(session, call, history, active)
+        result = await dispatch_document(session, call, history, active, epoch, title)
         menu_source = right_click_source(step, result, active, image)
         session.guard(epoch)
         log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
@@ -320,7 +343,13 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
             continue
         if not continue_after_step(history, result, active, log):
             break
-    emit('reply', 'Could not verify the target or result.')
+    emit('reply', stopped_message(history))
+
+
+def stopped_message(history):
+    if history and str(history[-1]['result'].get('error', '')).startswith('Document changed before input'):
+        return 'The active document changed. I stopped before sending that input.'
+    return 'Could not verify the target or result.'
 
 
 MENU_CHANGED = ('Menu changed before click; click NOT sent. Inspect current view. '
@@ -450,6 +479,14 @@ def clipboard_receipt(step):
     finally:
         if monitor:
             monitor[1]()
+
+
+async def dispatch_document(session, call, history, active, epoch, title):
+    session.quality_document = (epoch, active, title) if title else None
+    try:
+        return await dispatch(session, call, history, active)
+    finally:
+        session.quality_document = None
 
 
 async def dispatch(session, call, history, active):

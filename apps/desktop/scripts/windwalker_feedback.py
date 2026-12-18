@@ -21,6 +21,7 @@ REFUSAL_HINTS = {
     "App not found": "No installed app matched that name.",
     "Ambiguous app": "Multiple apps matched; ask for the full name.",
     "App name required": "Ask which app to open.",
+    "Document changed before input": "The active document changed. Recheck the intended tab before editing.",
     "Target changed": "The screen changed; wait for the next instruction.",
     "Target changed; wait for a new instruction": "The screen changed; wait for the next instruction.",
     "Focus changed before input": "Another window took focus; ask the user to repeat.",
@@ -57,7 +58,7 @@ def refusal_reason(exc):
 
 # Lookup misses that the window code raises before any input. With no
 # mark() during the step they prove nothing reached the desktop.
-PRE_DISPATCH_REASONS = frozenset({"No window", "Ambiguous window"}) | TAB_PRE_DISPATCH
+PRE_DISPATCH_REASONS = frozenset({"No window", "Ambiguous window", "Document changed before input"}) | TAB_PRE_DISPATCH
 
 
 def refusal(reason, delivered=0, attempted=None):
