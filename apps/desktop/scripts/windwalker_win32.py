@@ -486,12 +486,36 @@ def primary_capture():
     return _physical(user, grab)
 
 
+_GUI_INMENUMODE, _GUI_POPUPMENUMODE = 0x04, 0x10
+
+
+def _menu_owner(user, root):
+    """Top-level window whose thread opened the native menu ``root``; None for any other window.
+
+    A Win32 popup menu (class ``#32768``) has no window owner: GA_ROOTOWNER returns the menu
+    itself. Its owner is recorded only in the menu thread's GUITHREADINFO.hwndMenuOwner while
+    that thread is in menu mode."""
+    name = c.create_unicode_buffer(16)
+    if not user.GetClassNameW(wt.HWND(root), name, len(name)) or name.value != "#32768":
+        return None
+    tid = user.GetWindowThreadProcessId(wt.HWND(root), None)
+    info = _ThreadInfo()
+    info.size = c.sizeof(info)
+    if not tid or not user.GetGUIThreadInfo(tid, c.byref(info)):
+        return None
+    menu_owner = info.rest[1]  # hwndMenuOwner (rest = capture, menu owner, move/size, caret)
+    if not info.flags & (_GUI_INMENUMODE | _GUI_POPUPMENUMODE) or not menu_owner:
+        return None
+    return int(user.GetAncestor(wt.HWND(menu_owner), _GA_ROOT) or menu_owner)
+
+
 def point_owner(x, y):
     """What a physical-pixel click at (x, y) would hit, as the driver resolves it.
 
     Returns ``{"window_id", "pid", "root_owner", "foreground"}``. cua-driver's
     desktop-scope click uses WindowFromPoint + GA_ROOT; this mirrors it so the
-    caller can refuse a point covered by another window before dispatch.
+    caller can refuse a point covered by another window before dispatch. An open
+    native menu reports the window that opened it as ``root_owner``.
     """
     if sys.platform != "win32":
         raise OSError("Windows desktop required")
@@ -503,6 +527,8 @@ def point_owner(x, y):
             raise OSError("No window at point")
         root = user.GetAncestor(hit, _GA_ROOT) or hit
         owner = user.GetAncestor(root, _GA_ROOTOWNER) or root
+        if int(owner) == int(root):
+            owner = _menu_owner(user, int(root)) or owner
         fg = user.GetForegroundWindow()
         # HWND restype is c_void_p: ctypes returns a plain int or None.
         return {
@@ -513,6 +539,62 @@ def point_owner(x, y):
         }
 
     return _physical(user, probe)
+
+
+_MOUSE_MOVE, _MOUSE_LEFTDOWN, _MOUSE_LEFTUP = 0x0001, 0x0002, 0x0004
+_MOUSE_VIRTUALDESK, _MOUSE_ABSOLUTE = 0x4000, 0x8000
+_SM_XVIRTUALSCREEN = 76  # .. 79: x, y, width, height of the virtual desktop
+
+
+def mouse_events(x, y, count, desk):
+    """(dx, dy, flags) SendInput records for ``count`` left clicks at physical (x, y).
+
+    Only the move carries absolute coordinates, normalized over the virtual desktop
+    ``desk = (left, top, width, height)`` exactly as the driver's own click does."""
+    left, top, width, height = desk
+    nx = min(65535, max(0, (int(x) - left) * 65535 // max(1, width - 1)))
+    ny = min(65535, max(0, (int(y) - top) * 65535 // max(1, height - 1)))
+    move = (nx, ny, _MOUSE_MOVE | _MOUSE_ABSOLUTE | _MOUSE_VIRTUALDESK)
+    return [move, (0, 0, _MOUSE_LEFTDOWN), (0, 0, _MOUSE_LEFTUP)] * max(1, int(count))
+
+
+def _inject_mouse(events):  # pragma: no cover - needs Windows
+    class MOUSEINPUT(c.Structure):
+        _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD), ("dwFlags", wt.DWORD),
+                    ("time", wt.DWORD), ("dwExtraInfo", c.c_size_t)]
+
+    class _U(c.Union):
+        _fields_ = [("mi", MOUSEINPUT), ("pad", c.c_byte * 32)]
+
+    class INPUT(c.Structure):
+        _fields_ = [("type", wt.DWORD), ("u", _U)]
+
+    arr = (INPUT * len(events))()
+    for i, (dx, dy, flags) in enumerate(events):
+        arr[i].type = 0  # INPUT_MOUSE
+        arr[i].u.mi = MOUSEINPUT(dx, dy, 0, flags, 0, 0)
+    return c.windll.user32.SendInput(len(events), arr, c.sizeof(INPUT))
+
+
+def _virtual_desk():  # pragma: no cover - needs Windows
+    user = _user32()
+    return _physical(user, lambda: tuple(user.GetSystemMetrics(_SM_XVIRTUALSCREEN + i) for i in range(4)))
+
+
+def send_click(wid, pid, x, y, count, guard, popup, user=None, inject=None, desk=None):
+    """Left click at physical (x, y) into ``popup``, an open menu of the verified foreground ``wid``.
+
+    The driver's desktop-scope click first forces its hit window to the foreground. A menu is
+    never the foreground window, and taking foreground from its owner ends menu mode, so the
+    menu vanished before the click. Here the owner keeps the foreground and the click is plain
+    system input at the point, which the open menu receives. Never resent."""
+    def checked():
+        if point_owner(x, y)["window_id"] != popup:
+            raise ValueError("Target changed")  # the menu closed or moved: nothing sent
+        guard()
+
+    events = mouse_events(x, y, count, desk or _virtual_desk())
+    return _deliver(wid, pid, events, checked, user, inject or _inject_mouse, "Click not confirmed")
 
 
 def _bounds(user, dwm, h):

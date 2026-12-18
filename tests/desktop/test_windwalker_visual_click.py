@@ -142,8 +142,10 @@ class VisualClick(unittest.TestCase):
     def test_same_app_popup_may_take_the_click_but_not_a_protected_one(self):
         self.hit = owner(window_id=11, root_owner=10)
         s = self.seeded([])
-        s.act({"action": "click", "x": 500, "y": 500}, 0)
-        self.assertEqual(len(s.points()), 1)
+        with mock.patch.object(api, "send_click", return_value=True) as direct:
+            s.act({"action": "click", "x": 500, "y": 500}, 0)
+        self.assertEqual(direct.call_count, 1)  # into the popup, never the driver's activating click
+        self.assertFalse(s.points())
         self.apps.append(win(11, 100, "Enter password", z=6))
         s = WinFake(self.apps)
         s.focused = lambda: {"pid": 100, "window_id": 10}

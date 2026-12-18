@@ -998,6 +998,8 @@ class NativeScreen(DesktopScreen):
     def align_tab(self, op, elements, x, y):
         # Resolve a named control against the current tree before risk checks.
         # Never substitute a differently named button after a page change.
+        if sys.platform == "win32" and self.native_size and self.popup_over(x, y):
+            return x, y  # an open menu covers the point: the window tree below is not the target
         if sys.platform == "win32" and self.native_size:
             request = self.tab_target(op)
             if request:
@@ -1083,11 +1085,22 @@ class NativeScreen(DesktopScreen):
         self.expected = str(wid)
         self.expected_parent = None
 
-    def point_guard(self, wid: int, pid: int, x: int, y: int, geometry=None) -> None:
+    def popup_over(self, x: int, y: int) -> bool:
+        """True when another top-level window (an open menu or dropdown) covers physical (x, y)."""
+        from .windwalker_win32 import point_owner
+
+        try:
+            hit = point_owner(x, y)
+        except OSError:
+            return False
+        return bool(hit["foreground"]) and hit["window_id"] != hit["foreground"]
+
+    def point_guard(self, wid: int, pid: int, x: int, y: int, geometry=None) -> dict:
         """Refuse unless a physical click at (x, y) lands in the focused, expected top-level window.
 
         Mirrors the driver's WindowFromPoint + GA_ROOT resolution, so covered points, the HUD, another
         app, a moved/resized window, or a focus change all refuse before input. No pixel comparison.
+        Returns the accepted hit.
         """
         from .windwalker_win32 import point_owner, window_geometry
 
@@ -1104,14 +1117,14 @@ class NativeScreen(DesktopScreen):
         if geometry is not None and geometry != (wid, rect):
             raise ValueError("Target changed")  # the window moved or resized since the model's frame
         if hit["window_id"] == wid:
-            return
+            return hit
         # Same-app owned popups (menus, dropdowns) sit above their owner and may take the click.
         # They are often untitled, so judge their identity, not blocked()'s empty-title rule.
         if hit["pid"] == pid and hit["root_owner"] == wid:
             row = next((w for w in self.visible() if int(w.get("window_id", 0)) == hit["window_id"]),
                        {"window_id": hit["window_id"], "pid": hit["pid"]})
             if not (PROTECTED.search(_text(row)) or SENSITIVE.search(_text(row))):
-                return
+                return hit
         raise ValueError("Target covered")
 
     def frame_geometry(self):
@@ -1216,19 +1229,27 @@ class NativeScreen(DesktopScreen):
             # UIA resolves and verifies the tab. Only capture a SOM snapshot on fallback.
             return self.visual_tab_click(op, epoch, wid, pid, seen_geometry, request)
         x, y = self.native_point(op)
+        # An open menu over the point is chosen by the point the model saw. The focused window's
+        # tree describes the controls under the menu, so it must not move or veto the click.
+        covered = self.popup_over(x, y)
+        if covered and op.get("_control") is not None:
+            raise ValueError("Target covered")  # a listed control of the window below the menu
         # AX and SOM both call get_window_state. Consume only this click's risk
         # snapshot, after refresh_target checked the pixels, never across inputs.
         checked = self.__dict__.pop("_checked_click", None)
         recent = self.recent_ax(pid, wid, max_age=0.35, after=getattr(self, "acted_at", 0.0)) if checked is op else None
         try:
-            if recent and recent.elements:
+            if covered:
+                elements = []
+            elif recent and recent.elements:
                 elements = recent.elements
             else:
                 elements = self.b.capture(mode="som", pid=pid, window_id=wid).elements or []
         except (RuntimeError, OSError, ValueError, TimeoutError, AttributeError):
             elements = []  # canvas / custom-drawn / hung provider: the point route still works
-        x, y = self.grounded_point(op, elements, x, y)
-        x, y = self.entry_point(op, elements, x, y)
+        if not covered:
+            x, y = self.grounded_point(op, elements, x, y)
+            x, y = self.entry_point(op, elements, x, y)
         try:
             element = self.hit(elements, x, y) if elements else None
         except ValueError:
@@ -1245,11 +1266,28 @@ class NativeScreen(DesktopScreen):
         self.guard(epoch)
         if self.current() != (wid, pid):
             raise ValueError("Focus changed")
-        self.point_guard(wid, pid, x, y, seen_geometry)  # last check, immediately before input
+        hit = self.point_guard(wid, pid, x, y, seen_geometry)  # last check, immediately before input
         self.mark(epoch)
-        self.physical_click(x, y, 2 if name == "double_click" else 1)
+        count = 2 if name == "double_click" else 1
+        if hit["window_id"] != wid:
+            self.popup_click(wid, pid, x, y, count, hit["window_id"], epoch)
+        else:
+            self.physical_click(x, y, count)
         time.sleep(0.08)
         return self.current()[0]  # a click that raised a protected surface stops the batch
+
+    def popup_click(self, wid, pid, x, y, count, popup, epoch):
+        """Click inside an open menu of the foreground window without moving the foreground.
+
+        The driver's desktop click activates the window it hits first; activating a menu (or
+        taking foreground from its owner) closes it, so the item click landed on whatever was
+        underneath, or failed. The owner keeps the foreground; the menu receives the input."""
+        from .windwalker_win32 import send_click
+
+        try:
+            send_click(wid, pid, x, y, count, lambda: self.guard(epoch), popup)
+        except OSError as exc:
+            raise ValueError("Input unavailable") from exc
 
     def grounded_point(self, op, elements, x, y):
         """Exact centre from the live accessibility tree: a listed control id, else the one control
