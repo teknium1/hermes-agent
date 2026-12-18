@@ -10,6 +10,16 @@ from tests.desktop.test_windwalker_turns import Base, call
 
 
 class ReadOnly(Base):
+    async def test_looking_before_a_click_does_not_turn_it_into_a_read_only_request(self):
+        self.speak("Click Copy in the open context menu.")
+        s = self.s
+        s.live = True
+        s._shared_jpeg = (s.epoch, s.frame, "jpeg")
+        receipt = await s.execute(call("look", [{"action": "observe"}]))
+        self.assertFalse(receipt.get("read_only"), receipt)
+        self.assertIn("continue", receipt["note"].lower())
+        self.assertFalse(s.used or s.sent)
+
     async def test_question_waits_for_this_turn_and_attaches_only_the_new_image(self):
         s = self.s
         s.live = True

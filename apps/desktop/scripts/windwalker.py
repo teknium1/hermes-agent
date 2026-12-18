@@ -1225,7 +1225,17 @@ class Session(SpeechSettle, DesktopScreen):
         if call.get("name") == "desktop" and call.get("args") == {"steps": [{"action": "observe"}]}:
             try:
                 if not followup and self.turn_text.strip() and 0 < time.monotonic() - self.heard_at < FIRST_INPUT_WINDOW:
-                    return await self.readback_receipt(epoch)
+                    view = await self.readback_receipt(epoch)
+                    self.guard(epoch)
+                    if view.get("fresh_frame") and re.match(
+                        r"(?:\W*(?:please|okay|now|just|can you|could you|would you)\b)*\W*"
+                        r"(?:click|double[ -]click|right[ -]click|select|choose|open|switch|press|type|add|create|move|scroll|close|edit|save)\b",
+                        self.turn_text, re.IGNORECASE,
+                    ) and not self.readback_only():
+                        view.pop("read_only", None)
+                        view["note"] = ("No input yet. Continue the requested task from this view. "
+                                        "For questions, answer only from visible evidence.")
+                    return view
                 return await self.look_again(epoch)
             except ValueError:
                 return refusal("Stopped")
