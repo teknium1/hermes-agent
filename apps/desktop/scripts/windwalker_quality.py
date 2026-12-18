@@ -183,6 +183,7 @@ async def begin_request(session, client, pcm, emit, epoch, interrupted):
 
 
 async def run_steps(session, client, epoch, actions, split, words, before, interrupted, pcm, history, emit, log):
+    menu_retry = False
     row_retries = 0
     for index in range(10):
         session.guard(epoch)
@@ -224,7 +225,15 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
             break
         if not isinstance(op, dict) or op.get('action') not in actions or session.readback_only():
             break
-        if row_changed(image, current_image(session, epoch), op):
+        latest = current_image(session, epoch)
+        if not menu_retry and menu_moved(history, image, latest, op):
+            log('quality_menu_changed', index=index)
+            menu_retry = True
+            history.append({'step': {'action': 'observe'}, 'result': {'delivered': 0,
+                            'menu_window': active, 'note': 'Menu changed before click; click NOT sent. Inspect current view. If dismissed, reopen the menu on the same selection and continue.'}})
+            emit('action', 'Rechecking menu…')
+            continue
+        if row_changed(image, latest, op):
             log('quality_row_changed', index=index)
             if row_retries >= 2:
                 return emit('reply', 'The row kept changing. I didn’t click it.')
@@ -235,13 +244,32 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         step = {k: v for k, v in op.items() if k in ('action', 'key', 'target', 'x', 'y', 'direction', 'text')}
         session.quality_before_type = (active, image) if step['action'] == 'type' else None
         session.quality_reference = ref
-        result = await session.execute({'name': 'desktop', 'id': f'q{epoch}-{index}', 'args': {'steps': [step]}})
+        call = {'name': 'desktop', 'id': f'q{epoch}-{index}', 'args': {'steps': [step]}}
+        result = await dispatch(session, call, history, active)
         session.guard(epoch)
         log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
         history.append({'step': step, 'result': {k: result.get(k) for k in ('delivered', 'error', 'outcome')}})
         if result.get('error') or result.get('duplicate'):
             break
     emit('reply', 'Could not verify the target or result.')
+
+
+async def dispatch(session, call, history, active):
+    if active and history and history[-1]['result'].get('menu_window') == active:
+        session._menu_reopen = call
+    try:
+        return await session.execute(call)
+    finally:
+        session._menu_reopen = None
+
+
+def menu_moved(history, before, after, op):
+    if after is None or op.get('action') != 'click':
+        return False
+    if not all(type(op.get(key)) is int and 0 <= op[key] <= 1000 for key in ('x', 'y')):
+        return False
+    recent = [item['step']['action'] for item in history[-3:]]
+    return 'right_click' in recent and not vision.unchanged(before, after, op)
 
 
 def row_changed(before, after, op):

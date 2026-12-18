@@ -939,6 +939,44 @@ class Session(SpeechSettle, DesktopScreen):
             emit("action", "Action timed out · check the desktop")
             raise ValueError("Timed out")
 
+    def fresh_steps(self, call, steps, chain):
+        # The quality loop can re-open a dismissed context menu once after a
+        # fresh observation. Object identity cannot be supplied by model JSON.
+        if call is getattr(self, "_menu_reopen", None) and len(steps) == 1 and steps[0].get("action") == "right_click":
+            self._menu_reopen = None
+            # Reserve a single extra pair for reopening and submenu navigation.
+            chain["batch_limit"] = FOLLOWUP_BATCHES + 2
+            log("menu_reopened_request")
+            return steps
+        # Descriptive metadata must not defeat replay protection. A model that
+        # resends the tail of the delivered batch gets only the new steps.
+        sent = [action_identity(op) for op in self.sent]
+        for k in range(min(len(sent), len(steps)), 0, -1):
+            if sent[-k:] == [action_identity(op) for op in steps[:k]]:
+                steps = steps[k:]
+                break
+        fp = json.dumps([action_identity(op) for op in steps], sort_keys=True)
+        if steps and refused_identity(steps) in chain.get("refused", ()):
+            # Refused before dispatch; nothing of it was sent.
+            log("unchanged_refused")
+            self.batch_refusal = "Unchanged batch"
+            return []
+        if (
+            not steps
+            or fp in chain["fps"]
+            or any(
+                action_identity(op) in sent
+                for op in steps
+                if op.get("action") == "type"
+                or op.get("key") in ("ctrl+v", "ctrl+z")
+            )
+        ):
+            # Same edit again is a replay loop, not progress.
+            log("duplicate_blocked")
+            self.batch_refusal = "Already done"
+            return []
+        return steps
+
     def requested_steps(self, call):
         """Steps to run for *call*; [] when malformed or a replay.
 
@@ -991,34 +1029,10 @@ class Session(SpeechSettle, DesktopScreen):
             log("queued_before_refusal")
             self.batch_refusal = "Planned before refusal"
             return []
-        # Descriptive metadata must not defeat replay protection. A model that
-        # resends the tail of the delivered batch gets only the new steps.
-        sent = [action_identity(op) for op in self.sent]
-        for k in range(min(len(sent), len(steps)), 0, -1):
-            if sent[-k:] == [action_identity(op) for op in steps[:k]]:
-                steps = steps[k:]
-                break
-        fp = json.dumps([action_identity(op) for op in steps], sort_keys=True)
-        if steps and refused_identity(steps) in chain.get("refused", ()):
-            # Refused before dispatch; nothing of it was sent.
-            log("unchanged_refused")
-            self.batch_refusal = "Unchanged batch"
+        steps = self.fresh_steps(call, steps, chain)
+        if not steps:
             return []
-        if (
-            not steps
-            or fp in chain["fps"]
-            or any(
-                action_identity(op) in sent
-                for op in steps
-                if op.get("action") == "type"
-                or op.get("key") in ("ctrl+v", "ctrl+z")
-            )
-        ):
-            # Same edit again is a replay loop, not progress.
-            log("duplicate_blocked")
-            self.batch_refusal = "Already done"
-            return []
-        if chain["batches"] > FOLLOWUP_BATCHES:
+        if chain["batches"] > chain.get("batch_limit", FOLLOWUP_BATCHES):
             log("followup_limit")
             self.batch_refusal = "Follow-up limit"
             return []
@@ -1079,7 +1093,7 @@ class Session(SpeechSettle, DesktopScreen):
                 elapsed_ms=round(1000 * (time.monotonic() - started)))
         if n:
             chain["at"] = time.monotonic()
-        followups = max(0, FOLLOWUP_BATCHES + 1 - chain["batches"])
+        followups = max(0, chain.get("batch_limit", FOLLOWUP_BATCHES) + 1 - chain["batches"])
         steps_left = max(0, TURN_STEPS - len(self.sent))
         more = followups > 0 and steps_left > 0
         outcome = "overlay" if annotations else batch_outcome(n, observed_frame, screen.get("evidence"))
@@ -1124,7 +1138,7 @@ class Session(SpeechSettle, DesktopScreen):
         chain = getattr(self, "chain", None)
         if (not self.used or not chain or chain["epoch"] != epoch or not self.sent
                 or time.monotonic() - chain["at"] > FOLLOWUP_WINDOW
-                or chain.get("looks", 0) >= 2 or chain["batches"] > FOLLOWUP_BATCHES):
+                or chain.get("looks", 0) >= 2 or chain["batches"] > chain.get("batch_limit", FOLLOWUP_BATCHES)):
             return {"delivered": 0, "error": "No pending observation. Stop and wait for speech."}
         self.guard(epoch)
         chain["looks"] = chain.get("looks", 0) + 1
