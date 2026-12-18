@@ -1107,7 +1107,7 @@ class NativeScreen(DesktopScreen):
             return False
         return bool(hit["foreground"]) and hit["window_id"] != hit["foreground"]
 
-    def point_guard(self, wid: int, pid: int, x: int, y: int, geometry=None) -> dict:
+    def point_guard(self, wid: int, pid: int, x: int, y: int, geometry=None, *, popup=None) -> dict:
         """Refuse unless a physical click at (x, y) lands in the focused, expected top-level window.
 
         Mirrors the driver's WindowFromPoint + GA_ROOT resolution, so covered points, the HUD, another
@@ -1121,10 +1121,17 @@ class NativeScreen(DesktopScreen):
             gpid, rect = window_geometry(wid)
         except OSError as exc:
             raise ValueError("Window geometry unavailable") from exc
+        return self.validate_point(wid, pid, x, y, geometry, hit, gpid, rect, popup=popup)
+
+    def validate_point(self, wid, pid, x, y, geometry, hit, gpid, rect, *, popup=None):
         if hit["foreground"] != wid or gpid != pid:
             raise ValueError("Focus changed")
         left, top, width, height = rect
-        if not (left <= x < left + width and top <= y < top + height):
+        # Menus may extend beyond the owner. Only the original popup can
+        # take that click; never fall through to the document if it closed.
+        if popup is not None and hit["window_id"] != popup:
+            raise ValueError("Target changed")
+        if (not popup or popup == wid) and not (left <= x < left + width and top <= y < top + height):
             raise ValueError("Outside focused window")
         if geometry is not None and geometry != (wid, rect):
             raise ValueError("Target changed")  # the window moved or resized since the model's frame
@@ -1243,7 +1250,10 @@ class NativeScreen(DesktopScreen):
         x, y = self.native_point(op)
         # An open menu over the point is chosen by the point the model saw. The focused window's
         # tree describes the controls under the menu, so it must not move or veto the click.
-        covered = self.popup_over(x, y)
+        from .windwalker_win32 import point_owner
+        initial = point_owner(x, y)
+        covered = initial["window_id"] != wid
+        popup = initial["window_id"]
         if covered and op.get("_control") is not None:
             raise ValueError("Target covered")  # a listed control of the window below the menu
         # AX and SOM both call get_window_state. Consume only this click's risk
@@ -1274,11 +1284,11 @@ class NativeScreen(DesktopScreen):
             raise ValueError("Protected control")
         self.check_tab_button(op, element, elements, wid, pid)
         self.rt().log("visual_point", x=x, y=y, wid=wid, pid=pid, geometry=seen_geometry, elements=len(elements))
-        self.point_guard(wid, pid, x, y, seen_geometry)
+        self.point_guard(wid, pid, x, y, seen_geometry, popup=popup)
         self.guard(epoch)
         if self.current() != (wid, pid):
             raise ValueError("Focus changed")
-        hit = self.point_guard(wid, pid, x, y, seen_geometry)  # last check, immediately before input
+        hit = self.point_guard(wid, pid, x, y, seen_geometry, popup=popup)
         self.mark(epoch)
         count, button = (2 if name == "double_click" else 1), ("right" if name == "right_click" else "left")
         if hit["window_id"] != wid:
