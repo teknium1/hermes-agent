@@ -25,6 +25,8 @@ LOCAL_FAILURES = {
 
 def failure_message(exc):
     status = getattr(getattr(exc, "response", None), "status_code", None)
+    if "quota" in getattr(getattr(exc, "rcvd", None), "reason", "").casefold():
+        return LOCAL_FAILURES["Quota exceeded"]
     if isinstance(exc, PermissionError):
         return "Google rejected the Gemini API key"
     if type(exc) is RuntimeError and str(exc) in LOCAL_FAILURES:

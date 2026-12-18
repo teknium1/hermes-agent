@@ -18,17 +18,17 @@ const en = {
   isOn: 'Hermes Windwalker is on',
   stopName: 'Stop Hermes Windwalker',
   stopHint: 'Ends the session and returns to the normal HUD.',
-  menuHint: 'Control your desktop by voice. Uses your Google Gemini API key.',
+  menuHint: 'Control your desktop by voice. Uses the API key named in the sharing dialog.',
   launchLabel: 'Start Hermes Windwalker',
   launchTitle: 'Hermes Windwalker — control your desktop by voice',
   setupTitle: 'Set up Hermes Windwalker',
   setupDescription:
     'Review what is shared, then continue. Hermes asks you to confirm in a system dialog before anything is shared.',
   shares:
-    "Windwalker streams your entire desktop and microphone audio directly to Google's Gemini Live API for live processing.",
+    "Live mode streams your entire desktop and microphone audio directly to Google's Gemini Live API. Quality mode sends audio clips and screenshots to the provider shown in the sharing dialog.",
   acts: 'Windwalker can click, paste and edit without asking. It asks if it detects a sign-in or access grant, but can miss one. Hide private content and notifications. Nearby voices and media can trigger actions.',
   apiKey:
-    "Uses the Gemini API key configured for this Hermes profile. Usage is billed by Google to that key's account under your Google terms; Hermes does not charge for it or estimate the cost.",
+    "Live mode uses the Gemini API key configured for this Hermes profile and is billed by Google. Quality mode is billed by the selected provider (Google or OpenAI) to its API key. Hermes does not charge for it or estimate the cost.",
   cap: (limit: string) => `Each session runs up to ${limit}, then ends on its own.`,
   renew:
     'The connection may reconnect during a session and drop for a moment. Anything you had not finished saying is not replayed: say it again.',
@@ -49,7 +49,7 @@ const en = {
   textReplies: 'Text replies',
   replyLabel: 'Windwalker reply',
   pausedNotice: 'Paused. Screen and microphone are not shared until you resume.',
-  elapsed: (elapsed: string, cap: string) => `${elapsed} of ${cap} max · billed by Google to your API key`,
+  elapsed: (elapsed: string, cap: string) => `${elapsed} of ${cap} max · billed to your provider API key`,
   pause: 'Pause',
   pauseLabel: 'Pause sharing',
   resume: 'Resume',

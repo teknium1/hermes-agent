@@ -1,5 +1,11 @@
 # Windwalker internal test guide
 
+### Experimental accuracy runs
+
+`HUD_WINDWALKER_ENGINE=quality-openai` selects a turn-based worker. It waits for silence, sends the utterance to OpenAI transcription, then sends a full-resolution screenshot, the transcript and this task's step history to GPT-6.3 Astra at high reasoning for each decision. It does not generate speech. Requires `OPENAI_API_KEY` in the active local profile; OpenAI bills this separately. No fallback across providers. `quality` instead uses Gemini 4 Hydrogen with audio clips and screenshots (experimental; timed out in Linux QA). Unset uses Gemini Live. In development builds, direct control starts checked in the native sharing dialog; uncheck it for standard mode. Live development sessions use an additional Gemini 4 Hydrogen targeting request for named visual clicks unless `HUD_WINDWALKER_PRECISION=0`.
+
+The quality worker runs one action per decision and checks a fresh frame after input. It is not a verified-success oracle: in particular, closing a context menu does not prove that Copy worked. Check the destination independently in QA. Linux playback tests do not validate Windows popup ownership or DPI.
+
 Use a dedicated desktop with test documents and notifications off. Windwalker shares your **whole desktop**, not just the active app, and sends microphone audio and screen frames directly to Google's Gemini Live API for live processing, using your own Gemini API key. It can click, type, paste and switch apps without asking. Sensitive-window checks and approval prompts are not a guarantee. Keep credentials, real transactions and confidential work off the test desktop.
 
 **Before sharing:** Use the default local profile. Mute other audio and use headphones: speech from a video or someone nearby can be mistaken for a command. Sharing includes everything visible on the captured display. No application is minimized, masked or paused automatically. Hide anything you do not want to share. Use one display for initial tests.

@@ -1396,7 +1396,7 @@ class NativeScreen(DesktopScreen):
         if request:
             return self.visual_tab_click(op, epoch, wid, pid, None, request)
         cap = self.b.capture(mode="som", pid=pid, window_id=wid)
-        point = self.native_point(op)
+        point = self.grounded_point(op, cap.elements, *self.native_point(op))
         element = self.hit(cap.elements, *point)
         if sys.platform == "win32" and element.role.casefold() in {"document", "pane", "window"}:
             # Chromium often exposes only the Document on the first accessibility walk.
@@ -1423,7 +1423,7 @@ class NativeScreen(DesktopScreen):
         ):
             # Text inputs don't implement AXPress. Choose one route, never replay.
             left, top, width, height = _mac_window_origin(wid)
-            x, y = self.native_point(op)
+            x, y = point
             if not (left <= x < left + width and top <= y < top + height):
                 raise ValueError("Outside focused window")
             target = {"x": round(x - left), "y": round(y - top)}

@@ -8,7 +8,7 @@ import signal
 import subprocess as sp
 import sys
 import time
-from . import windwalker_live as live_transport, windwalker_precision as precision
+from . import windwalker_live as live_transport, windwalker_precision as precision, windwalker_quality as quality
 from pathlib import Path
 
 import websockets
@@ -535,6 +535,8 @@ class Session(SpeechSettle, DesktopScreen):
                     sent = voiced = 0
 
     async def send(self, **obj):
+        if getattr(self, "quality_mode", False):
+            return  # The turn-based engine pulls the latest frame locally, never streams it.
         # A peer that stops reading leaves ws.send waiting on drain forever,
         # silencing microphone and screen alike. Past the bound, drop the
         # socket so the stream takes its normal lost-socket path.
@@ -1199,7 +1201,8 @@ class Session(SpeechSettle, DesktopScreen):
     def validate_turn(self, steps, followup):
         # Speech authorizes the first batch only while fresh; a follow-up
         # is authorized by the live chain checked in requested_steps().
-        fresh = followup or 0 < time.monotonic() - self.heard_at < FIRST_INPUT_WINDOW
+        window = 50.0 if getattr(self, "quality_mode", False) else FIRST_INPUT_WINDOW
+        fresh = followup or 0 < time.monotonic() - self.heard_at < window
         budget = TURN_STEPS - len(self.sent)
         if not (
             not self.paused
@@ -1285,7 +1288,7 @@ class Session(SpeechSettle, DesktopScreen):
             chain["batches"] += 1
             annotations = self.validate_batch(steps)
             observed = self.active
-            self._precision_reference = await precision.refine(self, steps, epoch, log, emit)
+            self._precision_reference = getattr(self, "quality_reference", None) or await precision.refine(self, steps, epoch, log, emit)
             self.guard(epoch)
             if self._precision_reference is not None and observed != self.active:
                 raise ValueError("Focus changed")
@@ -1725,7 +1728,7 @@ class Session(SpeechSettle, DesktopScreen):
             tasks = [
                 a.create_task(job)
                 for job in (
-                    live_transport.stream(self, credential, session_spec(), deadline, emit, log),
+                    (quality if getattr(self, "quality_mode", False) else live_transport).stream(self, credential, session_spec(), deadline, emit, log),
                     self.stop.wait(),
                     self.timer(max(0, deadline - time.monotonic())),
                 )
@@ -1763,7 +1766,8 @@ class Session(SpeechSettle, DesktopScreen):
             await a.gather(*tasks, return_exceptions=True)
 
     async def run(self, credential):
-        self.precision_key = credential if precision.enabled() else None
+        self.quality_mode = quality.enabled()
+        self.precision_key = credential if precision.enabled() and not self.quality_mode else None
         self.lock = a.Lock()
         # Driver start-up ran before this loop; queued heartbeats are read now.
         self.beat = time.monotonic()

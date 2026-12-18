@@ -276,13 +276,24 @@ export const LIVE_HUD_CONSENT_DETAIL =
   'All visible content is shared, including terminals, notifications and sign-in screens. Sharing does not pause automatically. Windwalker can click and type across apps, including this and other Hermes windows.\n\n' +
   "Usage: billed by Google to the account behind your API key, under your Google terms. Hermes does not charge for it or estimate the cost. " +
   'Each session runs up to 2 hours, then ends. Pause stops sharing; Stop ends the session.'
+function engineDisclosure(detail: string) {
+  if (process.env.HUD_WINDWALKER_ENGINE === 'quality-openai') {
+    return detail.replace(LIVE_HUD_CONSENT_DETAIL,
+      'Quality mode: microphone clips go to OpenAI for transcription. Full desktop screenshots, the transcript and action history go to OpenAI for each decision. All visible content is shared, including notifications and credentials. OpenAI bills your configured OPENAI_API_KEY. Windwalker can click and type across apps. Pause stops sharing; Stop ends the session.')
+  }
+  if (process.env.HUD_WINDWALKER_ENGINE === 'quality') {
+    return detail.replace('stream directly to Google\'s Gemini Live API for live processing', 'are sent to Google as speech clips and detailed screenshots per decision')
+  }
+  return detail + '\n\nDetailed targeting may also send screenshots to Gemini for a separate billed decision.'
+}
+
 export const LIVE_HUD_CONSENT_BUTTONS = ['Cancel', 'Share and start'] as const
-// Per-session opt-in, read only from the native consent checkbox; unchecked by default.
+// Internal development runs start in Direct mode; packaged builds still require opt-in.
 export const LIVE_HUD_DIRECT_CHECKBOX = 'Direct control for this session'
 export const LIVE_HUD_DIRECT_DETAIL =
-  'Direct control (optional, this session only, off unless you tick the box below): Windwalker skips ' +
+  'Direct control (optional, this session only, when checked): Windwalker skips ' +
   'individual action approvals and can operate terminals. Credential prompts still restrict input. Stop is always ' +
-  'available. Leave it unticked for standard mode.'
+  'available. Uncheck for standard mode.'
 export const LIVE_HUD_APPROVAL_TITLE = 'Windwalker wants to act'
 export const LIVE_HUD_APPROVAL_MESSAGE = 'Allow this Windwalker operation?'
 export const LIVE_HUD_APPROVAL_BUTTONS = ['Deny', 'Allow'] as const
@@ -719,7 +730,7 @@ export function registerLiveHud(
     }
     current.child = child
     current.stopLockWatch = watchLinuxScreenLock(onLock)
-    set({ status: 'Checking Gemini API key…', startedAt: 0 })
+    set({ status: process.env.HUD_WINDWALKER_ENGINE === 'quality-openai' ? 'Checking OpenAI API key…' : 'Checking Gemini API key…', startedAt: 0 })
     // Bound the worker startup, never the user's time in the consent dialog.
     current.timers.push(
       setTimeout(() => {
@@ -785,12 +796,12 @@ export function registerLiveHud(
         type: 'question',
         title: LIVE_HUD_CONSENT_TITLE,
         message: LIVE_HUD_CONSENT_MESSAGE,
-        detail: consentDetail(current.shortcut),
+        detail: engineDisclosure(consentDetail(current.shortcut)),
         buttons: [...LIVE_HUD_CONSENT_BUTTONS],
         defaultId: 0,
         cancelId: 0,
         checkboxLabel: LIVE_HUD_DIRECT_CHECKBOX,
-        checkboxChecked: false,
+        checkboxChecked: !packaged && process.env.HUD_WINDWALKER_DEV === '1',
         noLink: true,
         signal: current.abort?.signal
       })

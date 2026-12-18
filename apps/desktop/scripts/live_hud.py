@@ -238,7 +238,15 @@ def main() -> int:
             return 2
     elif sys.argv[1:] != ["--check"]:
         return 2
-    credential = gemini_key()
+    if os.getenv("HUD_WINDWALKER_ENGINE") == "quality-openai":
+        from dotenv import dotenv_values
+        from hermes_constants import get_hermes_home
+        credential = (dotenv_values(get_hermes_home() / ".env", interpolate=False).get("OPENAI_API_KEY") or "").strip()
+        if not credential:
+            notify("Windwalker quality mode needs OPENAI_API_KEY in the local Hermes .env")
+            return 1
+    else:
+        credential = gemini_key()
     if not credential:
         notify("Windwalker needs GEMINI_API_KEY in the local Hermes .env")
         return 42

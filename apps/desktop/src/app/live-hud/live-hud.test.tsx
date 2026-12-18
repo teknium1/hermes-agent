@@ -223,7 +223,7 @@ describe('Hermes Windwalker (HUD host)', () => {
       vi.advanceTimersByTime(30_000)
     })
     expect(container.querySelector('[data-windwalker-elapsed]')!.textContent).toBe(
-      '0:30 of 2:00:00 max · billed by Google to your API key'
+      '0:30 of 2:00:00 max · billed to your provider API key'
     )
     expect(container.textContent).not.toMatch(/\$/)
 
