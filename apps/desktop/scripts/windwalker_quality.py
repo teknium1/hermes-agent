@@ -46,7 +46,7 @@ async def transcribe(client, pcm):
     return response.json()['text'].strip()
 
 
-async def decide_openai(client, image, words, history, actions, before=None, *, log, menu_source=None):
+async def decide_openai(client, image, words, history, actions, before=None, *, log, menu_source=None, row_source=None):
     data = await asyncio.to_thread(vision.payload, image, '')
     jpeg = data['contents'][0]['parts'][1]['inlineData']['data']
     task = {'request': words, 'history': history}
@@ -63,6 +63,8 @@ async def decide_openai(client, image, words, history, actions, before=None, *, 
             'input': [{'role': 'user', 'content': [{'type': 'input_text', 'text': prompt},
                        {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + jpeg, 'detail': 'original'}]}],
             'text': {'format': {'type': 'json_object'}}, 'max_output_tokens': 4096}
+    if row_source is not None:
+        await add_row_source(body, row_source)
     if menu_source is not None:
         await add_menu_source(body, menu_source, history[-1]['step'])
     if before is not None:
@@ -79,6 +81,21 @@ async def decide_openai(client, image, words, history, actions, before=None, *, 
         await refine_small_control(client, body, image, step)
         log('quality_zoom', dx=step['x'] - initial[0], dy=step['y'] - initial[1])
     return decision
+
+
+async def add_row_source(body, image):
+    data = await asyncio.to_thread(vision.payload, image, '')
+    body['input'][0]['content'][1:1] = [
+        {'type': 'input_text', 'text': 'BEFORE rows moved. Reference for labels and column headers only. '
+         'The previous click was NOT sent. Never reuse these coordinates.'},
+        {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + data['contents'][0]['parts'][1]['inlineData']['data'], 'detail': 'original'},
+        {'type': 'input_text', 'text': 'CURRENT screen. Re-find the requested row here. Match column letters '
+         'and verify the intersection. Reveal hidden headers if unsure. Locate actions only here.'},
+    ]
+
+
+def same_window(source, active):
+    return source[1] if active and source and source[0] == active else None
 
 
 async def add_menu_source(body, image, step):
@@ -203,6 +220,7 @@ async def begin_request(session, client, pcm, emit, epoch, interrupted):
 
 async def run_steps(session, client, epoch, actions, split, words, before, interrupted, pcm, history, emit, log):
     menu_source = None
+    row_source = None
     menu_retry = False
     row_retries = 0
     # Reserve a read-only decision for a final refresh or save receipt.
@@ -220,7 +238,8 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
             if before is not None and active != interrupted[0]:
                 break
             obj = await decide_openai(client, image, words, history, actions, before, log=log,
-                                      menu_source=menu_source[1] if menu_source and menu_source[0] == active else None)
+                                      menu_source=same_window(menu_source, active),
+                                      row_source=same_window(row_source, active))
         else:
             obj = await decide(client, image, pcm, history, actions)
         session.guard(epoch)
@@ -234,7 +253,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
             epoch = session.epoch
             session.executing_epoch = epoch
             session.guard(epoch)
-        menu_source = None
+        menu_source = row_source = None
         op = obj.get('step')
         if active != session.active:
             break
@@ -264,6 +283,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
             if row_retries >= 2:
                 return emit('reply', 'The row kept changing. I didn’t click it.')
             row_retries += 1
+            row_source = active, image
             emit('action', 'Row changed. Checking again…')
             continue
         row_retries = 0
