@@ -98,7 +98,26 @@ def column_shifted(before, after, x, y):
     strip = delta.crop((max(0, band[0] - 12), 0, min(delta.width, band[2] + 12), delta.height))
     rows = strip.getprojection()[1]
     runs = [m for m in re.finditer(b'\x01{4,}', bytes(rows)) if m.end() - m.start() <= 28]
-    return len(runs) >= 3 and any(m.start() <= mid + 18 and m.end() >= mid - 18 for m in runs)
+    if not any(m.start() <= mid + 18 and m.end() >= mid - 18 for m in runs):
+        return False
+    if len(runs) >= 3:
+        return True
+    # Two distant rows can trade places without changing anything between
+    # them. Require a second localized text change in the same columns;
+    # a single status update or a solid hover highlight is not a swap.
+    left, right = box[0] + band[0], box[0] + band[2]
+    column = (left, 0, right, h)
+    old, new = (frame.crop(column).convert('L') for frame in (before, after))
+    changes = ImageChops.difference(old, new).point(lambda v: 255 if v >= 60 else 0)
+    for run in re.finditer(b'\x01{4,}', bytes(changes.getprojection()[1])):
+        if run.end() - run.start() > 28:
+            continue
+        if run.end() < y - 20 or run.start() > y + 20:
+            other = changes.crop((0, run.start(), changes.width, run.end()))
+            bounds = other.getbbox()
+            if bounds and bounds[2] - bounds[0] >= changes.width // 2 and other.histogram()[255] >= 16:
+                return True
+    return False
 
 
 def band_changed(before, after, left, right, y):
