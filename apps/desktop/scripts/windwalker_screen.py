@@ -418,6 +418,35 @@ def detail_boxes(im, focus, regions, limit, tile=DETAIL_TILE):
     return chosen, len(boxes)
 
 
+def x11_child_at(x, y):
+    """Topmost mapped root child, including menus omitted by the WM."""
+    import ctypes as c
+
+    try:
+        lib = c.CDLL("libX11.so.6")
+    except OSError:
+        return None
+    lib.XOpenDisplay.argtypes = [c.c_char_p]
+    lib.XOpenDisplay.restype = c.c_void_p
+    lib.XDefaultRootWindow.argtypes = [c.c_void_p]
+    lib.XDefaultRootWindow.restype = c.c_ulong
+    lib.XCloseDisplay.argtypes = [c.c_void_p]
+    lib.XTranslateCoordinates.argtypes = [c.c_void_p, c.c_ulong, c.c_ulong, c.c_int, c.c_int,
+                                         c.POINTER(c.c_int), c.POINTER(c.c_int), c.POINTER(c.c_ulong)]
+    display = lib.XOpenDisplay(None)
+    if not display:
+        return None
+    try:
+        # Only query the stable root; the child may disappear at any time.
+        root = lib.XDefaultRootWindow(display)
+        child = c.c_ulong()
+        if lib.XTranslateCoordinates(display, root, root, x, y, c.c_int(), c.c_int(), child):
+            return child.value
+        return None
+    finally:
+        lib.XCloseDisplay(display)
+
+
 def x11_input_shape(wid):
     # A disappearing HUD must not take down the worker via Xlib's fatal error handler.
     probe = os.path.join(os.path.dirname(__file__), "windwalker_shape.py")
@@ -496,6 +525,7 @@ class DesktopScreen:
                     wid,
                     "_NET_WM_STATE",
                     "_NET_FRAME_EXTENTS",
+                    "_NET_WM_WINDOW_TYPE",
                     "_NET_WM_PID",
                     "WM_TRANSIENT_FOR",
                     "_NET_WM_NAME",
@@ -1581,6 +1611,31 @@ class DesktopScreen:
         ok = self.verify_tab(now[0], strip, before, evidence, epoch)
         return SelectedTabWindow(wid) if ok else wid
 
+    def menu_owner_at(self, x, y, window):
+        # A GTK menu can extend over another client. Its click keeps the
+        # editor focused, not the managed window behind the menu.
+        if not window or not self.active or int(window[0], 16) == int(self.active):
+            return window
+        child = x11_child_at(x, y)
+        if not child:
+            return window
+        active, pid = self.current()
+        if active != int(self.active):
+            raise ValueError("Focus changed")
+        for _ in range(4):
+            props = self.props(child)
+            if props.get("_NET_WM_PID") != str(pid) or props.get("_NET_WM_WINDOW_TYPE") not in (
+                "_NET_WM_WINDOW_TYPE_POPUP_MENU", "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"
+            ):
+                break
+            owner = re.search(r"0x[0-9a-fA-F]+", props.get("WM_TRANSIENT_FOR", ""))
+            child = int(owner.group(), 16) if owner else None
+            if child == active:
+                return self.describe(active)
+            if not child:
+                break
+        return window
+
     def click(self, op, epoch, name):
         self.fresh()
         self.grab()
@@ -1595,6 +1650,7 @@ class DesktopScreen:
         w = self.target(x, y)
         if w is not None and self.blocked(w):
             raise ValueError("Protected control")
+        w = self.menu_owner_at(x, y, w)
         x, y, tab, strip = self.plan_tab_click(op, x, y, w)
         target_id = int(w[0], 16) if w else None
         evidence, before = self.title_evidence(w[2], target_id, strip) if tab is not None and w else (None, "")
