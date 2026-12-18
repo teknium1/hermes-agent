@@ -525,6 +525,21 @@ _POLITE = re.compile(r"^\W*(?:(?:ok(?:ay)?|so|and|please|now)\W+)*(?:can|could|w
 _DENIED = re.compile(r"\b(?:don['’]?t|do not|never|stop|not|no more|without)\b", re.IGNORECASE)
 
 
+def pointer_retry(text, op):
+    """A new imperative can request the same click without using the word 'again'."""
+    match = re.fullmatch(
+        r"(?:[\W]*(?:dude|please|just|now|okay|ok|well)\b)*\W*"
+        r"(?:(right|double)[ -])?click\s+(?:on\s+)?(?:the\s+)?(.+?)[.!\s]*", text, re.IGNORECASE,
+    )
+    if not match or _DENIED.search(text) or "?" in text:
+        return False
+    action = ((match[1].lower() + "_") if match[1] else "") + "click"
+    requested = _literal(match[2])
+    return op.get("action") == action and bool(requested) and (
+        requested in ("it", "that", "that spot", "the spot") or requested == _literal(str(op.get("target") or ""))
+    )
+
+
 def repeat_requested(spoken):
     text = " ".join(str(spoken).split())
     if _REPEAT.search(text):
@@ -625,6 +640,8 @@ class SentInput:
             prior_entry = has_entry
             has_entry = entry(ident)
             if not resend_sensitive(op) or json.dumps(ident, sort_keys=True) not in earlier:
+                continue
+            if len(batch) == 1 and pointer_retry(text, op):
                 continue
             if reuse and _typed_text(ident) is not None:
                 continue

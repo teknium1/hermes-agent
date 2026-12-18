@@ -60,6 +60,17 @@ class ConsequentialRepeat(Base):
                 self.assertEqual(r["delivered"], 0, r)
                 self.assertEqual(len(s.done), 1)
 
+    async def test_fresh_pointer_instruction_retries_only_the_requested_pointer_input(self):
+        target = click(440, 227, "Copy")
+        for words, expected in (("Dude, click it.", 1), ("Click Copy.", 1), ("why didn't you click it?", 0),
+                                ("don't click it", 0), ("click Cancel", 0)):
+            s = Clicker()
+            self.speak(s, "copy the selection")
+            await s.execute(call("a", [dict(target)]))
+            self.speak(s, words)
+            result = await s.execute(call("b", [dict(target)]))
+            self.assertEqual(result["delivered"], expected, words)
+
     async def test_explicit_repeat_still_works(self):
         for first, words, op in (("press enter", "press enter again", key("return")),
                                  ("close this tab", "do that again", key("ctrl+w")),
