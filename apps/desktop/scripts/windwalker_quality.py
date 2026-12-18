@@ -120,11 +120,12 @@ async def relocate_point(client, body, image, step, log):
     if max(raw) <= 1000:
         # A pixel pair can pass normalized range checks. Accept a correction
         # only if an independent location actually corroborates pixel units.
-        # Links already have their own row-aware refinement.
-        # Do not ask for unique locations of generic folder backgrounds.
-        if not re.search(r'\w\.[\w-]{1,12}\b', target):
+        # A folder often has no extension. Double-clicking its neighbour
+        # can launch another app. Keep generic background menus out of this.
+        file_menu = step['action'] == 'right_click' and re.search(r'\w\.[\w-]{1,12}\b', target)
+        if not file_menu and step['action'] != 'double_click':
             return
-        if step['action'] != 'right_click' or needs_zoom(step) or raw[0] >= width or raw[1] >= height:
+        if needs_zoom(step) or raw[0] >= width or raw[1] >= height:
             return
         expected = tuple(v * n // 1000 for v, n in zip(raw, image.size))
         if max(abs(a - b) for a, b in zip(raw, expected)) < 80:
