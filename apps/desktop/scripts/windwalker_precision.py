@@ -46,6 +46,15 @@ async def locate(credential, image, target):
         return parse(response.json())
 
 
+def lost_detail(before, after):
+    def ink(image):
+        histogram = image.convert('L').histogram()
+        background = max(range(256), key=histogram.__getitem__)
+        return sum(count for value, count in enumerate(histogram) if abs(value - background) >= 48)
+
+    return ink(after) < 16 and ink(before) >= 64
+
+
 def unchanged(before, after, op):
     if before.size != after.size:
         return False
@@ -53,6 +62,10 @@ def unchanged(before, after, op):
     x, y = op['x'] * w // 1000, op['y'] * h // 1000
     box = max(0, x - 48), max(0, y - 16), min(w, x + 48), min(h, y + 16)
     a, b = (im.crop(box).convert('RGB') for im in (before, after))
+    # A short menu label can cover less than 8% of a white-on-white
+    # transition. Don't click through when its text becomes blank space.
+    if op.get('action') == 'click' and lost_detail(a, b):
+        return False
     delta = ImageChops.difference(a, b).convert('L')
     return sum(delta.histogram()[32:]) < delta.width * delta.height * .08
 

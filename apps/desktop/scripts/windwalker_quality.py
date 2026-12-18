@@ -37,8 +37,8 @@ async def transcribe(client, pcm):
     wav = base64.b64decode(audio_part(pcm)['inlineData']['data'])
     response = await client.post('https://api.openai.com/v1/audio/transcriptions',
                                  files={'file': ('command.wav', wav, 'audio/wav')},
-                                 data={'model': 'gpt-4o-transcribe', 'prompt': (
-                                     'Verbatim desktop dictation. Include every sentence, especially trailing '
+                                 data={'model': 'gpt-4o-transcribe', 'temperature': '0', 'prompt': (
+                                     'Verbatim dictation with normal word spacing. Include every sentence, especially trailing '
                                      'constraints and negations. Preserve the language spoken. Do not summarize.')})
     response.raise_for_status()
     return response.json()['text'].strip()
