@@ -1270,7 +1270,12 @@ class NativeScreen(DesktopScreen):
         left, top, width, height = found.bounds
         if control is None and left <= x < left + width and top <= y < top + height:
             return x, y  # already on the named control: keep the model's point
-        cx, cy = left + width // 2, top + height // 2
+        point = grounding.clear_point(found, elements)
+        if point is None:
+            if control is not None:
+                raise ValueError("Target changed")  # no free point on the listed control
+            return x, y
+        cx, cy = point
         if (cx, cy) != (x, y):
             self.rt().log("grounded", via="id" if control is not None else "name", dx=cx - x, dy=cy - y)
         return cx, cy
