@@ -352,6 +352,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
             break
         if index == ACTION_ROUNDS or not isinstance(op, dict) or op.get('action') not in actions or session.readback_only():
             break
+        await refresh_link(session, obj, active, image, history, row_retries, log)
         latest = current_image(session, epoch)
         moved, ref = check_menu(session, history, image, latest, op, ref, log, index)
         if moved:
@@ -454,11 +455,46 @@ def late_menu_change(history, result, menu_changes):
             and any(item['step']['action'] == 'right_click' for item in history[-4:-1]))
 
 
+async def refresh_link(session, obj, active, image, history, row_retries, log):
+    # A slow visual correction or menu reopen can outlive the follow-up
+    # window. Require a new, identical full-resolution observation.
+    from .windwalker import FOLLOWUP_WINDOW
+    chain = getattr(session, 'chain', None)
+    if not obj.get(_CROP_POINT) or obj['step']['action'] != 'right_click' or not active or not history:
+        return
+    if not chain or chain['epoch'] != session.epoch or time.monotonic() - chain['at'] > 60:
+        return
+    correction = chain.get('correctable') and not session.sent and history[-1]['result'].get('link_unsent')
+    if not correction and history[-1]['result'].get('menu_window') != active:
+        return
+    if not row_retries and time.monotonic() - chain['at'] < FOLLOWUP_WINDOW - 1:
+        return
+    epoch = session.epoch
+    session.acted_at = time.monotonic()
+    latest = await observe_decision(session, epoch)
+    session.guard(epoch)
+    if session.chain is not chain or active != session.active or latest != image:
+        return
+    chain['at'] = session._sent_capture_at
+    if correction and row_retries:
+        reconsider_returned_row(chain, obj['step'])
+    log('quality_link_revalidated')
+
+
+def reconsider_returned_row(chain, step):
+    from .windwalker_intent import refused_identity
+    # A row can return to its original position after moving away. Only
+    # reconsider the exact right-click that never reached the input thread.
+    if chain.get('refused') and chain['refused'][-1] == refused_identity([step]):
+        chain['refused'].pop()
+
+
 def continue_after_step(history, result, active, log):
     step = history[-1]['step']
     if (step['action'] == 'right_click' and needs_zoom(step) and result.get('attempted') == 0
             and result.get('correctable_reason') == 'Target changed'):
         log('quality_link_changed_at_dispatch')
+        history[-1]['result']['link_unsent'] = True
         history[-1]['result']['note'] = 'Right-click NOT sent. Re-find the requested link by its current row and column.'
         return True
     if (history[-1]['step']['action'] == 'key' and result.get('attempted') == 0
