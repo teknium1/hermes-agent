@@ -60,6 +60,33 @@ class NativeMenuOwner(unittest.TestCase):
             self.assertIsNone(api._menu_owner(user, MENU))
 
 
+class ShellPopup(unittest.TestCase):
+    """Explorer's desktop/XAML context menus: unowned captionless popups of the owner's thread."""
+
+    def user(self, style, menu_tid=7):
+        u = FakeUser(cls="Xaml_WindowedPopupClass", menu_tid=menu_tid)
+        u.GetWindowLongW = lambda h, idx: style
+        return u
+
+    def test_owner_threads_captionless_popup_is_its_menu(self):
+        self.assertTrue(api._thread_popup(self.user(0x80000000 | 0x10000000), MENU, APP))
+        # A same-thread document window (caption) or another thread's popup never qualifies.
+        self.assertFalse(api._thread_popup(self.user(0x80000000 | 0x00C00000), MENU, APP))
+        self.assertFalse(api._thread_popup(self.user(0x80000000, menu_tid=9), MENU, APP))
+
+    @mock.patch.dict(os.environ, {"HUD_OWNER_PID": OWNER})
+    def test_menu_key_popup_taking_foreground_is_not_a_focus_change(self):
+        s = WinFake([win(10, 100, "Program Manager", "explorer.exe", 4), win(11, 100, "", "explorer.exe", 5)])
+        s.expected = "10"
+        s.focused = lambda: dict(window_id=11, pid=100)
+        with mock.patch.object(type(s), "root_owner", staticmethod(lambda wid: None)), \
+                mock.patch.object(api, "popup_of", create=True, side_effect=lambda w, o: (w, o) == (11, 10)):
+            s.accept_active(11)
+            s.expected = "12"
+            with self.assertRaisesRegex(ValueError, "Focus changed"):
+                s.accept_active(11)
+
+
 @mock.patch.dict(os.environ, {"HUD_OWNER_PID": OWNER})
 class MenuItemClick(unittest.TestCase):
     """Right-click (or the Menu key) -> observe -> click the item: the menu must survive to the click."""
@@ -101,6 +128,27 @@ class MenuItemClick(unittest.TestCase):
         s.control_context(op)
         s.act(op, 0)
         self.assertEqual(self.sent, [(10, 100, 500, 250, 1)])
+
+    def test_right_click_is_a_real_secondary_click_on_the_owner(self):
+        self.hit = owner()
+        s = self.seeded()
+        s.runtime.ops.append("right_click")  # production rt.ops is windwalker.ops (asserted below)
+        args, call = [], s.b.call_tool
+        s.b.call_tool = lambda name, a, timeout=0: (args.append(a) if name == "click" else None) or call(name, a, timeout)
+        s.act({"action": "right_click", "x": 500, "y": 500, "target": "Recycle Bin"}, 0)
+        self.assertEqual([(c[1], c[2], c[3]) for c in s.points()], [(500, 250, 1)])
+        self.assertEqual(args[-1]["button"], "right")
+        self.assertFalse(self.sent)
+        events = api.mouse_events(500, 250, 1, (0, 0, 1001, 501), "right")
+        self.assertEqual([f for _, _, f in events], [0xC001, 0x0008, 0x0010])
+
+    def test_schema_and_prompt_offer_right_click_not_a_substitute_key(self):
+        from apps.desktop.scripts import windwalker
+
+        self.assertIn("right_click", windwalker.ops)
+        desktop = next(t for t in windwalker.session_spec()["tools"] if t["name"] == "desktop")
+        self.assertIn("right_click", str(desktop["parameters"]))
+        self.assertIn("never substitute another key such as shift+delete", desktop["description"])
 
     def test_plain_owner_click_keeps_the_driver_route(self):
         self.hit = owner()

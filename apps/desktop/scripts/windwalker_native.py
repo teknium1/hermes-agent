@@ -453,7 +453,19 @@ class NativeScreen(DesktopScreen):
             owner = self.root_owner(wid)
             if owner is not None and owner in (exp, getattr(self, "expected_parent", None)):
                 return
+            if owner is None and self.popup_of(wid, exp):
+                return  # the expected window's own open menu (Menu key, right-click) took foreground
         raise ValueError("Focus changed before input")
+
+    @staticmethod
+    def popup_of(wid: int, owner: int) -> bool:
+        """An unowned menu or flyout created for ``owner`` (Windows shell/XAML/Win32 menus)."""
+        from . import windwalker_win32
+
+        try:
+            return windwalker_win32.popup_of(wid, owner)
+        except (OSError, AttributeError, ValueError):
+            return False
 
     @staticmethod
     def root_owner(wid: int) -> Optional[int]:
@@ -859,12 +871,12 @@ class NativeScreen(DesktopScreen):
             return tabs.UnchangedTabWindow(wid)
         return tabs.SelectedTabWindow(wid) if result.verified else wid
 
-    def physical_click(self, x, y, count):
+    def physical_click(self, x, y, count, button="left"):
         try:
             # No pid/window_id: x, y are true physical screen pixels (get_screen_size space).
             r = self.b.call_tool(
                 "click",
-                {"x": int(x), "y": int(y), "scope": "desktop", "button": "left", "count": count},
+                {"x": int(x), "y": int(y), "scope": "desktop", "button": button, "count": count},
                 timeout=10.0,
             )
         except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
@@ -1268,15 +1280,15 @@ class NativeScreen(DesktopScreen):
             raise ValueError("Focus changed")
         hit = self.point_guard(wid, pid, x, y, seen_geometry)  # last check, immediately before input
         self.mark(epoch)
-        count = 2 if name == "double_click" else 1
+        count, button = (2 if name == "double_click" else 1), ("right" if name == "right_click" else "left")
         if hit["window_id"] != wid:
-            self.popup_click(wid, pid, x, y, count, hit["window_id"], epoch)
+            self.popup_click(wid, pid, x, y, count, hit["window_id"], epoch, button)
         else:
-            self.physical_click(x, y, count)
+            self.physical_click(x, y, count, button)
         time.sleep(0.08)
         return self.current()[0]  # a click that raised a protected surface stops the batch
 
-    def popup_click(self, wid, pid, x, y, count, popup, epoch):
+    def popup_click(self, wid, pid, x, y, count, popup, epoch, button="left"):
         """Click inside an open menu of the foreground window without moving the foreground.
 
         The driver's desktop click activates the window it hits first; activating a menu (or
@@ -1285,7 +1297,7 @@ class NativeScreen(DesktopScreen):
         from .windwalker_win32 import send_click
 
         try:
-            send_click(wid, pid, x, y, count, lambda: self.guard(epoch), popup)
+            send_click(wid, pid, x, y, count, lambda: self.guard(epoch), popup, button=button)
         except OSError as exc:
             raise ValueError("Input unavailable") from exc
 
@@ -1362,7 +1374,7 @@ class NativeScreen(DesktopScreen):
     def control_context(self, op):
         self._ax_last = self._checked_click = None
         target = super().control_context(op)
-        if sys.platform == "win32" and op.get("action") in ("click", "double_click") and target[0]:
+        if sys.platform == "win32" and op.get("action") in ("click", "double_click", "right_click") and target[0]:
             # The risk check must describe the window the point actually hits, AX or not.
             wid, pid = target[0]
             self.point_guard(wid, pid, *self.native_point(op))
@@ -1421,6 +1433,7 @@ class NativeScreen(DesktopScreen):
         self.mark(epoch)
         r = self.b.click(
             **target,
+            button="right" if name == "right_click" else "left",
             click_count=2 if name == "double_click" else 1,
             delivery_mode="foreground",
         )

@@ -142,7 +142,7 @@ def platform_prompt(text, platform=None, native=None):
     return text + note + (NATIVE_CLICKS if native else "")
 
 
-ops = ["label", "clear", "focus", "click", "double_click", "type", "key", "scroll", "observe"]
+ops = ["label", "clear", "focus", "click", "double_click", "right_click", "type", "key", "scroll", "observe"]
 if sys.platform == "win32":
     ops.append("open_app")
 # Common shortcuts, shown to the model as examples only. Any well-formed key or
@@ -337,7 +337,7 @@ Use only explicitly requested consequential actions. Never enter secrets or oper
         "tools": [
             {
                 "name": "desktop",
-                "description": "Control the desktop. Use full-screen coordinates: x=0 left to 1000 right, y=0 top to 1000 bottom. Aim at the center. Use type for content, key for shortcuts. To point without clicking use label(x,y,text); clear removes labels. Every batch returns a new screen and, when readable, controls: the focused window's controls as id role \"label\" @x,y with exact positions. To click a listed control pass its element id (x,y optional); prefer it over estimating pixels. Always name the control in target. Use observe alone to read the current screen or wait for loading without input.",
+                "description": "Control the desktop. Use full-screen coordinates: x=0 left to 1000 right, y=0 top to 1000 bottom. Aim at the center. Use type for content, key for shortcuts. To point without clicking use label(x,y,text); clear removes labels. Every batch returns a new screen and, when readable, controls: the focused window's controls as id role \"label\" @x,y with exact positions. To click a listed control pass its element id (x,y optional); prefer it over estimating pixels. Always name the control in target. For a context menu use right_click on the item (or key menu), then observe and click the menu entry; never substitute another key such as shift+delete or delete. Use observe alone to read the current screen or wait for loading without input.",
                 "parameters": {
                     "type": "OBJECT",
                     "properties": {
@@ -1213,13 +1213,13 @@ class Session(SpeechSettle, DesktopScreen):
 
     async def target_and_dispatch(self, call, op, epoch, n, chain):
         focus_point = getattr(self, "focus_point", None)
-        if sys.platform == "win32" and focus_point and op["action"] in ("click", "double_click"):
+        if sys.platform == "win32" and focus_point and op["action"] in ("click", "double_click", "right_click"):
             await a.to_thread(focus_point, op, epoch)
             self.guard(epoch)
         check_target = getattr(self, "check_target", None)
         if callable(check_target):
             await check_target(op, epoch)
-        if op["action"] in ("click", "double_click"):
+        if op["action"] in ("click", "double_click", "right_click"):
             await self.refresh_target(op, epoch)
         return await self.dispatch_step(call, op, epoch, n, chain)
 

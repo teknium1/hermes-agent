@@ -509,6 +509,32 @@ def _menu_owner(user, root):
     return int(user.GetAncestor(wt.HWND(menu_owner), _GA_ROOT) or menu_owner)
 
 
+_WS_POPUP, _WS_CAPTION = 0x80000000, 0x00C00000
+
+
+def _thread_popup(user, hwnd, owner):
+    """True when unowned top-level ``hwnd`` is a captionless popup of ``owner``'s GUI thread.
+
+    Shell and XAML context menus (the desktop's and File Explorer's) are such popups: no window
+    owner, created by the thread that owns the window they belong to. A same-thread sibling
+    document has a caption and never qualifies."""
+    if int(hwnd) == int(owner):
+        return False
+    tid = user.GetWindowThreadProcessId(wt.HWND(int(hwnd)), None)
+    if not tid or tid != user.GetWindowThreadProcessId(wt.HWND(int(owner)), None):
+        return False
+    style = user.GetWindowLongW(wt.HWND(int(hwnd)), -16) & 0xFFFFFFFF  # GWL_STYLE
+    return bool(style & _WS_POPUP) and not style & _WS_CAPTION
+
+
+def popup_of(hwnd, owner):
+    """``hwnd`` is an open menu or flyout belonging to top-level ``owner`` (Windows only)."""
+    if sys.platform != "win32":
+        return False
+    user = _user32()
+    return _menu_owner(user, int(hwnd)) == int(owner) or _thread_popup(user, int(hwnd), int(owner))
+
+
 def point_owner(x, y):
     """What a physical-pixel click at (x, y) would hit, as the driver resolves it.
 
@@ -527,9 +553,10 @@ def point_owner(x, y):
             raise OSError("No window at point")
         root = user.GetAncestor(hit, _GA_ROOT) or hit
         owner = user.GetAncestor(root, _GA_ROOTOWNER) or root
-        if int(owner) == int(root):
-            owner = _menu_owner(user, int(root)) or owner
         fg = user.GetForegroundWindow()
+        if int(owner) == int(root):
+            owner = _menu_owner(user, int(root)) or (
+                fg if fg and _thread_popup(user, int(root), int(fg)) else owner)
         # HWND restype is c_void_p: ctypes returns a plain int or None.
         return {
             "window_id": int(root or 0),
@@ -542,12 +569,13 @@ def point_owner(x, y):
 
 
 _MOUSE_MOVE, _MOUSE_LEFTDOWN, _MOUSE_LEFTUP = 0x0001, 0x0002, 0x0004
+_MOUSE_RIGHTDOWN, _MOUSE_RIGHTUP = 0x0008, 0x0010
 _MOUSE_VIRTUALDESK, _MOUSE_ABSOLUTE = 0x4000, 0x8000
 _SM_XVIRTUALSCREEN = 76  # .. 79: x, y, width, height of the virtual desktop
 
 
-def mouse_events(x, y, count, desk):
-    """(dx, dy, flags) SendInput records for ``count`` left clicks at physical (x, y).
+def mouse_events(x, y, count, desk, button="left"):
+    """(dx, dy, flags) SendInput records for ``count`` clicks of ``button`` at physical (x, y).
 
     Only the move carries absolute coordinates, normalized over the virtual desktop
     ``desk = (left, top, width, height)`` exactly as the driver's own click does."""
@@ -555,7 +583,8 @@ def mouse_events(x, y, count, desk):
     nx = min(65535, max(0, (int(x) - left) * 65535 // max(1, width - 1)))
     ny = min(65535, max(0, (int(y) - top) * 65535 // max(1, height - 1)))
     move = (nx, ny, _MOUSE_MOVE | _MOUSE_ABSOLUTE | _MOUSE_VIRTUALDESK)
-    return [move, (0, 0, _MOUSE_LEFTDOWN), (0, 0, _MOUSE_LEFTUP)] * max(1, int(count))
+    down, up = (_MOUSE_RIGHTDOWN, _MOUSE_RIGHTUP) if button == "right" else (_MOUSE_LEFTDOWN, _MOUSE_LEFTUP)
+    return [move, (0, 0, down), (0, 0, up)] * max(1, int(count))
 
 
 def _inject_mouse(events):  # pragma: no cover - needs Windows
@@ -581,8 +610,8 @@ def _virtual_desk():  # pragma: no cover - needs Windows
     return _physical(user, lambda: tuple(user.GetSystemMetrics(_SM_XVIRTUALSCREEN + i) for i in range(4)))
 
 
-def send_click(wid, pid, x, y, count, guard, popup, user=None, inject=None, desk=None):
-    """Left click at physical (x, y) into ``popup``, an open menu of the verified foreground ``wid``.
+def send_click(wid, pid, x, y, count, guard, popup, user=None, inject=None, desk=None, button="left"):
+    """Click at physical (x, y) into ``popup``, an open menu of the verified foreground ``wid``.
 
     The driver's desktop-scope click first forces its hit window to the foreground. A menu is
     never the foreground window, and taking foreground from its owner ends menu mode, so the
@@ -593,7 +622,7 @@ def send_click(wid, pid, x, y, count, guard, popup, user=None, inject=None, desk
             raise ValueError("Target changed")  # the menu closed or moved: nothing sent
         guard()
 
-    events = mouse_events(x, y, count, desk or _virtual_desk())
+    events = mouse_events(x, y, count, desk or _virtual_desk(), button)
     return _deliver(wid, pid, events, checked, user, inject or _inject_mouse, "Click not confirmed")
 
 

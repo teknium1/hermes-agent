@@ -255,7 +255,7 @@ def action_evidence(before, after, steps):
 
     regions = [scale(x0, y0) + scale(x1 + 1, y1 + 1) for _, x0, y0, x1, y1 in comps[:3]]
     targets, point = [], None
-    points = [op for op in steps if op.get("action") in ("click", "double_click") and "x" in op and "y" in op]
+    points = [op for op in steps if op.get("action") in ("click", "double_click", "right_click") and "x" in op and "y" in op]
     for op in points[-4:]:
         x, y = int(number(op["x"])), int(number(op["y"]))
         cx, cy = min(w - 1, x * w // 1000), min(h - 1, y * h // 1000)
@@ -913,7 +913,7 @@ class DesktopScreen:
         if not observe and not any(s in DETAIL_STEPS for s in steps):
             # A click is verified where it landed (which tab/item is now
             # selected): one tile on the last target the screen changed at.
-            if not any(s in ("click", "double_click") for s in steps):
+            if not any(s in ("click", "double_click", "right_click") for s in steps):
                 return None
             hits = [t.get("at") for t in evidence.get("targets") or ()
                     if isinstance(t, dict) and t.get("near") == "changed"]
@@ -1283,7 +1283,7 @@ class DesktopScreen:
         name = op.get("action")
         if name not in rt.ops:
             raise ValueError("Unknown action")
-        if name in ("click", "double_click", "label"):
+        if name in ("click", "double_click", "right_click", "label"):
             number(op.get("x"))
             number(op.get("y"))
         if name == "label":
@@ -1615,7 +1615,7 @@ class DesktopScreen:
             "click",
             "--repeat",
             2 if name == "double_click" else 1,
-            "1",
+            "3" if name == "right_click" else "1",
         )
         # A click can be eaten by another app's open menu or grab (it only dismisses that
         # menu). Then focus stays in the other app and later keys of this batch would be
@@ -1758,7 +1758,7 @@ class DesktopScreen:
             self.expected_parent = None
             selected = self.focus(op, epoch)
             self.expected = str(selected)
-        elif name in ("click", "double_click"):
+        elif name in ("click", "double_click", "right_click"):
             self.expected_parent = None
             selected = self.click(op, epoch, name)
             self.expected = str(selected)
