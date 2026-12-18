@@ -58,9 +58,7 @@ def lost_detail(before, after):
 def row_changed(before, after, op):
     # Identical toggles stay put when a list reorders. Compare the text beside
     # the control, not only its glyph. Full-resolution pixels, not stream JPEGs.
-    # Double-clicking a spreadsheet cell can enter edit mode on a different
-    # record after a scroll even if the cell itself looks unchanged.
-    if op.get('action') != 'double_click' and not (op.get('action') == 'click' and op.get('small_control') is True):
+    if op.get('action') not in ('click', 'double_click', 'right_click'):
         return False
     if not all(type(op.get(k)) is int and 0 <= op[k] <= 1000 for k in ('x', 'y')):
         return False
@@ -71,11 +69,23 @@ def row_changed(before, after, op):
     for left, right in ((max(0, x - 220), x - 16), (x + 16, min(w, x + 220))):
         if left >= right:
             continue
-        box = (left, max(0, y - 7), right, min(h, y + 8))
-        a, b = (frame.crop(box).convert('L') for frame in (before, after))
-        if sum(ImageChops.difference(a, b).histogram()[40:]) >= 64:
+        if not band_changed(before, after, left, right, y):
+            continue
+        if op['action'] == 'double_click' or op.get('small_control') is True:
+            return True
+        # Ordinary hover can repaint one row. Require motion above or below
+        # on the same side of the target before treating it as a scroll.
+        if any(band_changed(before, after, left, right, y + dy) for dy in (-32, 32)):
             return True
     return False
+
+
+def band_changed(before, after, left, right, y):
+    if not 0 <= y < before.height:
+        return False
+    box = (left, max(0, y - 7), right, min(before.height, y + 8))
+    a, b = (frame.crop(box).convert('L') for frame in (before, after))
+    return sum(ImageChops.difference(a, b).histogram()[40:]) >= 64
 
 
 def unchanged(before, after, op):
