@@ -44,7 +44,7 @@ async def transcribe(client, pcm):
     return response.json()['text'].strip()
 
 
-async def decide_openai(client, image, words, history, actions, before=None, *, log):
+async def decide_openai(client, image, words, history, actions, before=None, *, log, menu_source=None):
     data = await asyncio.to_thread(vision.payload, image, '')
     jpeg = data['contents'][0]['parts'][1]['inlineData']['data']
     task = {'request': words, 'history': history}
@@ -61,6 +61,8 @@ async def decide_openai(client, image, words, history, actions, before=None, *, 
             'input': [{'role': 'user', 'content': [{'type': 'input_text', 'text': prompt},
                        {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + jpeg, 'detail': 'original'}]}],
             'text': {'format': {'type': 'json_object'}}, 'max_output_tokens': 4096}
+    if menu_source is not None:
+        await add_menu_source(body, menu_source, history[-1]['step'])
     if before is not None:
         prior = await asyncio.to_thread(vision.payload, before, '')
         body['input'][0]['content'][1:1] = [
@@ -75,6 +77,21 @@ async def decide_openai(client, image, words, history, actions, before=None, *, 
         await refine_small_control(client, body, image, step)
         log('quality_zoom', dx=step['x'] - initial[0], dy=step['y'] - initial[1])
     return decision
+
+
+async def add_menu_source(body, image, step):
+    # A popup can cover the very name we need to disambiguate. Show the
+    # original target, not a second full desktop with competing coordinates.
+    x, y = (step[k] * size // 1000 for k, size in zip('xy', image.size))
+    crop = image.crop((x - 220, y - 100, x + 220, y + 100))
+    data = await asyncio.to_thread(vision.payload, crop, '')
+    body['input'][0]['content'][1:1] = [
+        {'type': 'input_text', 'text': 'BEFORE right-click: the center of this crop was clicked. '
+         'Use only to identify what the menu covers. Check the current selection or status bar too. '
+         'Do not dismiss a menu just because it covers the name.'},
+        {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + data['contents'][0]['parts'][1]['inlineData']['data']},
+        {'type': 'input_text', 'text': 'CURRENT full screen. Locate all actions only here.'},
+    ]
 
 
 async def request_json(client, body):
@@ -183,6 +200,7 @@ async def begin_request(session, client, pcm, emit, epoch, interrupted):
 
 
 async def run_steps(session, client, epoch, actions, split, words, before, interrupted, pcm, history, emit, log):
+    menu_source = None
     menu_retry = False
     row_retries = 0
     # Reserve a read-only decision for a final refresh or save receipt.
@@ -200,7 +218,8 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         if split:
             if before is not None and active != interrupted[0]:
                 break
-            obj = await decide_openai(client, image, words, history, actions, before, log=log)
+            obj = await decide_openai(client, image, words, history, actions, before, log=log,
+                                      menu_source=menu_source[1] if menu_source and menu_source[0] == active else None)
         else:
             obj = await decide(client, image, pcm, history, actions)
         session.guard(epoch)
@@ -214,6 +233,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
             epoch = session.epoch
             session.executing_epoch = epoch
             session.guard(epoch)
+        menu_source = None
         op = obj.get('step')
         if active != session.active:
             break
@@ -251,6 +271,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         session.quality_reference = ref
         call = {'name': 'desktop', 'id': f'q{epoch}-{index}', 'args': {'steps': [step]}}
         result = await dispatch(session, call, history, active)
+        menu_source = right_click_source(step, result, active, image)
         session.guard(epoch)
         log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
         history.append({'step': step, 'result': {k: result.get(k) for k in ('delivered', 'error', 'outcome')}})
@@ -268,6 +289,12 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
 
 MENU_CHANGED = ('Menu changed before click; click NOT sent. Inspect current view. '
                 'If dismissed, reopen the menu on the same selection and continue.')
+
+
+def right_click_source(step, result, active, image):
+    if active and step['action'] == 'right_click' and result.get('delivered') == 1:
+        return active, image
+    return None
 
 
 def late_menu_change(history, result, menu_retry):
