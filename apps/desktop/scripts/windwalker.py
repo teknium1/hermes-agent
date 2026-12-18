@@ -1224,23 +1224,33 @@ class Session(SpeechSettle, DesktopScreen):
             await self.refresh_target(op, epoch)
         return await self.dispatch_step(call, op, epoch, n, chain)
 
+    async def refine_target(self, steps, epoch):
+        observed = self.active
+        self._precision_reference = getattr(self, "quality_reference", None) or await precision.refine(self, steps, epoch, log, emit)
+        self.guard(epoch)
+        if self._precision_reference is not None and observed != self.active:
+            raise ValueError("Focus changed")
+
+    async def initial_observation(self, epoch):
+        view = await self.readback_receipt(epoch)
+        self.guard(epoch)
+        if view.get("fresh_frame") and re.match(
+            r"(?:\W*(?:please|okay|now|just|can you|could you|would you)\b)*\W*"
+            r"(?:click|double[ -]click|right[ -]click|select|choose|open|switch|press|type|add|create|move|scroll|close|edit|save)\b",
+            self.turn_text, re.IGNORECASE,
+        ) and not self.readback_only():
+            view.pop("read_only", None)
+            view["note"] = ("No input yet. Continue the requested task from this view. "
+                            "For questions, answer only from visible evidence.")
+        return view
+
     async def execute_plan(self, call):
         epoch = self.epoch
         followup = self.used
         if call.get("name") == "desktop" and call.get("args") == {"steps": [{"action": "observe"}]}:
             try:
                 if not followup and self.turn_text.strip() and 0 < time.monotonic() - self.heard_at < FIRST_INPUT_WINDOW:
-                    view = await self.readback_receipt(epoch)
-                    self.guard(epoch)
-                    if view.get("fresh_frame") and re.match(
-                        r"(?:\W*(?:please|okay|now|just|can you|could you|would you)\b)*\W*"
-                        r"(?:click|double[ -]click|right[ -]click|select|choose|open|switch|press|type|add|create|move|scroll|close|edit|save)\b",
-                        self.turn_text, re.IGNORECASE,
-                    ) and not self.readback_only():
-                        view.pop("read_only", None)
-                        view["note"] = ("No input yet. Continue the requested task from this view. "
-                                        "For questions, answer only from visible evidence.")
-                    return view
+                    return await self.initial_observation(epoch)
                 return await self.look_again(epoch)
             except ValueError:
                 return refusal("Stopped")
@@ -1287,11 +1297,7 @@ class Session(SpeechSettle, DesktopScreen):
             self._precision_reference = None
             chain["batches"] += 1
             annotations = self.validate_batch(steps)
-            observed = self.active
-            self._precision_reference = getattr(self, "quality_reference", None) or await precision.refine(self, steps, epoch, log, emit)
-            self.guard(epoch)
-            if self._precision_reference is not None and observed != self.active:
-                raise ValueError("Focus changed")
+            await self.refine_target(steps, epoch)
             if conflicting_history(steps):
                 log("conflicting_batch_blocked")
                 emit("action", "Nothing sent · ask for undo or edits separately")

@@ -136,11 +136,11 @@ class MenuItemClick(unittest.TestCase):
         args, call = [], s.b.call_tool
         s.b.call_tool = lambda name, a, timeout=0: (args.append(a) if name == "click" else None) or call(name, a, timeout)
         s.act({"action": "right_click", "x": 500, "y": 500, "target": "Recycle Bin"}, 0)
-        self.assertEqual([(c[1], c[2], c[3]) for c in s.points()], [(500, 250, 1)])
+        self.assertEqual([(pt[1], pt[2], pt[3]) for pt in s.points()], [(500, 250, 1)])
         self.assertEqual(args[-1]["button"], "right")
         self.assertFalse(self.sent)
         events = api.mouse_events(500, 250, 1, (0, 0, 1001, 501), "right")
-        self.assertEqual([f for _, _, f in events], [0xC001, 0x0008, 0x0010])
+        self.assertEqual([event[2] for event in events], [0xC001, 0x0008, 0x0010])
 
     def test_schema_and_prompt_offer_right_click_not_a_substitute_key(self):
         from apps.desktop.scripts import windwalker
