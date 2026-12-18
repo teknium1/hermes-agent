@@ -80,7 +80,7 @@ async def decide_openai(client, image, words, history, actions, before=None, *, 
         ]
     decision = await request_json(client, body)
     step = decision.get('step') if isinstance(decision, dict) else None
-    if isinstance(step, dict) and needs_zoom(step):
+    if isinstance(step, dict) and needs_zoom(step, history):
         initial = (step.get('x'), step.get('y'))
         await refine_small_control(client, body, image, step)
         log('quality_zoom', dx=step['x'] - initial[0], dy=step['y'] - initial[1])
@@ -130,10 +130,13 @@ async def request_json(client, body):
     return json.loads(response.json()['output'][-1]['content'][0]['text'])
 
 
-def needs_zoom(step):
+def needs_zoom(step, history=()):
     if step.get('action') == 'right_click':
         return 'link' in str(step.get('target', '')).lower().replace('-', ' ').split()
-    return step.get('action') == 'click' and step.get('small_control') is True
+    # A shifted menu can leave a perfectly clickable neighbour at the old
+    # coordinates. Ground the label again even if the model sees a large row.
+    shifted = bool(history and history[-1]['result'].get('menu_window'))
+    return step.get('action') == 'click' and (step.get('small_control') is True or shifted)
 
 
 async def refine_small_control(client, body, image, step):
@@ -338,7 +341,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         session.quality_before_type = (active, image) if step['action'] == 'type' else None
         session.quality_reference = ref
         call = {'name': 'desktop', 'id': f'q{epoch}-{index}', 'args': {'steps': [step]}}
-        result = await dispatch_document(session, call, history, active, epoch, title, focus)
+        result = await dispatch_document(session, call, history, active, epoch, title, focus, menu_changes)
         menu_source = right_click_source(step, result, active, image)
         session.guard(epoch)
         log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
@@ -533,12 +536,18 @@ def changed_before_input(session, document):
             or vision.tab_highlight_moved(session.quality_reference, shot[1], focus))
 
 
-async def dispatch_document(session, call, history, active, epoch, title, focus):
+async def dispatch_document(session, call, history, active, epoch, title, focus, menu_changes):
+    # Only a new click after a proven unsent menu click, never a model flag.
+    if (0 < menu_changes < MENU_RECOVERIES and active and history
+            and history[-1]['result'].get('menu_window') == active
+            and call['args']['steps'][0]['action'] == 'click'):
+        session._menu_retarget = call
     session.quality_document = (epoch, active, title, focus)
     try:
         return await dispatch(session, call, history, active)
     finally:
         session.quality_document = None
+        session._menu_retarget = None
 
 
 async def dispatch(session, call, history, active):

@@ -1438,8 +1438,10 @@ class Session(SpeechSettle, DesktopScreen):
             if sent_fp in chain["fps"]:
                 chain["fps"].remove(sent_fp)
             chain.setdefault("refused", []).append(refused_identity(steps))
-        if unsent and not chain.get("corrected"):
-            # Proven pre-dispatch: allow exactly one corrected batch, planned
+        retarget = reason == "Target changed" and call is getattr(self, "_menu_retarget", None) and call is not None
+        if unsent and (not chain.get("corrected") or retarget):
+            # One correction per turn, except a second menu shift inside the
+            # quality loop's bounded recovery. The new call must be planned
             # after this refusal (calls already queued did not see it).
             log("correctable", reason=reason)
             chain.update(correctable=True, corrected=True, at=time.monotonic(),
