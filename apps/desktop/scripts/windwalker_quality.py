@@ -10,6 +10,7 @@ import wave
 from collections import deque
 
 import httpx
+from PIL import ImageChops
 
 from . import windwalker_precision as vision
 from .windwalker_audio import loud
@@ -181,6 +182,87 @@ async def begin_request(session, client, pcm, emit, epoch, interrupted):
     return words, history, interrupted[2] if history else None
 
 
+async def run_steps(session, client, epoch, actions, split, words, before, interrupted, pcm, history, emit, log):
+    row_retries = 0
+    for index in range(10):
+        session.guard(epoch)
+        session.acted_at = time.monotonic()
+        if not await session.observe_after_action(epoch):
+            break
+        image = current_image(session, epoch)
+        if image is None:
+            break
+        ref, active = session.recent[-1], session.active
+        emit('action', 'Checking screen…')
+        if split:
+            if before is not None and active != interrupted[0]:
+                break
+            obj = await decide_openai(client, image, words, history, actions, before, log=log)
+        else:
+            obj = await decide(client, image, pcm, history, actions)
+        session.guard(epoch)
+        if not isinstance(obj, dict):
+            break
+        if not index and not split:
+            words = obj.get('transcript')
+            if not isinstance(words, str) or not words.strip():
+                break
+            session.heard(words)
+            epoch = session.epoch
+            session.executing_epoch = epoch
+            session.guard(epoch)
+        op = obj.get('step')
+        if active != session.active:
+            break
+        if op is None:
+            return finish_reply(obj, emit)
+        # The next iteration already captures a fresh frame. A look isn't input:
+        # don't route it through the live executor's expired follow-up chain.
+        if isinstance(op, dict) and op.get('action') == 'observe':
+            if refresh_requested(history, log, index):
+                continue
+            break
+        if not isinstance(op, dict) or op.get('action') not in actions or session.readback_only():
+            break
+        if row_changed(image, current_image(session, epoch), op):
+            log('quality_row_changed', index=index)
+            if row_retries >= 2:
+                return emit('reply', 'The row kept changing. I didn’t click it.')
+            row_retries += 1
+            emit('action', 'Row changed. Checking again…')
+            continue
+        row_retries = 0
+        step = {k: v for k, v in op.items() if k in ('action', 'key', 'target', 'x', 'y', 'direction', 'text')}
+        session.quality_before_type = (active, image) if step['action'] == 'type' else None
+        session.quality_reference = ref
+        result = await session.execute({'name': 'desktop', 'id': f'q{epoch}-{index}', 'args': {'steps': [step]}})
+        session.guard(epoch)
+        log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
+        history.append({'step': step, 'result': {k: result.get(k) for k in ('delivered', 'error', 'outcome')}})
+        if result.get('error') or result.get('duplicate'):
+            break
+    emit('reply', 'Could not verify the target or result.')
+
+
+def row_changed(before, after, op):
+    # Identical toggles stay put when a list reorders. Compare the text beside
+    # the control, not only its glyph. Full-resolution pixels, not stream JPEGs.
+    if op.get('small_control') is not True or op.get('action') != 'click':
+        return False
+    if after is None or after.size != before.size:
+        return True
+    w, h = before.size
+    x, y = op['x'] * w // 1000, op['y'] * h // 1000
+    for left, right in ((max(0, x - 220), x - 16), (x + 16, min(w, x + 220))):
+        if left >= right:
+            continue
+        box = (left, max(0, y - 7), right, min(h, y + 8))
+        a, b = (frame.crop(box).convert('L') for frame in (before, after))
+        if sum(ImageChops.difference(a, b).histogram()[40:]) >= 64:
+            return True
+    return False
+
+
 async def work(session, client, spec, pcm, emit, log, interrupted=None):
     history = []
     epoch = session.epoch
@@ -194,61 +276,14 @@ async def work(session, client, spec, pcm, emit, log, interrupted=None):
                 return
             words, history, before = request
             epoch = session.epoch
-        for index in range(10):
-            session.guard(epoch)
-            session.acted_at = time.monotonic()
-            if not await session.observe_after_action(epoch):
-                break
-            image = current_image(session, epoch)
-            if image is None:
-                break
-            ref, active = session.recent[-1], session.active
-            emit('action', 'Checking screen…')
-            if split:
-                if before is not None and active != interrupted[0]:
-                    break
-                obj = await decide_openai(client, image, words, history, actions, before, log=log)
-            else:
-                obj = await decide(client, image, pcm, history, actions)
-            session.guard(epoch)
-            if not isinstance(obj, dict):
-                break
-            if not index and not split:
-                words = obj.get('transcript')
-                if not isinstance(words, str) or not words.strip():
-                    break
-                session.heard(words)
-                epoch = session.epoch
-                session.executing_epoch = epoch
-                session.guard(epoch)
-            op = obj.get('step')
-            if active != session.active:
-                break
-            if op is None:
-                return finish_reply(obj, emit)
-            # The next iteration already captures a fresh frame. A look isn't input:
-            # don't route it through the live executor's expired follow-up chain.
-            if isinstance(op, dict) and op.get('action') == 'observe':
-                if refresh_requested(history, log, index):
-                    continue
-                break
-            if not isinstance(op, dict) or op.get('action') not in actions or session.readback_only():
-                break
-            step = {k: v for k, v in op.items() if k in ('action', 'key', 'target', 'x', 'y', 'direction', 'text')}
-            session.quality_before_type = (active, image) if step['action'] == 'type' else None
-            session.quality_reference = ref
-            result = await session.execute({'name': 'desktop', 'id': f'q{epoch}-{index}', 'args': {'steps': [step]}})
-            session.guard(epoch)
-            log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
-            history.append({'step': step, 'result': {k: result.get(k) for k in ('delivered', 'error', 'outcome')}})
-            if result.get('error') or result.get('duplicate'):
-                break
-        emit('reply', 'Could not verify the target or result.')
+        else:
+            words = before = None
+        await run_steps(session, client, epoch, actions, split, words, before, interrupted, pcm, history, emit, log)
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
         emit('action', 'API quota reached' if code == 429 else f'Vision request failed ({code})')
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
-        if session.listening() and session.epoch == epoch:
+        if session.listening() and session.epoch == session.executing_epoch:
             log('quality_error', reason=type(exc).__name__)
             emit('action', 'Unable to verify the current view')
     finally:
