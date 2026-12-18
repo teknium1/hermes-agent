@@ -8,6 +8,7 @@ import base64
 import io
 import json
 import os
+import re
 import time
 import wave
 from collections import deque
@@ -132,7 +133,7 @@ async def request_json(client, body):
 
 def needs_zoom(step, history=()):
     if step.get('action') == 'right_click':
-        return 'link' in str(step.get('target', '')).lower().replace('-', ' ').split()
+        return bool(re.search(r'\blink\b', str(step.get('target', '')), re.IGNORECASE))
     # A shifted menu can leave a perfectly clickable neighbour at the old
     # coordinates. Ground the label again even if the model sees a large row.
     shifted = bool(history and history[-1]['result'].get('menu_window'))
@@ -144,13 +145,27 @@ async def refine_small_control(client, body, image, step):
     point = (step.get('x'), step.get('y'))
     if not all(type(v) is int and 0 <= v <= 1000 for v in point):
         raise ValueError('Missing point')
-    width, height = image.size
     x, y = (min(n - 1, v * n // 1000) for v, n in zip(point, image.size))
     # Repeated links need the row label, often at the opposite edge.
     link = step['action'] == 'right_click'
-    radius, scale = (980, 2) if link else (280, 3)
-    left, top = max(0, x - radius), max(0, y - 110)
-    region = image.crop((left, top, min(width, x + radius), min(height, y + 110)))
+    # Give long table rows more vertical context. Very wide, thin strips
+    # caused the model to select a neighbouring column on repeated links.
+    radius, height, scale = (1160, 172, 2) if link else (280, 110, 3)
+    pixels = await locate_crop(client, body, image, step, x, y, radius, height, scale)
+    if max(abs(px - p) for px, p in zip(pixels, (x, y))) > 40:
+        # Reframe the same observation. Require two magnified views to agree
+        # on the entire point, not independent votes for each axis.
+        radius, height = (980, 110) if link else (460, 172)
+        other = await locate_crop(client, body, image, step, x, y, radius, height, 2)
+        if max(abs(px - p) for px, p in zip(other, pixels)) > 12:
+            raise ValueError('Control disagreement')
+    for key, pixel, axis in zip('xy', pixels, image.size):
+        step[key] = min(1000, round((pixel + 0.5) * 1000 / axis))
+
+
+async def locate_crop(client, body, image, step, x, y, radius, half_height, scale):
+    left, top = max(0, x - radius), max(0, y - half_height)
+    region = image.crop((left, top, min(image.width, x + radius), min(image.height, y + half_height)))
     data = await asyncio.to_thread(vision.payload, region.resize((region.width * scale, region.height * scale)), '')
     jpeg = data['contents'][0]['parts'][1]['inlineData']['data']
     prompt = ('Locate the exact named control in this enlarged crop. Match its row and column. '
@@ -160,14 +175,13 @@ async def refine_small_control(client, body, image, step):
     content = [{'type': 'input_text', 'text': prompt},
                {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + jpeg, 'detail': 'original'}]
     refined = await request_json(client, {**body, 'input': [{'role': 'user', 'content': content}]})
-    for key, offset, size, original, axis in zip('xy', (left, top), region.size, (x, y), image.size):
+    pixels = []
+    for key, offset, size in zip('xy', (left, top), region.size):
         value = refined.get(key) if isinstance(refined, dict) else None
         if type(value) is not int or not 0 <= value <= 1000:
             raise ValueError('Control not found')
-        pixel = offset + min(size - 1, value * size // 1000)
-        if abs(pixel - original) > 40:
-            raise ValueError('Control disagreement')
-        step[key] = min(1000, round((pixel + 0.5) * 1000 / axis))
+        pixels.append(offset + min(size - 1, value * size // 1000))
+    return pixels
 
 
 async def decide(client, image, pcm, history, actions):
