@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import os
+import re
 
 import httpx
 from PIL import Image, ImageChops
@@ -77,7 +78,27 @@ def row_changed(before, after, op):
         # on the same side of the target before treating it as a scroll.
         if any(band_changed(before, after, left, right, y + dy) for dy in (-32, 32)):
             return True
-    return False
+    return column_shifted(before, after, x, y)
+
+
+def column_shifted(before, after, x, y):
+    # Repeated links may be identical across a wide table. Look for aligned
+    # changes in the label column on this row AND two neighboring rows.
+    w, h = before.size
+    top = max(0, y - 96)
+    box = (max(0, x - 1024), top, min(w, x + 1024), min(h, y + 96))
+    a, b = (frame.crop(box).convert('L') for frame in (before, after))
+    delta = ImageChops.difference(a, b).point(lambda v: 255 if v >= 60 else 0)
+    mid = y - top
+    # Count distinct runs of changed text rather than assuming a row height.
+    # A continuous highlight is one run, not several rows.
+    band = delta.crop((0, mid - 20, delta.width, mid + 21)).getbbox()
+    if not band or band[2] - band[0] > 160:
+        return False
+    strip = delta.crop((max(0, band[0] - 12), 0, min(delta.width, band[2] + 12), delta.height))
+    rows = strip.getprojection()[1]
+    runs = [m for m in re.finditer(b'\x01{4,}', bytes(rows)) if m.end() - m.start() <= 28]
+    return len(runs) >= 3 and any(m.start() <= mid + 18 and m.end() >= mid - 18 for m in runs)
 
 
 def band_changed(before, after, left, right, y):
