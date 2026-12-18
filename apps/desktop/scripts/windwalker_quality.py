@@ -226,7 +226,12 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         if not isinstance(op, dict) or op.get('action') not in actions or session.readback_only():
             break
         latest = current_image(session, epoch)
-        if not menu_retry and menu_moved(history, image, latest, op):
+        moved = menu_moved(history, image, latest, op)
+        if moved and menu_repaint(image, latest, op):
+            log('quality_menu_repaint', index=index)
+            ref = session.recent[-1]  # still revalidate at dispatch against the highlighted row
+            moved = False
+        if not menu_retry and moved:
             log('quality_menu_changed', index=index)
             menu_retry = True
             history.append({'step': {'action': 'observe'}, 'result': {'delivered': 0,
@@ -261,6 +266,26 @@ async def dispatch(session, call, history, active):
         return await session.execute(call)
     finally:
         session._menu_reopen = None
+
+
+def menu_repaint(before, after, op):
+    """A highlight can reverse text contrast without moving a single glyph."""
+    if before.size != after.size:
+        return False
+    w, h = before.size
+    x, y = op['x'] * w // 1000, op['y'] * h // 1000
+    box = max(0, x - 60), max(0, y - 8), min(w, x + 60), min(h, y + 8)
+    a, b = (frame.crop(box).convert('L').tobytes() for frame in (before, after))
+    n = len(a)
+    ax, bx = sum(a), sum(b)
+    if abs(ax - bx) < 50 * n:
+        return False
+    aa = n * sum(v * v for v in a) - ax * ax
+    bb = n * sum(v * v for v in b) - bx * bx
+    if min(aa, bb) < (25 * n) ** 2:
+        return False  # flat backgrounds are not evidence of the same label
+    ab = n * sum(u * v for u, v in zip(a, b)) - ax * bx
+    return ab < -0.96 * (aa * bb) ** 0.5
 
 
 def menu_moved(history, before, after, op):
