@@ -230,16 +230,12 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         if not isinstance(op, dict) or op.get('action') not in actions or session.readback_only():
             break
         latest = current_image(session, epoch)
-        moved = menu_moved(history, image, latest, op)
-        if moved and menu_repaint(image, latest, op):
-            log('quality_menu_repaint', index=index)
-            ref = session.recent[-1]  # still revalidate at dispatch against the highlighted row
-            moved = False
-        if not menu_retry and moved:
+        moved, ref = check_menu(session, history, image, latest, op, ref, log, index)
+        if moved and not menu_retry:
             log('quality_menu_changed', index=index)
             menu_retry = True
             history.append({'step': {'action': 'observe'}, 'result': {'delivered': 0,
-                            'menu_window': active, 'note': 'Menu changed before click; click NOT sent. Inspect current view. If dismissed, reopen the menu on the same selection and continue.'}})
+                            'menu_window': active, 'note': MENU_CHANGED}})
             emit('action', 'Rechecking menu…')
             continue
         if row_changed(image, latest, op):
@@ -258,9 +254,28 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         session.guard(epoch)
         log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
         history.append({'step': step, 'result': {k: result.get(k) for k in ('delivered', 'error', 'outcome')}})
+        if late_menu_change(history, result, menu_retry):
+            menu_retry = True
+            log('quality_menu_changed_at_dispatch', index=index)
+            history[-1]['result'].update(menu_window=active, note=MENU_CHANGED +
+                ' For a selected file, use shift+f10 to reopen its context menu if supported.')
+            emit('action', 'Rechecking menu…')
+            continue
         if not continue_after_step(history, result, active, log):
             break
     emit('reply', 'Could not verify the target or result.')
+
+
+MENU_CHANGED = ('Menu changed before click; click NOT sent. Inspect current view. '
+                'If dismissed, reopen the menu on the same selection and continue.')
+
+
+def late_menu_change(history, result, menu_retry):
+    # A popup can close between the last video frame and the input thread's
+    # synchronous capture. Only recover a proven pre-dispatch rejection.
+    return (not menu_retry and result.get('correctable_reason') == 'Target changed' and result.get('attempted') == 0
+            and history[-1]['step']['action'] == 'click'
+            and any(item['step']['action'] == 'right_click' for item in history[-4:-1]))
 
 
 def continue_after_step(history, result, active, log):
@@ -296,11 +311,29 @@ def continue_after_step(history, result, active, log):
     return True
 
 
+def reopened_after_refusal(call, history, result, active, chain):
+    if not history or not active or not chain or not chain.get('refused'):
+        return False
+    from .windwalker_intent import refused_identity
+    prior = history[-1]
+    return (chain['refused'][-1] == refused_identity([prior['step']]) and prior['result'].get('menu_window') == active and prior['step']['action'] == 'click'
+            and is_menu_open(call['args']['steps'][0]) and result.get('delivered') == 1)
+
+
+def is_menu_open(step):
+    return step['action'] == 'right_click' or (step['action'] == 'key' and step.get('key') in ('menu', 'shift+f10'))
+
+
 async def dispatch(session, call, history, active):
     if active and history and history[-1]['result'].get('menu_window') == active:
         session._menu_reopen = call
     try:
-        return await session.execute(call)
+        result = await session.execute(call)
+        if reopened_after_refusal(call, history, result, active, session.chain):
+            # Only the unsent menu click lost its target. A newly opened menu
+            # may legitimately present that item at the exact same point.
+            session.chain['refused'].pop()
+        return result
     finally:
         session._menu_reopen = None
 
@@ -323,6 +356,14 @@ def menu_repaint(before, after, op):
         return False  # flat backgrounds are not evidence of the same label
     ab = n * sum(u * v for u, v in zip(a, b)) - ax * bx
     return ab < -0.96 * (aa * bb) ** 0.5
+
+
+def check_menu(session, history, image, latest, op, ref, log, index):
+    moved = menu_moved(history, image, latest, op)
+    if moved and menu_repaint(image, latest, op):
+        log('quality_menu_repaint', index=index)
+        return False, session.recent[-1]  # revalidate against the highlighted row
+    return moved, ref
 
 
 def menu_moved(history, before, after, op):

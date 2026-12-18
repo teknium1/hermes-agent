@@ -939,6 +939,11 @@ class Session(SpeechSettle, DesktopScreen):
             emit("action", "Action timed out · check the desktop")
             raise ValueError("Timed out")
 
+    def count_batch(self, chain, call, steps):
+        if call is getattr(self, "_menu_reopen", None) and len(steps) == 1 and steps[0].get("key") in ("menu", "shift+f10"):
+            chain["batch_limit"] = FOLLOWUP_BATCHES + 2
+        chain["batches"] += 1
+
     def fresh_steps(self, call, steps, chain):
         # The quality loop can re-open a dismissed context menu once after a
         # fresh observation. Object identity cannot be supplied by model JSON.
@@ -1309,7 +1314,7 @@ class Session(SpeechSettle, DesktopScreen):
                 chain = self.chain = {"epoch": epoch, "batches": 0, "fps": [], "at": 0.0}
             self.mark_unsettled(call, chain)
             self._precision_reference = None
-            chain["batches"] += 1
+            self.count_batch(chain, call, steps)
             annotations = self.validate_batch(steps)
             await self.refine_target(steps, epoch)
             if conflicting_history(steps):
