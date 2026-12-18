@@ -52,7 +52,7 @@ async def transcribe(client, pcm):
     return response.json()['text'].strip()
 
 
-async def decide_openai(client, image, words, history, actions, before=None, *, log, menu_source=None, row_source=None):
+async def decide_openai(client, image, words, history, actions, before=None, *, log, menu_source=None, row_source=None, scroll_source=None):
     data = await asyncio.to_thread(vision.payload, image, '')
     jpeg = data['contents'][0]['parts'][1]['inlineData']['data']
     task = {'request': words, 'history': history}
@@ -80,11 +80,23 @@ async def decide_openai(client, image, words, history, actions, before=None, *, 
             {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + prior['contents'][0]['parts'][1]['inlineData']['data'], 'detail': 'original'},
             {'type': 'input_text', 'text': 'CURRENT screen. Target controls only here.'},
         ]
-    if just_opened_after_copy(history):
+    if navigating_after_copy(history):
+        log('quality_copy_pending', index=len(history))
+        if scroll_source is not None and history[-1]['result'].get('copy_status'):
+            prior = await asyncio.to_thread(vision.payload, scroll_source, '')
+            body['input'][0]['content'][1:1] = [
+                {'type': 'input_text', 'text': 'BEFORE scrolling. Reference only, never click these coordinates. '
+                 'If the requested destination was here and is now offscreen, scroll back in this view.'},
+                {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + prior['contents'][0]['parts'][1]['inlineData']['data'], 'detail': 'original'},
+                {'type': 'input_text', 'text': 'CURRENT view after Copy. Locate controls only here.'},
+            ]
+            log('quality_scroll_reference')
         body['input'][0]['content'].append({'type': 'input_text', 'text': (
-            'Action receipt: Copy was followed by a double-click, NOT Paste. This is the first view '
-            'after opening. Existing items are not evidence of a transfer. Complete any requested '
-            'paste unless the user asked to skip it under these conditions. Never repeat Copy.')})
+            'Copy targeted the clipboard. No Paste has been sent since then. Existing items do not '
+            'prove a transfer. Only paste if requested, respecting the requested method and exceptions. '
+            'If a destination scrolled out of view, reverse that scroll in the same view, not Up to '
+            'the parent. A double-click may only select an item if the row moved: check the current '
+            'location before proceeding. Never claim a transfer from navigation alone.')})
     decision = await request_json(client, body)
     step = decision.get('step') if isinstance(decision, dict) else None
     if isinstance(step, dict):
@@ -98,10 +110,26 @@ async def decide_openai(client, image, words, history, actions, before=None, *, 
     return decision
 
 
-def just_opened_after_copy(history):
-    return (len(history) >= 2 and history[-2]['result'].get('copy_status')
-            and history[-1]['step'].get('action') == 'double_click'
-            and history[-1]['result'].get('delivered') == 1)
+def remember_scroll(source, step, result, identity, image):
+    if step['action'] == 'scroll' and result.get('delivered') == 1:
+        return source if same_window(source, identity) is not None else (identity, image)
+    if step['action'] == 'right_click' or copy_action(step):
+        return source
+    return None
+
+
+def navigating_after_copy(history):
+    # Follow navigation across scroll, selection and activation, but never
+    # imply a paste is outstanding after an arbitrary click or shortcut.
+    for item in reversed(history):
+        step, result = item['step'], item['result']
+        if result.get('copy_status'):
+            return result.get('delivered') == 1 and not result.get('error')
+        if step.get('action') == 'key' and step.get('key') in ('enter', 'return'):
+            continue
+        if step.get('action') not in ('double_click', 'scroll', 'observe') or result.get('document_changed'):
+            break
+    return False
 
 
 async def relocate_point(client, body, image, step, log):
@@ -357,6 +385,7 @@ def document_title(session, active):
 async def run_steps(session, client, epoch, actions, split, words, before, interrupted, pcm, history, emit, log):
     menu_source = None
     row_source = None
+    scroll_source = None
     tab_return = None
     menu_changes = 0
     row_retries = 0
@@ -384,7 +413,8 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
                 break
             obj = await decide_openai(client, image, words, history, actions, before, log=log,
                                       menu_source=same_window(menu_source, active),
-                                      row_source=same_window(row_source, active))
+                                      row_source=same_window(row_source, active),
+                                      scroll_source=same_window(scroll_source, (active, title)))
         else:
             obj = await decide(client, image, pcm, history, actions)
         session.guard(epoch)
@@ -450,6 +480,7 @@ async def run_steps(session, client, epoch, actions, split, words, before, inter
         call = {'name': 'desktop', 'id': f'q{epoch}-{index}', 'args': {'steps': [step]}}
         session.quality_pixel = obj.get(_CROP_POINT)
         result = await dispatch_document(session, call, history, active, epoch, title, focus, menu_changes)
+        scroll_source = remember_scroll(scroll_source, step, result, (active, title), image)
         menu_source = right_click_source(step, result, active, image)
         session.guard(epoch)
         log('quality_step', action=step['action'], delivered=result.get('delivered'), outcome=result.get('outcome'))
