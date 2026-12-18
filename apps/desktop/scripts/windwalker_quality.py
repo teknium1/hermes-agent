@@ -80,13 +80,46 @@ async def decide_openai(client, image, words, history, actions, before=None, *, 
             {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + prior['contents'][0]['parts'][1]['inlineData']['data'], 'detail': 'original'},
             {'type': 'input_text', 'text': 'CURRENT screen. Target controls only here.'},
         ]
+    if just_opened_after_copy(history):
+        body['input'][0]['content'].append({'type': 'input_text', 'text': (
+            'Action receipt: Copy was followed by a double-click, NOT Paste. This is the first view '
+            'after opening. Existing items are not evidence of a transfer. Complete any requested '
+            'paste unless the user asked to skip it under these conditions. Never repeat Copy.')})
     decision = await request_json(client, body)
     step = decision.get('step') if isinstance(decision, dict) else None
+    if isinstance(step, dict):
+        recovered = await relocate_invalid_point(client, body, image, step, log)
+        if recovered:
+            decision[_CROP_POINT] = recovered
     if isinstance(step, dict) and needs_zoom(step, history):
         initial = (step.get('x'), step.get('y'))
         decision[_CROP_POINT] = await refine_small_control(client, body, image, step)
         log('quality_zoom', dx=step['x'] - initial[0], dy=step['y'] - initial[1])
     return decision
+
+
+def just_opened_after_copy(history):
+    return (len(history) >= 2 and history[-2]['result'].get('copy_status')
+            and history[-1]['step'].get('action') == 'double_click'
+            and history[-1]['result'].get('delivered') == 1)
+
+
+async def relocate_invalid_point(client, body, image, step, log):
+    # A model may switch to screenshot pixels mid-turn. Never guess the units
+    # or clamp an invalid estimate onto a different control. Ask once for
+    # the named target alone on this same frame, then use normal validation.
+    if step.get('action') not in ('click', 'right_click', 'double_click'):
+        return
+    target = step.get('target')
+    if not isinstance(target, str) or not target.strip():
+        return
+    if not any(type(step.get(k)) is int and step[k] > 1000 for k in 'xy'):
+        return
+    width, height = image.size
+    point = await locate_crop(client, body, image, step, 0, 0, width, height, 1)
+    step['x'], step['y'] = (round((p + .5) * 1000 / n) for p, n in zip(point, image.size))
+    log('quality_point_relocated')
+    return (step['action'], step['x'], step['y']), tuple(point), image.size
 
 
 async def add_row_source(body, image, document_changed=False):
