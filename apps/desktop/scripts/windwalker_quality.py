@@ -43,15 +43,28 @@ async def transcribe(client, pcm):
     return response.json()['text'].strip()
 
 
-async def decide_openai(client, image, words, history, actions):
+async def decide_openai(client, image, words, history, actions, before=None):
     data = await asyncio.to_thread(vision.payload, image, '')
     jpeg = data['contents'][0]['parts'][1]['inlineData']['data']
     task = {'request': words, 'history': history}
     prompt = RULES + ', '.join(actions) + '\nVoice already transcribed. User request and action history: ' + json.dumps(task)
+    if history and history[0]['step']['action'] == 'interrupted':
+        prompt += ('\nThe interrupted request is history, never resume it. If the user corrects it, '
+                   'account for edits already visible before saving. For an explicit replacement correction, '
+                   'restore just the affected value from the BEFORE image by selecting it and typing its original value. '
+                   'Avoid Ctrl+Z: undo may remove only a single character. Verify the restoration before moving on. '
+                   'If uncertain, describe the unresolved edit rather than saving both. An additive request is not a correction.')
     body = {'model': 'gpt-6.3-astra', 'store': False, 'reasoning': {'effort': 'high'},
             'input': [{'role': 'user', 'content': [{'type': 'input_text', 'text': prompt},
                        {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + jpeg, 'detail': 'original'}]}],
             'text': {'format': {'type': 'json_object'}}, 'max_output_tokens': 4096}
+    if before is not None:
+        prior = await asyncio.to_thread(vision.payload, before, '')
+        body['input'][0]['content'][1:1] = [
+            {'type': 'input_text', 'text': 'BEFORE interrupted typing. Reference only; never locate controls here.'},
+            {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + prior['contents'][0]['parts'][1]['inlineData']['data'], 'detail': 'original'},
+            {'type': 'input_text', 'text': 'CURRENT screen. Target controls only here.'},
+        ]
     response = await client.post('https://api.openai.com/v1/responses', json=body)
     response.raise_for_status()
     return json.loads(response.json()['output'][-1]['content'][0]['text'])
@@ -73,7 +86,62 @@ async def decide(client, image, pcm, history, actions):
     return obj
 
 
-async def work(session, client, spec, pcm, emit, log):
+def interrupted_edit(session, job, epoch):
+    """Brief, same-window evidence for the next utterance, never a pending instruction."""
+    if not job or job.done() or epoch != session.epoch or not session.turn_open:
+        return None
+    before = getattr(session, 'quality_before_type', None)
+    if not before or before[0] != session.active:
+        return None
+    actions = [step.get('action') for step in session.sent]
+    if 'type' not in actions and not session.attempted:
+        return None
+    return session.active, {'superseded_request': session.turn_text, 'sent_actions': actions,
+                            'typing_attempted': bool(session.attempted)}, before[1]
+
+
+def refresh_requested(history, log, index):
+    if history and history[-1]['step']['action'] == 'observe':
+        return False
+    log('quality_refresh', index=index)
+    history.append({'step': {'action': 'observe'}, 'result': {'delivered': 0}})
+    return True
+
+
+def current_image(session, epoch):
+    shared = session._shared_jpeg
+    if not shared or shared[:2] != (epoch, session.frame) or shared[3].get('protected'):
+        return None
+    return shared[4] if shared[4] is not None else session.recent[-1]
+
+
+def correction_history(interrupted, active):
+    if not interrupted or not active or interrupted[0] != active:
+        return []
+    return [{'step': {'action': 'interrupted'}, 'result': interrupted[1]}]
+
+
+def finish_reply(obj, emit):
+    answer = obj.get('reply')
+    if isinstance(answer, str) and answer.strip():
+        emit('reply', answer.strip()[:600])
+    else:
+        emit('reply', 'Could not verify the target or result.')
+
+
+async def begin_request(session, client, pcm, emit, epoch, interrupted):
+    emit('action', 'Transcribing…')
+    words = await transcribe(client, pcm)
+    session.guard(epoch)
+    if not words:
+        return None
+    history = correction_history(interrupted, session.active)
+    session.heard(words)
+    session.executing_epoch = session.epoch
+    return words, history, interrupted[2] if history else None
+
+
+async def work(session, client, spec, pcm, emit, log, interrupted=None):
     history = []
     epoch = session.epoch
     session.executing_epoch = epoch
@@ -81,27 +149,25 @@ async def work(session, client, spec, pcm, emit, log):
     try:
         split = os.getenv('HUD_WINDWALKER_ENGINE') == 'quality-openai'
         if split:
-            emit('action', 'Transcribing…')
-            words = await transcribe(client, pcm)
-            session.guard(epoch)
-            if not words:
+            request = await begin_request(session, client, pcm, emit, epoch, interrupted)
+            if request is None:
                 return
-            session.heard(words)
+            words, history, before = request
             epoch = session.epoch
-            session.executing_epoch = epoch
         for index in range(10):
             session.guard(epoch)
             session.acted_at = time.monotonic()
             if not await session.observe_after_action(epoch):
                 break
-            shared = session._shared_jpeg
-            if not shared or shared[:2] != (epoch, session.frame) or shared[3].get('protected'):
+            image = current_image(session, epoch)
+            if image is None:
                 break
             ref, active = session.recent[-1], session.active
-            image = shared[4] if shared[4] is not None else ref
             emit('action', 'Checking screen…')
             if split:
-                obj = await decide_openai(client, image, words, history, actions)
+                if before is not None and active != interrupted[0]:
+                    break
+                obj = await decide_openai(client, image, words, history, actions, before)
             else:
                 obj = await decide(client, image, pcm, history, actions)
             session.guard(epoch)
@@ -119,22 +185,17 @@ async def work(session, client, spec, pcm, emit, log):
             if active != session.active:
                 break
             if op is None:
-                answer = obj.get('reply')
-                if isinstance(answer, str) and answer.strip():
-                    emit('reply', answer.strip()[:600])
-                    return
-                break
+                return finish_reply(obj, emit)
             # The next iteration already captures a fresh frame. A look isn't input:
             # don't route it through the live executor's expired follow-up chain.
             if isinstance(op, dict) and op.get('action') == 'observe':
-                if history and history[-1]['step']['action'] == 'observe':
-                    break
-                log('quality_refresh', index=index)
-                history.append({'step': {'action': 'observe'}, 'result': {'delivered': 0}})
-                continue
+                if refresh_requested(history, log, index):
+                    continue
+                break
             if not isinstance(op, dict) or op.get('action') not in actions or session.readback_only():
                 break
             step = {k: v for k, v in op.items() if k in ('action', 'key', 'target', 'x', 'y', 'direction', 'text')}
+            session.quality_before_type = (active, image) if step['action'] == 'type' else None
             session.quality_reference = ref
             result = await session.execute({'name': 'desktop', 'id': f'q{epoch}-{index}', 'args': {'steps': [step]}})
             session.guard(epoch)
@@ -154,11 +215,12 @@ async def work(session, client, spec, pcm, emit, log):
         session.executing_epoch = None
         session.turn_open = False
         session.quality_reference = None
+        session.quality_before_type = None
 
 
 async def listen(session, client, spec, emit, log):
     pre = deque(maxlen=8)
-    frames, quiet, job = [], 0, None
+    frames, quiet, job, interrupted = [], 0, None, None
     epoch = session.epoch
     try:
         while True:
@@ -167,6 +229,7 @@ async def listen(session, client, spec, emit, log):
                 job.result()
                 job = None
             if epoch != session.epoch or not session.listening():
+                interrupted = None
                 frames.clear()
                 pre.clear()
                 epoch = session.epoch
@@ -176,6 +239,7 @@ async def listen(session, client, spec, emit, log):
                 pre.append(data)
                 continue
             if not frames:
+                interrupted = interrupted_edit(session, job, epoch)
                 session.interrupt()
                 if job:
                     job.cancel()
@@ -189,7 +253,8 @@ async def listen(session, client, spec, emit, log):
             if quiet >= 26 or len(frames) >= 1500:
                 if quiet >= 26 and len(frames) >= 35:
                     pcm = b''.join(base64.b64decode(f) for f in frames)
-                    job = asyncio.create_task(work(session, client, spec, pcm, emit, log))
+                    job = asyncio.create_task(work(session, client, spec, pcm, emit, log, interrupted))
+                interrupted = None
                 frames.clear()
                 quiet = 0
     finally:
