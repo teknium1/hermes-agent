@@ -8,7 +8,7 @@ import signal
 import subprocess as sp
 import sys
 import time
-from . import windwalker_live as live_transport
+from . import windwalker_live as live_transport, windwalker_precision as precision
 from pathlib import Path
 
 import websockets
@@ -911,6 +911,10 @@ class Session(SpeechSettle, DesktopScreen):
         if not shot or self.changed(op):
             raise ValueError("Target changed; wait for a new instruction")
         _, image, active = shot
+        reference = getattr(self, "_precision_reference", None)
+        self._precision_reference = None
+        if reference is not None and not precision.unchanged(reference, image, op):
+            raise ValueError("Target changed")
         if self.expected is not None and str(active) != str(self.expected):
             raise ValueError("Focus changed")
         # Local input check only. The video pump owns the model's frame stream;
@@ -1279,8 +1283,14 @@ class Session(SpeechSettle, DesktopScreen):
             if chain is None:
                 chain = self.chain = {"epoch": epoch, "batches": 0, "fps": [], "at": 0.0}
             self.mark_unsettled(call, chain)
+            self._precision_reference = None
             chain["batches"] += 1
             annotations = self.validate_batch(steps)
+            observed = self.active
+            self._precision_reference = await precision.refine(self, steps, epoch, log, emit)
+            self.guard(epoch)
+            if self._precision_reference is not None and observed != self.active:
+                raise ValueError("Focus changed")
             if conflicting_history(steps):
                 log("conflicting_batch_blocked")
                 emit("action", "Nothing sent · ask for undo or edits separately")
@@ -1763,6 +1773,7 @@ class Session(SpeechSettle, DesktopScreen):
             await a.gather(*tasks, return_exceptions=True)
 
     async def run(self, credential):
+        self.precision_key = credential if precision.enabled() else None
         self.lock = a.Lock()
         # Driver start-up ran before this loop; queued heartbeats are read now.
         self.beat = time.monotonic()
